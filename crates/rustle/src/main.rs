@@ -13,6 +13,7 @@ mod llm;
 #[allow(unsafe_code)]
 mod native_ui;
 mod navigation_smoke;
+mod paths;
 mod smoke;
 mod storage;
 mod tabs;
@@ -67,14 +68,28 @@ enum Message {
 }
 fn run() -> AppResult<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if matches!(args.as_slice(),[a] if a=="--version"||a=="-V") {
+        println!("Rustle {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if args.first().is_some_and(|a| a == "--ai-key") {
         let values = args
             .iter()
             .map(|v| v.to_str().ok_or("Arguments must use UTF-8."))
             .collect::<Result<Vec<_>, _>>()?;
         let values = values.into_iter().map(str::to_owned).collect::<Vec<_>>();
-        ai_profiles::run_key_command(&values, &app::local_dir()?)?;
+        ai_profiles::run_key_command(&values, &paths::state_dir()?)?;
         return Ok(());
+    }
+    let release_state = match args.as_slice() {
+        [a, path] if a == "--release-smoke" => {
+            Some(paths::release_qa_dir(std::path::Path::new(path))?)
+        }
+        _ => None,
+    };
+    let release_test = release_state.is_some();
+    if !cfg!(debug_assertions) && !args.is_empty() && !release_test {
+        return Err("Use rustle [--version | --ai-key set|delete PROFILE | --release-smoke ABSOLUTE-QA-DIRECTORY].".into());
     }
     let mut placement = TabPlacement::Top;
     let mut ai_mock = None;
@@ -85,6 +100,7 @@ fn run() -> AppResult<()> {
     let mut ad_probe = None;
     let (smoke_mode,probe_origin)=match args.as_slice() {
         [] => (false,None),
+        [a,_] if a=="--release-smoke" => (true,None),
         [a] if a=="--smoke" => (true,None),
         [a,p] if a=="--smoke" => { placement=p.to_str().and_then(|s|s.parse().ok()).ok_or("Expected top/left/right/bottom")?; (true,None) },
         [a,u] if a=="--navigation-smoke" => (false,Some(u.to_str().ok_or("Invalid origin")?)),
@@ -126,8 +142,9 @@ fn run() -> AppResult<()> {
         }
         _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --library-smoke ORIGIN write|restore | --library-fixture ORIGIN | --ai-fixture ORIGIN | --ai-smoke ORIGIN | --ai-key set|delete PROFILE | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
     };
-    let ephemeral = smoke_mode || probe_origin.is_some();
-    let testing = ephemeral
+    let ephemeral = (smoke_mode && !release_test) || probe_origin.is_some();
+    let testing = release_test
+        || ephemeral
         || library_probe.is_some()
         || ai_probe.is_some()
         || replay.is_some()
@@ -155,8 +172,12 @@ fn run() -> AppResult<()> {
             ai_mock: ai_mock.as_deref(),
             library_fixture: library_origin.as_ref(),
             avoid_focus: testing,
+            release_state,
         },
     )?;
+    if release_test {
+        app.check_release_smoke()?;
+    }
     let mut probe = probe_origin
         .map(|u| navigation_smoke::Probe::start(u, proxy.clone()))
         .transpose()?;
@@ -237,6 +258,9 @@ fn run() -> AppResult<()> {
                     if let Some(c) = &mut smoke
                         && c.handle(&m, &app, app.shell_ready)?
                     {
+                        if release_test {
+                            println!("PASS release smoke");
+                        }
                         *flow = ControlFlow::Exit;
                     }
                 }

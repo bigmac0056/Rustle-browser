@@ -29,31 +29,12 @@ pub struct Downloads {
     serial: u64,
     root: PathBuf,
 }
-pub fn project_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-}
-fn directory(path: &Path) -> io::Result<()> {
-    match fs::create_dir(path) {
-        Ok(()) => Ok(()),
-        Err(e)
-            if e.kind() == io::ErrorKind::AlreadyExists
-                && fs::symlink_metadata(path)?.file_type().is_dir() =>
-        {
-            Ok(())
-        }
-        Err(e) => Err(e),
-    }
-}
 impl Downloads {
-    pub fn new() -> Self {
+    pub fn new(root: PathBuf) -> Self {
         Self {
             entries: VecDeque::new(),
             serial: 0,
-            root: project_root().join(".stage2-local"),
+            root,
         }
     }
     pub fn start(&mut self, key: ViewKey, url: &str, destination: &mut PathBuf) -> bool {
@@ -70,9 +51,8 @@ impl Downloads {
         let root = &self.root;
         let name = safe_download_name(url);
         let result = (|| -> io::Result<PathBuf> {
-            directory(root)?;
             let dir = root.join("downloads");
-            directory(&dir)?;
+            crate::storage::check_directory(&dir, true)?;
             for _ in 0..100_000 {
                 self.serial += 1;
                 let folder = dir.join(format!("item-{:06}", self.serial));
@@ -180,7 +160,7 @@ mod tests {
     use super::*;
     #[test]
     fn duplicate_names_never_overwrite_and_false_completion_never_passes() {
-        let root = project_root().join("target").join(format!(
+        let root = crate::paths::project_root().join("target").join(format!(
             "rustle-download-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -189,10 +169,7 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(root.parent().unwrap()).unwrap();
-        let mut downloads = Downloads {
-            root: root.clone(),
-            ..Downloads::new()
-        };
+        let mut downloads = Downloads::new(root.clone());
         let url = "http://127.0.0.1/file.txt";
         let key = ViewKey {
             id: 1,

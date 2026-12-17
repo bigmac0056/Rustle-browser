@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 rustle-core.workspace = true
 tao.workspace = true
-wry = { workspace = true, features = ["devtools"] }
+wry.workspace = true
 url = "=2.5.7"
 serde = { version = "=1.0.230", features = ["derive"] }
 rpassword = "=7.3.1"
@@ -27,12 +27,12 @@ rfd = { version = "=0.18.0", default-features = false }
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSError", "NSArray"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSError", "NSArray", "NSFileManager", "NSPathUtilities"] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKUserScript", "block2"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
 windows-core = "=0.62.2"
-windows = { version = "=0.62.2", features = ["Win32_System_Com"] }
+windows = { version = "=0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 webview2-com = "=0.39.1"

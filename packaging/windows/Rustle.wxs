@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Rustle"
+           Manufacturer="Rustle Project"
+           Language="1033"
+           Version="$(var.RustleVersion)"
+           ProductCode="$(var.RustleProductCode)"
+           UpgradeCode="{AC61B59F-5419-48A0-8EB7-DAD9D7D58417}"
+           Scope="perUser"
+           InstallerVersion="500"
+           Compressed="yes">
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Rustle is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- This is program payload only. Do not put app-created profile data under this folder. -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="RUSTLEINSTALLDIR" Name="Rustle Browser">
+        <Component Id="RustleFiles" Guid="{5C9A8A4E-457E-4E59-9296-20680844F602}" Bitness="always64">
+          <File Id="RustleExecutable" Name="Rustle.exe" Source="Rustle.exe" />
+          <File Id="RustleLicense" Name="LICENSE.txt" Source="LICENSE.txt" />
+          <File Id="RustleNotices" Name="THIRD_PARTY_NOTICES.md" Source="THIRD_PARTY_NOTICES.md" />
+          <RegistryValue Root="HKCU" Key="Software\RustleProject\Installer\x64"
+                         Name="FilesInstalled" Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="RemoveRustleInstallDir" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="RustleStartMenu" Guid="{9A3E25A9-44BB-4B9A-A4E1-1CA07DC5139B}" Bitness="always64">
+        <Shortcut Id="RustleShortcut" Name="Rustle" Description="Open Rustle"
+                  Target="[#RustleExecutable]" WorkingDirectory="RUSTLEINSTALLDIR" />
+        <RegistryValue Root="HKCU" Key="Software\RustleProject\Installer\x64"
+                       Name="ShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="RustleFeature" Title="Rustle" Level="1">
+      <ComponentRef Id="RustleFiles" />
+      <ComponentRef Id="RustleStartMenu" />
+    </Feature>
+  </Package>
+</Wix>

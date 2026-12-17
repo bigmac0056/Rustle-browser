@@ -134,7 +134,7 @@ impl BrowserEngine for WryEngine<'_> {
                 let pe = self.proxy.clone();
                 let builder = builder
                     .with_html(include_str!("../assets/content.html"))
-                    .with_devtools(!private);
+                    .with_devtools(cfg!(debug_assertions) && !private);
                 let builder = if private {
                     builder
                 } else {
@@ -305,6 +305,7 @@ impl crate::view::NavigationView for WryView {
     fn focus(&self) -> wry::Result<()> {
         self.web.focus()
     }
+    #[cfg(debug_assertions)]
     fn open_devtools(&self) {
         self.web.open_devtools()
     }

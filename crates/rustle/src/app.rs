@@ -5,7 +5,7 @@ use crate::{
     ai_session::{AiSession, Ask, Scope, UiEvent},
     backend::{self, WryEngine, WryView},
     blocker::Blocker,
-    downloads::{Downloads, project_root},
+    downloads::Downloads,
     native_ui::{Action, NativeUi},
     storage::{self, BrowserStore, Config, Session, SessionTab, SitePrefs},
     tabs::{ABOUT, CALLBACK_TIMEOUT, Pending, Tab, ViewKey, clip_title, safe_scroll},
@@ -44,6 +44,7 @@ pub struct Launch<'a> {
     pub ai_mock: Option<&'a str>,
     pub library_fixture: Option<&'a Url>,
     pub avoid_focus: bool,
+    pub release_state: Option<PathBuf>,
 }
 
 pub struct App {
@@ -90,18 +91,6 @@ struct PageUi {
 fn quoted(value: &str) -> String {
     serde_json::to_string(value).expect("strings serialize")
 }
-pub(crate) fn local_dir() -> AppResult<PathBuf> {
-    let key = std::env::var("RUSTLE_STATE_KEY").unwrap_or_else(|_| "default".into());
-    if key.is_empty()
-        || key.len() > 32
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
-        return Err("RUSTLE_STATE_KEY requires 1–32 ASCII letters, digits, _ or -".into());
-    }
-    Ok(project_root().join(".stage3-local").join("state").join(key))
-}
 fn host(url: &str) -> Option<String> {
     if !backend::is_network(url) {
         return None;
@@ -132,8 +121,13 @@ impl App {
             ai_mock,
             library_fixture,
             avoid_focus,
+            release_state,
         } = opts;
-        let dir = local_dir()?;
+        let release_test = release_state.is_some();
+        let dir = match release_state {
+            Some(dir) => dir,
+            None => crate::paths::state_dir()?,
+        };
         let (store, config, saved) = if testing {
             (
                 None,
@@ -170,8 +164,11 @@ impl App {
                 }
             }
         }
-        let normal =
-            !testing && replay.is_none() && ad_fixture.is_none() && library_fixture.is_none();
+        let normal = !testing
+            && !release_test
+            && replay.is_none()
+            && ad_fixture.is_none()
+            && library_fixture.is_none();
         let allow = store
             .as_ref()
             .map(BrowserStore::adblock_allowlist)
@@ -182,7 +179,10 @@ impl App {
             .map(Source::Fixture)
             .or_else(|| normal.then_some(Source::Public));
         let blocker = Blocker::new(&dir, allow, source, proxy.clone());
-        let downloads = Rc::new(RefCell::new(Downloads::new()));
+        let downloads = Rc::new(RefCell::new(Downloads::new(crate::paths::download_base(
+            &dir,
+            release_test,
+        ))));
         let p = proxy.clone();
         let menu = NativeUi::install(&window, move |a| {
             let _ = p.send_event(Message::Native(a));
@@ -247,6 +247,36 @@ impl App {
         app.resize()?;
         Ok(app)
     }
+    /// A real write/read roundtrip confined to the explicitly validated QA root.
+    /// The dummy download is allocated here; no HTTP request is made.
+    pub fn check_release_smoke(&mut self) -> AppResult<()> {
+        self.save()?;
+        let db = self.store.as_ref().ok_or("Missing QA database")?;
+        if db.load_session()?.tabs.len() != 1 || !self.dir.join("browser.sqlite3").is_file() {
+            return Err("Packaged SQLite did not use the selected QA state directory.".into());
+        }
+        let key = self.tabs[self.current()].key();
+        let url = "https://release-smoke.invalid/receipt.txt";
+        let mut target = PathBuf::new();
+        let bytes = b"Rustle package QA, no network.\n";
+        let mut d = self.downloads.borrow_mut();
+        if !d.start(key, url, &mut target) || !target.starts_with(self.dir.join("downloads")) {
+            return Err("Packaged download path escaped the QA state directory.".into());
+        }
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?
+            .write_all(bytes)?;
+        d.finish(key, url, Some(&target), true);
+        if !d.matches_file(url, bytes) {
+            return Err("Packaged download write/read check failed.".into());
+        }
+        println!("PASS release state: SQLite and project-free download destination");
+        Ok(())
+    }
+
     pub fn layout(&self) -> TabLayout {
         let s = self
             .window
@@ -707,6 +737,7 @@ impl App {
                 }
                 self.content().reload()?;
             }
+            #[cfg(debug_assertions)]
             Action::DevTools => {
                 if self.in_private() {
                     return self.status("Инструменты разработчика отключены в приватной вкладке.");

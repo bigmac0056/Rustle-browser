@@ -1,10 +1,7 @@
 //! Platform-native request filtering. Only content children opt in here.
 #[cfg(target_os = "macos")]
 mod mac {
-    use crate::{
-        adblock_engine::{Rules, Shard},
-        downloads::project_root,
-    };
+    use crate::adblock_engine::{Rules, Shard};
     use block2::RcBlock;
     use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
     use objc2_foundation::{NSError, NSString, NSURL};
@@ -15,8 +12,7 @@ mod mac {
     use std::{
         cell::RefCell,
         collections::{BTreeSet, HashSet},
-        fs,
-        path::{Component, Path},
+        path::Path,
         rc::Rc,
         sync::Arc,
     };
@@ -90,31 +86,15 @@ mod mac {
 
     pub struct NativeBlocker(Rc<RefCell<State>>);
 
-    // Refuse symlinks and traversal before creating any WebKit cache directories.
+    // The only caller derives this path from the validated Rustle state dir.
+    // Storage verifies every component before WebKit can write to it.
     fn ensure_cache(path: &Path) -> Result<std::path::PathBuf, String> {
-        let root = project_root();
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| "WK cache must stay inside Rustle")?;
-        if relative.as_os_str().is_empty() {
-            return Err("WK cache must be a project subdirectory".into());
+        if !path.is_absolute() {
+            return Err("WK cache directory must be absolute".into());
         }
-        let mut current = root.canonicalize().map_err(|e| e.to_string())?;
-        for part in relative.components() {
-            let Component::Normal(name) = part else {
-                return Err("invalid WK cache path component".into());
-            };
-            current.push(name);
-            match fs::symlink_metadata(&current) {
-                Ok(m) if m.is_dir() => {}
-                Ok(_) => return Err("WK cache directory cannot be a symlink or file".into()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&current).map_err(|e| e.to_string())?;
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        Ok(current)
+        crate::storage::check_directory(path, true)
+            .map_err(|_| "WK cache must be a real application-state directory".to_owned())?;
+        Ok(path.to_owned())
     }
 
     impl NativeBlocker {
@@ -123,7 +103,7 @@ mod mac {
             let cache = ensure_cache(store_dir)?;
             let path = NSString::from_str(cache.to_str().ok_or("WK cache path is not UTF-8")?);
             let url = NSURL::fileURLWithPath_isDirectory(&path, true);
-            // SAFETY: directory is project-local and valid; marker proves main-thread access.
+            // SAFETY: directory is validated app state; marker proves main-thread access.
             let store = unsafe { WKContentRuleListStore::storeWithURL(Some(&url), mtm) }
                 .ok_or("could not open the WK rule-list store")?;
             Ok(Self(Rc::new(RefCell::new(State {

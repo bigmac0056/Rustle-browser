@@ -1,7 +1,7 @@
 //! Acceptance harness against the bundled *loopback-only* fixture.
 //! Never drives user accounts or an arbitrary remote site.
 use crate::view::NavigationView;
-use crate::{App, AppResult, Message, downloads::project_root, native_ui::Action};
+use crate::{App, AppResult, Message, native_ui::Action};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -96,9 +96,10 @@ impl Probe {
                                 "document.querySelector('#download-two').click()",
                             )?;
                         } else {
-                            let file =
-                                Url::from_file_path(project_root().join("tests/stage2_local.html"))
-                                    .map_err(|_| "bad fixture file URL")?;
+                            let file = Url::from_file_path(crate::paths::fixture_path(
+                                "stage2_local.html",
+                            )?)
+                            .map_err(|_| "bad fixture file URL")?;
                             app.navigate(file.as_str())?;
                         }
                         self.advance();

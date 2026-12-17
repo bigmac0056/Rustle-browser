@@ -578,13 +578,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn read_cache(dir: &Path) -> Result<Option<[String; 2]>> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) if !meta.file_type().is_dir() => {
-            return Err("adblock cache is not a real directory".into());
-        }
-        Ok(_) => (),
+    match crate::storage::check_directory(dir, false) {
+        Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("adblock cache: {e}")),
+        Err(_) => return Err("adblock cache is not a real application-state directory".into()),
     }
     let path = dir.join(CACHE_FILE);
     match fs::symlink_metadata(&path) {
@@ -642,23 +639,8 @@ fn write_cache(dir: &Path, raw: &[String; 2], engine: &[u8]) -> Result<()> {
     if engine.is_empty() || engine.len() > ENGINE_MAX {
         return Err("adblock engine cache exceeds size bound".into());
     }
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("adblock cache parent: {e}"))?;
-    }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(dir) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(e) => return Err(format!("adblock cache directory: {e}")),
-    }
-    if !fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()) {
-        return Err("adblock cache is not a real directory".into());
-    }
+    crate::storage::check_directory(dir, true)
+        .map_err(|_| "adblock cache is not a real application-state directory".to_owned())?;
     let name = format!(".generation-{}-new", std::process::id());
     let temp = dir.join(name);
     let mut options = OpenOptions::new();

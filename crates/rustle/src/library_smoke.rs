@@ -254,7 +254,7 @@ impl Probe {
                 a.bookmark_current()?;
                 a.library_start_io(
                     library::Transfer::Import,
-                    project_root().join("tests/stage5_bookmarks.html"),
+                    crate::paths::fixture_path("stage5_bookmarks.html")?,
                 )?;
                 self.advance("normal bookmark stored; HTML worker reads only bundled fixture");
             }

@@ -11,6 +11,7 @@ pub trait NavigationView: TabView {
     fn can_go_forward(&self) -> Result<bool, Self::Error>;
     fn reload(&self) -> Result<(), Self::Error>;
     fn focus(&self) -> Result<(), Self::Error>;
+    #[cfg(debug_assertions)]
     fn open_devtools(&self);
     fn zoom(&self, scale: f64) -> Result<(), Self::Error>;
     fn evaluate_script(&self, js: &str) -> Result<(), Self::Error>;

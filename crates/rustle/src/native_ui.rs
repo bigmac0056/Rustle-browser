@@ -14,6 +14,7 @@ pub enum Action {
     Reload,
     Back,
     Forward,
+    #[cfg(debug_assertions)]
     DevTools,
     Downloads,
     NewTab,
@@ -89,14 +90,14 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
         Action::Forward => ("forward", "Вперёд", CMD_OR_CTRL, Code::BracketRight),
         #[cfg(not(target_os = "macos"))]
         Action::Forward => ("forward", "Вперёд", Modifiers::ALT, Code::ArrowRight),
-        #[cfg(target_os = "macos")]
+        #[cfg(all(debug_assertions, target_os = "macos"))]
         Action::DevTools => (
             "devtools",
             "Инструменты разработчика",
             CMD_OR_CTRL | Modifiers::ALT,
             Code::KeyI,
         ),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(debug_assertions, not(target_os = "macos")))]
         Action::DevTools => (
             "devtools",
             "Инструменты разработчика",
@@ -115,7 +116,7 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     }
 }
 
-const ACTIONS: [Action; 11] = [
+const ACTIONS: &[Action] = &[
     Action::NewTab,
     Action::NewPrivateTab,
     Action::CloseTab,
@@ -126,6 +127,7 @@ const ACTIONS: [Action; 11] = [
     Action::Reload,
     Action::Find,
     Action::Downloads,
+    #[cfg(debug_assertions)]
     Action::DevTools,
 ];
 
@@ -153,7 +155,7 @@ impl NativeUi {
         ])?;
         menu.append(&edit)?;
         let nav = Submenu::new("Браузер", true);
-        for action in ACTIONS {
+        for &action in ACTIONS {
             let (id, title, mods, key) = binding(action);
             nav.append(&MenuItem::with_id(
                 id,
@@ -177,7 +179,11 @@ impl NativeUi {
             ACCEL.with(|slot| slot.set((hwnd, menu.haccel())));
         }
         MenuEvent::set_event_handler(Some(Arc::new(move |event| {
-            if let Some(action) = ACTIONS.into_iter().find(|&a| binding(a).0 == event.id.0) {
+            if let Some(action) = ACTIONS
+                .iter()
+                .copied()
+                .find(|&a| binding(a).0 == event.id.0)
+            {
                 callback(action);
             }
         })));
@@ -312,7 +318,7 @@ pub fn wire_webview_accelerators(
         mods.set(Modifiers::ALT, down(VK_MENU));
         mods.set(Modifiers::SHIFT, down(VK_SHIFT));
         mods.set(Modifiers::META, down(VK_LWIN) || down(VK_RWIN));
-        if let Some(action) = ACTIONS.into_iter().find(|a| {
+        if let Some(action) = ACTIONS.iter().copied().find(|a| {
             let (_, _, m, k) = binding(*a);
             m == mods && k == code
         }) {
@@ -354,7 +360,7 @@ mod tests {
         use std::collections::HashSet;
         let mut ids = HashSet::new();
         let mut shortcuts = HashSet::new();
-        for a in ACTIONS {
+        for &a in ACTIONS {
             let (id, _, mods, key) = binding(a);
             assert!(ids.insert(id));
             assert!(shortcuts.insert((mods, key)));
