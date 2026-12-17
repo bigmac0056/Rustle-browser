@@ -3,6 +3,9 @@ use super::*;
 
 impl App {
     pub(super) fn ai_toggle(&mut self) -> AppResult<()> {
+        if self.in_private() {
+            return self.status("ИИ отключён в приватной вкладке.");
+        }
         if self.ai.open {
             return self.ai_close();
         }
@@ -18,6 +21,9 @@ impl App {
                     files: Default::default(),
                     downloads: self.downloads.clone(),
                     initial: None,
+                    private: false,
+                    #[cfg(target_os = "windows")]
+                    state_dir: &self.dir,
                 }
                 .create_view(Surface::Ai, bounds)?,
             );
@@ -32,7 +38,7 @@ impl App {
         }
         Ok(())
     }
-    fn ai_close(&mut self) -> AppResult<()> {
+    pub(super) fn ai_close(&mut self) -> AppResult<()> {
         if let Some(ui) = self.ai.cancel() {
             self.ai_event(ui)?;
         }
@@ -68,14 +74,16 @@ impl App {
     fn ai_scope(&self) -> Option<Scope> {
         let t = &self.tabs[self.current()];
         let u = t.view.as_ref()?.url().ok()?;
-        (self.ai.open && !t.busy && backend::is_network(&u) && u == t.url()).then(|| Scope {
-            key: t.key(),
-            navigation: t.navigation,
-            url: u,
-        })
+        (self.ai.open && !t.private && !t.busy && backend::is_network(&u) && u == t.url()).then(
+            || Scope {
+                key: t.key(),
+                navigation: t.navigation,
+                url: u,
+            },
+        )
     }
     pub(super) fn ai_command(&mut self, raw: &str) -> AppResult<()> {
-        if !self.ai.open || raw.len() > 16384 {
+        if self.in_private() || !self.ai.open || raw.len() > 16384 {
             return Ok(());
         }
         let Ok(body) = serde_json::from_str::<Value>(raw) else {

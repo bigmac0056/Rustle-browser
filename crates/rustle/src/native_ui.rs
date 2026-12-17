@@ -17,6 +17,7 @@ pub enum Action {
     DevTools,
     Downloads,
     NewTab,
+    NewPrivateTab,
     CloseTab,
     ReopenTab,
 }
@@ -63,6 +64,12 @@ pub struct NativeUi {
 
 fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     match action {
+        Action::NewPrivateTab => (
+            "newPrivateTab",
+            "Новая приватная вкладка",
+            CMD_OR_CTRL | Modifiers::SHIFT,
+            Code::KeyN,
+        ),
         Action::NewTab => ("newTab", "Новая вкладка", CMD_OR_CTRL, Code::KeyT),
         Action::CloseTab => ("closeTab", "Закрыть вкладку", CMD_OR_CTRL, Code::KeyW),
         Action::ReopenTab => (
@@ -108,8 +115,9 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     }
 }
 
-const ACTIONS: [Action; 10] = [
+const ACTIONS: [Action; 11] = [
     Action::NewTab,
+    Action::NewPrivateTab,
     Action::CloseTab,
     Action::ReopenTab,
     Action::FocusAddress,
@@ -288,6 +296,7 @@ pub fn wire_webview_accelerators(
             0x49 => Some(Code::KeyI),
             0x4a => Some(Code::KeyJ),
             0x54 => Some(Code::KeyT),
+            0x4e => Some(Code::KeyN),
             0x57 => Some(Code::KeyW),
             k if k == u32::from(VK_LEFT) => Some(Code::ArrowLeft),
             k if k == u32::from(VK_RIGHT) => Some(Code::ArrowRight),

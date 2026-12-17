@@ -7,7 +7,7 @@ use crate::{
     blocker::Blocker,
     downloads::{Downloads, project_root},
     native_ui::{Action, NativeUi},
-    storage::{BrowserStore, Config, Session, SessionTab, SitePrefs},
+    storage::{self, BrowserStore, Config, Session, SessionTab, SitePrefs},
     tabs::{ABOUT, CALLBACK_TIMEOUT, Pending, Tab, ViewKey, clip_title, safe_scroll},
     view::NavigationView,
 };
@@ -29,6 +29,10 @@ pub(crate) mod ad_replay;
 pub(crate) mod ai_smoke;
 #[path = "ai_view.rs"]
 mod ai_view;
+#[path = "library.rs"]
+pub(crate) mod library;
+#[path = "library_smoke.rs"]
+pub(crate) mod library_smoke;
 #[path = "tab_replay.rs"]
 pub(crate) mod replay;
 
@@ -38,6 +42,7 @@ pub struct Launch<'a> {
     pub replay: Option<&'a replay::Replay>,
     pub ad_fixture: Option<Url>,
     pub ai_mock: Option<&'a str>,
+    pub library_fixture: Option<&'a Url>,
     pub avoid_focus: bool,
 }
 
@@ -50,6 +55,9 @@ pub struct App {
     pub window: Window,
     pub downloads: Rc<RefCell<Downloads>>,
     active: u64,
+    active_normal: u64,
+    private_available: bool,
+    library: library::Library,
     next: u64,
     closed: Vec<SessionTab>,
     proxy: EventLoopProxy<Message>,
@@ -122,6 +130,7 @@ impl App {
             replay,
             ad_fixture,
             ai_mock,
+            library_fixture,
             avoid_focus,
         } = opts;
         let dir = local_dir()?;
@@ -143,7 +152,7 @@ impl App {
         if let Some(r) = replay {
             r.check(&saved)?;
         }
-        if let Some(source) = &ad_fixture {
+        if let Some(source) = ad_fixture.as_ref().or(library_fixture) {
             for raw in saved
                 .tabs
                 .iter()
@@ -155,11 +164,14 @@ impl App {
                     || u.port() != source.port()
                     || u.scheme() != "http"
                 {
-                    return Err("Adblock test profile contains a non-fixture URL".into());
+                    return Err(
+                        "Локальный тестовый профиль содержит адрес не от своей фикстуры.".into(),
+                    );
                 }
             }
         }
-        let normal = !testing && replay.is_none() && ad_fixture.is_none();
+        let normal =
+            !testing && replay.is_none() && ad_fixture.is_none() && library_fixture.is_none();
         let allow = store
             .as_ref()
             .map(BrowserStore::adblock_allowlist)
@@ -183,6 +195,9 @@ impl App {
             files: Default::default(),
             downloads: downloads.clone(),
             initial: None,
+            private: false,
+            #[cfg(target_os = "windows")]
+            state_dir: &dir,
         }
         .create_view(Surface::Shell, l.shell)?;
         let mut tabs: Vec<_> = saved
@@ -205,6 +220,9 @@ impl App {
             window,
             downloads,
             active,
+            active_normal: active,
+            private_available: cfg!(any(target_os = "macos", target_os = "windows")),
+            library: Default::default(),
             next,
             closed: saved.closed,
             proxy,
@@ -235,6 +253,7 @@ impl App {
             .inner_size()
             .to_logical::<f64>(self.window.scale_factor());
         TabLayout::new(s.width, s.height, self.config.placement)
+            .with_library(self.config.placement, self.library.visible.is_some())
     }
     pub fn resize(&self) -> AppResult<()> {
         let l = self.layout();
@@ -270,6 +289,9 @@ impl App {
         self.idx(key.id)
             .filter(|&i| self.tabs[i].view.is_some() && self.tabs[i].key() == key)
     }
+    pub(crate) fn in_private(&self) -> bool {
+        self.tabs[self.current()].private
+    }
     pub fn content(&self) -> &WryView {
         self.tabs[self.current()]
             .view
@@ -279,8 +301,17 @@ impl App {
     pub fn save(&mut self) -> AppResult<()> {
         if self.dirty && self.store.is_some() {
             let session = Session {
-                tabs: self.tabs.iter().map(|t| t.state.clone()).collect(),
-                active: Some(self.current()),
+                tabs: self
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.private)
+                    .map(|t| t.state.clone())
+                    .collect(),
+                active: self
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.private)
+                    .position(|t| t.id == self.active_normal),
                 closed: self.closed.clone(),
             };
             if let Some(db) = &mut self.store {
@@ -320,8 +351,12 @@ impl App {
         if self.last_page.as_ref() == Some(&snapshot) {
             return Ok(());
         }
-        self.window
-            .set_title(&format!("{} · Rustle", snapshot.title));
+        if t.private {
+            self.window.set_title("Приватная вкладка · Rustle");
+        } else {
+            self.window
+                .set_title(&format!("{} · Rustle", snapshot.title));
+        }
         self.shell_js(&format!(
             "window.rustleUi?.page({},{},{})",
             quoted(&snapshot.url),
@@ -333,13 +368,13 @@ impl App {
     }
     fn tabs_ui(&self) -> AppResult<()> {
         let current = &self.tabs[self.current()];
-        let site=current.prefs_host.as_ref().map(|domain|json!({"host":domain,"zoom":f64::from(current.prefs.zoom_percent)/100.,"keepLoaded":current.prefs.keep_loaded}));
+        let site=current.prefs_host.as_ref().filter(|_|!current.private).map(|domain|json!({"host":domain,"zoom":f64::from(current.prefs.zoom_percent)/100.,"keepLoaded":current.prefs.keep_loaded}));
         let entries = self
             .tabs
             .iter()
             .map(|t| {
                 let mut entry =
-                    json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none()});
+                    json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none(),"private":t.private});
                 if let Some(icon) = &t.icon {
                     entry["icon"] = json!(icon);
                 }
@@ -351,14 +386,15 @@ impl App {
             .estimate
             .as_ref()
             .filter(|(token, _, _)| {
-                token.key == current.key()
+                !current.private
+                    && token.key == current.key()
                     && token.revision == self.blocker.revision()
                     && token.url == current.url()
             })
             .and_then(|(_, n, _)| *n);
         #[cfg(not(target_os = "macos"))]
         let estimate: Option<usize> = None;
-        let bh = host(current.url());
+        let bh = (!current.private).then(|| host(current.url())).flatten();
         let bypass = bh.as_deref().is_some_and(|h| self.blocker.excluded(h));
         let phase = if self.blocker.usable() && !current.blocker_applied {
             "failed"
@@ -369,7 +405,8 @@ impl App {
             "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
         let msg = json!({"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
-                       "canReopen":!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock});
+                       "canReopen":!current.private&&!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock,
+                       "activePrivate":current.private,"privateAvailable":self.private_available});
         self.shell_js(&format!("window.rustleUi?.tabs({msg})"))
     }
     fn load(&mut self, id: u64) -> AppResult<()> {
@@ -379,6 +416,9 @@ impl App {
         }
         let bounds = self.layout().with_sidebar(self.ai.open).0;
         let t = &mut self.tabs[i];
+        if t.generation > 0 && t.state.url.is_some() {
+            t.history_skip_load = true;
+        }
         t.generation = t
             .generation
             .checked_add(1)
@@ -391,9 +431,13 @@ impl App {
             files: t.files.clone(),
             downloads: self.downloads.clone(),
             initial: Some(t.key()),
+            private: t.private,
+            #[cfg(target_os = "windows")]
+            state_dir: &self.dir,
         }
         .create_view(Surface::Content, bounds)?;
-        t.blocker_applied = apply_blocker(&self.blocker, &self.config, &mut view);
+        t.blocker_applied = allow_platform_blocker(t.private)
+            && apply_blocker(&self.blocker, &self.config, &mut view);
         let starting_network = url.is_some();
         if let Some(url) = url {
             view.load_url(&url)?;
@@ -409,7 +453,7 @@ impl App {
     }
     fn refresh_site(&mut self, i: usize) -> AppResult<bool> {
         let t = &mut self.tabs[i];
-        let h = host(t.url());
+        let h = (!t.private).then(|| host(t.url())).flatten();
         if t.prefs_host == h {
             return Ok(false);
         }
@@ -425,6 +469,9 @@ impl App {
         Ok(true)
     }
     fn set_site(&mut self, obj: &Value) -> AppResult<()> {
+        if self.in_private() {
+            return Ok(());
+        }
         let i = self.current();
         if self.sync_url(i)? {
             self.page()?;
@@ -460,19 +507,43 @@ impl App {
         self.tabs_ui()
     }
     fn create(&mut self, state: SessionTab, focus: bool) -> AppResult<()> {
+        self.create_tab(state, focus, false, false)
+    }
+    fn create_tab(
+        &mut self,
+        state: SessionTab,
+        focus: bool,
+        private: bool,
+        popup: bool,
+    ) -> AppResult<()> {
+        if private && !self.private_available {
+            return self.status("Изолированное приватное хранилище недоступно.");
+        }
         if self.tabs.len() >= crate::storage::MAX_OPEN_TABS {
             return self.status("Достигнут предел вкладок");
         }
         let id = self.next;
         self.next = self.next.checked_add(1).ok_or("Too many tab identifiers")?;
-        self.tabs.push(Tab::new(id, state));
+        let mut t = Tab::new(id, state);
+        t.private = private;
+        if popup {
+            t.history_skip_load = false;
+        }
+        self.tabs.push(t);
         if let Err(e) = self.select(id, focus) {
             if self.active != id {
                 self.tabs.pop();
+                if private {
+                    self.private_available = false;
+                    self.tabs_ui()?;
+                    return self.status(
+                        "Изолированное приватное хранилище недоступно; вкладка не открыта.",
+                    );
+                }
             }
             return Err(e);
         }
-        self.save()
+        if private { Ok(()) } else { self.save() }
     }
     fn select(&mut self, id: u64, focus_address: bool) -> AppResult<()> {
         if self.idx(id).is_none() {
@@ -486,11 +557,25 @@ impl App {
             pending.inactive_since = Instant::now();
             self.active = id;
             let i = self.current();
+            if self.tabs[i].private {
+                if self.ai.open {
+                    self.ai_close()?;
+                }
+                if self.library.visible.is_some() {
+                    self.library_hide()?;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    self.estimate = None;
+                }
+            } else {
+                self.active_normal = id;
+                self.dirty = true;
+            }
             // A late offload callback must not unload a reselected view.
             self.tabs[i].pending = None;
             self.find_revision = self.find_revision.wrapping_add(1);
             self.shell_js("window.rustleUi?.closeFind(); window.rustleUi?.matches('')")?;
-            self.dirty = true;
             self.resize()?;
         }
         self.page()?;
@@ -505,7 +590,12 @@ impl App {
         } else {
             self.focus_content()?;
         }
-        self.save()
+        self.library_rows()?;
+        if self.in_private() {
+            Ok(())
+        } else {
+            self.save()
+        }
     }
     fn close(&mut self, id: u64) -> AppResult<()> {
         let Some(i) = self.idx(id) else {
@@ -527,6 +617,11 @@ impl App {
             }
         }
         let old = self.tabs.remove(i);
+        if old.private {
+            // Dropping this owner destroys the whole isolated website-data store.
+            drop(old);
+            return self.tabs_ui();
+        }
         self.downloads.borrow_mut().view_closed(old.key());
         self.closed.push(old.state);
         if self.closed.len() > crate::storage::MAX_CLOSED_TABS {
@@ -537,6 +632,9 @@ impl App {
         self.save()
     }
     fn reopen(&mut self) -> AppResult<()> {
+        if self.in_private() {
+            return self.status("В приватном режиме закрытые вкладки не восстанавливаются.");
+        }
         if self.tabs.len() >= crate::storage::MAX_OPEN_TABS {
             return self.status("Достигнут предел вкладок");
         }
@@ -581,6 +679,8 @@ impl App {
             Action::Back => {
                 if self.content().can_go_back()? {
                     self.ai_navigation();
+                    let i = self.current();
+                    self.tabs[i].history_skip_load = false;
                     self.content().go_back()?;
                 }
                 self.focus_content()?;
@@ -588,12 +688,17 @@ impl App {
             Action::Forward => {
                 if self.content().can_go_forward()? {
                     self.ai_navigation();
+                    let i = self.current();
+                    self.tabs[i].history_skip_load = false;
                     self.content().go_forward()?;
                 }
                 self.focus_content()?;
             }
             Action::Reload => {
                 self.ai_navigation();
+                let i = self.current();
+                self.tabs[i].history_skip_load = true;
+                self.tabs[i].history_pending = None;
                 let current = self.content().url()?;
                 if current.starts_with("file:")
                     && let Ok(u) = Url::parse(&current)
@@ -602,15 +707,26 @@ impl App {
                 }
                 self.content().reload()?;
             }
-            Action::DevTools => self.content().open_devtools(),
+            Action::DevTools => {
+                if self.in_private() {
+                    return self.status("Инструменты разработчика отключены в приватной вкладке.");
+                }
+                self.content().open_devtools();
+            }
             Action::Downloads => {
+                if self.in_private() {
+                    return self.status("Загрузки отключены в приватной вкладке.");
+                }
                 // A native popup can spin a nested event loop. Don't keep a
                 // RefCell borrow alive across it; the rows are an owned snapshot.
                 let rows = self.downloads.borrow().rows();
                 self.menu
                     .show_downloads(&self.window, &rows, self.layout().shell)?;
             }
-            Action::NewTab => self.create(SessionTab::default(), true)?,
+            Action::NewTab => {
+                self.create_tab(SessionTab::default(), true, self.in_private(), false)?
+            }
+            Action::NewPrivateTab => self.create_tab(SessionTab::default(), true, true, false)?,
             Action::CloseTab => self.close(self.active)?,
             Action::ReopenTab => self.reopen()?,
         }
@@ -622,7 +738,10 @@ impl App {
             Err(e) => return self.status(&e.to_string()),
         };
         self.ai_navigation();
-        self.tabs[self.current()].files.borrow_mut().grant(&u);
+        let i = self.current();
+        self.tabs[i].history_skip_load = false;
+        self.tabs[i].history_pending = None;
+        self.tabs[i].files.borrow_mut().grant(&u);
         self.content().load_url(u.as_str())?;
         self.focus_content()?;
         self.status("Загрузка…")
@@ -700,6 +819,22 @@ impl App {
                 self.focus_content()?;
             }
             "newTab" => self.native(Action::NewTab)?,
+            "newPrivateTab" => self.native(Action::NewPrivateTab)?,
+            "libraryList" => {
+                if let Some(k) = library::Kind::parse(obj["kind"].as_str().unwrap_or_default()) {
+                    self.library_show(k)?;
+                }
+            }
+            "libraryClose" => self.library_hide()?,
+            "bookmarkCurrent" => self.bookmark_current()?,
+            "bookmarkRemove" => self.bookmark_remove(obj["id"].as_str().unwrap_or_default())?,
+            "libraryOpen" => {
+                if let Some(k) = library::Kind::parse(obj["kind"].as_str().unwrap_or_default()) {
+                    self.library_open_row(k, obj["id"].as_str().unwrap_or_default())?;
+                }
+            }
+            "bookmarkImport" => self.pick_library_file(library::Transfer::Import)?,
+            "bookmarkExport" => self.pick_library_file(library::Transfer::Export)?,
             "reopenTab" => self.native(Action::ReopenTab)?,
             "selectTab" => {
                 if let Some(id) = id {
@@ -716,7 +851,7 @@ impl App {
             "aiToggle" => self.ai_toggle()?,
             "adblockSite" => self.set_adblock_site(&obj)?,
             "adblockToggle" => self.set_adblock_layer(&obj)?,
-            "adblockRefresh" => {
+            "adblockRefresh" if !self.in_private() => {
                 self.blocker.refresh();
                 self.tabs_ui()?;
             }
@@ -726,6 +861,9 @@ impl App {
     }
 
     fn set_adblock_site(&mut self, obj: &Value) -> AppResult<()> {
+        if self.in_private() {
+            return Ok(());
+        }
         let i = self.current();
         self.sync_url(i)?;
         let Some(host) =
@@ -748,6 +886,9 @@ impl App {
         self.blocker_updated()
     }
     fn set_adblock_layer(&mut self, obj: &Value) -> AppResult<()> {
+        if self.in_private() {
+            return Ok(());
+        }
         let Some(enabled) = obj["enabled"].as_bool() else {
             return Ok(());
         };
@@ -781,7 +922,8 @@ impl App {
         }
         for t in &mut self.tabs {
             if let Some(v) = &mut t.view {
-                t.blocker_applied = apply_blocker(&self.blocker, &self.config, v);
+                t.blocker_applied = allow_platform_blocker(t.private)
+                    && apply_blocker(&self.blocker, &self.config, v);
             }
         }
         self.tabs_ui()?;
@@ -798,7 +940,8 @@ impl App {
     #[cfg(target_os = "macos")]
     fn sample_blocker(&mut self) -> AppResult<()> {
         let t = &self.tabs[self.current()];
-        if !self.config.adblock_network
+        if t.private
+            || !self.config.adblock_network
             || !self.blocker.usable()
             || !t.blocker_applied
             || t.busy
@@ -844,6 +987,7 @@ impl App {
         self.estimate
             .as_ref()
             .is_some_and(|(current, _, _)| token == current)
+            && !t.private
             && t.key() == token.key
             && t.url() == token.url
             && t.blocker_applied
@@ -908,7 +1052,9 @@ impl App {
         t.navigation = t.navigation.wrapping_add(1);
         t.reset_document();
         t.pending_scroll = None;
-        self.dirty = true;
+        if !t.private {
+            self.dirty = true;
+        }
         self.refresh_site(i)?;
         Ok(true)
     }
@@ -933,6 +1079,18 @@ impl App {
         t.loading_since = Instant::now();
         t.pending = None;
         t.repaint = true;
+        if started {
+            t.history_pending = None;
+        } else if event_url != ABOUT {
+            let skip = std::mem::take(&mut t.history_skip_load);
+            if !skip
+                && !t.private
+                && key.id == self.active
+                && storage::canonical_record_url(event_url).is_some()
+            {
+                t.history_pending = Some((t.navigation, event_url.to_owned()));
+            }
+        }
         if key.id == self.active {
             #[cfg(target_os = "macos")]
             if started {
@@ -940,6 +1098,7 @@ impl App {
             }
             self.page()?;
             self.status(if started { "Загрузка…" } else { "" })?;
+            self.library_rows()?;
         }
         self.tabs_ui()
     }
@@ -990,7 +1149,7 @@ impl App {
                 let title = clip_title(data["title"].as_str().unwrap_or_default());
                 let icon = icon_png(data["icon"].as_str().unwrap_or_default());
                 if title != t.state.title || icon != t.icon {
-                    if t.state.title != title {
+                    if t.state.title != title && !t.private {
                         self.dirty = true;
                     }
                     t.state.title = title;
@@ -1026,9 +1185,21 @@ impl App {
                         valid_capture = true;
                         if (t.state.scroll_x, t.state.scroll_y) != (x, y) {
                             (t.state.scroll_x, t.state.scroll_y) = (x, y);
-                            self.dirty = true;
+                            if !t.private {
+                                self.dirty = true;
+                            }
                         }
                     }
+                }
+                if let Some((epoch, url)) = t.history_pending.take()
+                    && !t.private
+                    && key.id == self.active
+                    && t.navigation == epoch
+                    && t.url() == url
+                    && let Some(db) = &mut self.store
+                {
+                    db.record_visit(&url, &t.state.title)?;
+                    update = true;
                 }
             }
         }
@@ -1042,6 +1213,7 @@ impl App {
         if update {
             if key.id == self.active {
                 self.page()?;
+                self.library_rows()?;
             }
             self.tabs_ui()?;
         }
@@ -1108,7 +1280,7 @@ impl App {
             }
             self.request_metadata(i, false)?;
         }
-        if self.dirty && self.last_save.elapsed() >= Duration::from_secs(1) {
+        if self.dirty && !self.in_private() && self.last_save.elapsed() >= Duration::from_secs(1) {
             self.save()?;
         }
         Ok(())
@@ -1117,6 +1289,7 @@ impl App {
         match m {
             Message::Shell(body) => self.shell_command(body)?,
             Message::AiShell(body) => self.ai_command(body)?,
+            Message::LibraryIo(serial, result) => self.library_io(*serial, result)?,
             Message::AiCaptured(id, raw) => self.ai_capture_result(*id, raw)?,
             Message::AiValidate(id, raw) => self.ai_validate_result(*id, raw)?,
             Message::AiWorker(id, event) => {
@@ -1156,12 +1329,14 @@ impl App {
                     && self.key_index(*k).is_some()
                     && backend::is_network(u) =>
             {
-                self.create(
+                self.create_tab(
                     SessionTab {
                         url: Some(u.clone()),
                         ..SessionTab::default()
                     },
                     false,
+                    self.in_private(),
+                    true,
                 )?;
             }
             Message::Page(k, started, url) => self.page_event(*k, *started, url)?,
@@ -1188,6 +1363,10 @@ impl App {
         }
         Ok(())
     }
+}
+
+fn allow_platform_blocker(private: bool) -> bool {
+    !private || cfg!(target_os = "macos")
 }
 
 fn apply_blocker(blocker: &Blocker, cfg: &Config, view: &mut WryView) -> bool {

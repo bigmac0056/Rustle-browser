@@ -29,6 +29,9 @@ pub struct Tab {
     pub id: u64,
     pub generation: u64,
     pub navigation: u64,
+    pub private: bool,
+    pub history_skip_load: bool,
+    pub history_pending: Option<(u64, String)>,
     pub view: Option<WryView>,
     pub blocker_applied: bool,
     pub files: Rc<RefCell<FileGate>>,
@@ -49,6 +52,9 @@ impl Tab {
             id,
             generation: 0,
             navigation: 0,
+            private: false,
+            history_skip_load: state.url.is_some(),
+            history_pending: None,
             view: None,
             blocker_applied: false,
             files: Default::default(),
@@ -90,11 +96,13 @@ impl Tab {
         self.state.scroll_x = 0.;
         self.state.scroll_y = 0.;
         self.pending = None;
+        self.history_pending = None;
         self.repaint = true;
     }
 
     pub fn eligible(&self, after: u64) -> bool {
-        after > 0
+        !self.private
+            && after > 0
             && self.view.is_some()
             && !self.busy
             && !self.prefs.keep_loaded

@@ -7,6 +7,7 @@ mod ai_session;
 mod app;
 mod backend;
 mod blocker;
+mod bookmarks_html;
 mod downloads;
 mod llm;
 #[allow(unsafe_code)]
@@ -36,6 +37,7 @@ type AppResult<T> = Result<T, Box<dyn Error>>;
 enum Message {
     Shell(String),
     AiShell(String),
+    LibraryIo(u64, app::library::IoResult),
     AiCaptured(u64, String),
     AiValidate(u64, String),
     AiWorker(u64, ai_session::WorkerEvent),
@@ -77,6 +79,8 @@ fn run() -> AppResult<()> {
     let mut placement = TabPlacement::Top;
     let mut ai_mock = None;
     let mut ai_probe = None;
+    let mut library_origin = None;
+    let mut library_probe = None;
     let mut replay = None;
     let mut ad_probe = None;
     let (smoke_mode,probe_origin)=match args.as_slice() {
@@ -84,6 +88,18 @@ fn run() -> AppResult<()> {
         [a] if a=="--smoke" => (true,None),
         [a,p] if a=="--smoke" => { placement=p.to_str().and_then(|s|s.parse().ok()).ok_or("Expected top/left/right/bottom")?; (true,None) },
         [a,u] if a=="--navigation-smoke" => (false,Some(u.to_str().ok_or("Invalid origin")?)),
+        [a, origin, phase] if a=="--library-smoke" => {
+            if !cfg!(target_os="macos"){return Err("Native library smoke is macOS-only.".into());}
+            let u=checked_library_origin(origin.to_str().ok_or("Invalid origin")?)?;
+            let restore=match phase.to_str(){Some("write")=>false,Some("restore")=>true,_=>return Err("Expected write or restore.".into())};
+            library_probe=Some(app::library_smoke::Probe::new(u.clone(),restore));
+            library_origin=Some(u);
+            (false,None)
+        }
+        [a, origin] if a=="--library-fixture" => {
+            library_origin=Some(checked_library_origin(origin.to_str().ok_or("Invalid origin")?)?);
+            (false,None)
+        }
         [a, origin] if a=="--ai-smoke" => {
             let u=checked_ai_origin(origin.to_str().ok_or("Invalid origin")?)?;
             ai_probe=Some(app::ai_smoke::Probe::new(&u));
@@ -108,10 +124,11 @@ fn run() -> AppResult<()> {
             replay=Some(app::replay::Replay::new(origin.to_str().ok_or("Invalid origin")?,phase.to_str().ok_or("Invalid phase")?)?);
             (false,None)
         }
-        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --ai-fixture ORIGIN | --ai-smoke ORIGIN | --ai-key set|delete PROFILE | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
+        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --library-smoke ORIGIN write|restore | --library-fixture ORIGIN | --ai-fixture ORIGIN | --ai-smoke ORIGIN | --ai-key set|delete PROFILE | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
     };
     let ephemeral = smoke_mode || probe_origin.is_some();
     let testing = ephemeral
+        || library_probe.is_some()
         || ai_probe.is_some()
         || replay.is_some()
         || ad_probe
@@ -136,6 +153,7 @@ fn run() -> AppResult<()> {
             replay: replay.as_ref(),
             ad_fixture: ad_probe.as_ref().map(app::ad_replay::Probe::fixture),
             ai_mock: ai_mock.as_deref(),
+            library_fixture: library_origin.as_ref(),
             avoid_focus: testing,
         },
     )?;
@@ -151,7 +169,7 @@ fn run() -> AppResult<()> {
                     if testing {
                         return Err(e);
                     }
-                    eprintln!("Rustle: {e}");
+                    log_app_error(&app, e.as_ref());
                 }
                 if let Some(r) = &mut replay {
                     r.pulse(&mut app)?;
@@ -161,6 +179,9 @@ fn run() -> AppResult<()> {
                 }
                 if let Some(r) = &ai_probe {
                     r.pulse(&app)?;
+                }
+                if let Some(r) = &mut library_probe {
+                    r.pulse(&mut app)?;
                 }
                 wake = Instant::now() + Duration::from_millis(250);
             }
@@ -185,7 +206,7 @@ fn run() -> AppResult<()> {
                         if testing {
                             return Err(e);
                         }
-                        eprintln!("Rustle: {e}");
+                        log_app_error(&app, e.as_ref());
                         let _ = app.status("Не удалось выполнить действие");
                     }
                     if let Some(c) = &mut probe
@@ -208,6 +229,11 @@ fn run() -> AppResult<()> {
                     {
                         *flow = ControlFlow::Exit;
                     }
+                    if let Some(r) = &mut library_probe
+                        && r.result(&m, &mut app)?
+                    {
+                        *flow = ControlFlow::Exit;
+                    }
                     if let Some(c) = &mut smoke
                         && c.handle(&m, &app, app.shell_ready)?
                     {
@@ -224,11 +250,19 @@ fn run() -> AppResult<()> {
             Ok(())
         })();
         if let Err(e) = result {
-            eprintln!("Rustle: {e}");
+            log_app_error(&app, e.as_ref());
             *flow = ControlFlow::ExitWithCode(1);
         }
     })
 }
+fn log_app_error(app: &App, error: &dyn Error) {
+    if app.in_private() {
+        eprintln!("Rustle: ошибка операции в приватной вкладке.");
+    } else {
+        eprintln!("Rustle: {error}");
+    }
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("Rustle: {e}");
@@ -262,4 +296,33 @@ fn checked_ai_origin(input: &str) -> AppResult<String> {
         );
     }
     Ok(url.to_string())
+}
+
+fn checked_library_origin(input: &str) -> AppResult<url::Url> {
+    if !cfg!(debug_assertions) {
+        return Err("Library fixture is available only in debug builds.".into());
+    }
+    let u = url::Url::parse(input)?;
+    let key = std::env::var("RUSTLE_STATE_KEY").unwrap_or_default();
+    if !key.starts_with("qa-library-")
+        || key.len() <= 11
+        || key.len() > 32
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || u.scheme() != "http"
+        || u.host_str() != Some("127.0.0.1")
+        || u.port().is_none()
+        || u.path() != "/"
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return Err(
+            "Library fixture requires a dedicated qa-library-* key and http://127.0.0.1:PORT."
+                .into(),
+        );
+    }
+    Ok(u)
 }

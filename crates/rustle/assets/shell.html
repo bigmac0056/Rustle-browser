@@ -8,6 +8,7 @@
 <style>
 * { box-sizing: border-box }
 html, body { width: 100%; height: 100%; margin: 0; overflow: hidden }
+body { position: relative }
 body { background: #162e26; color: #f3faeb; font: 13px system-ui, sans-serif; color-scheme: dark }
 [hidden] { display: none !important }
 button, input, select { font: inherit; min-width: 0 }
@@ -35,19 +36,52 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
 .tabtext { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext }
 .icon { display: grid; place-items: center; width: 16px; height: 16px; flex: 0 0 16px; color: #bcddbe }
 .icon img { width: 16px; height: 16px; object-fit: contain }
+.tab[data-private="true"] { background: #39314d }
+.tab[data-private="true"][data-active="true"] { border: 2px solid #d3bbfa }
+.private-mark { color: #ead9ff; font-size: 10px; font-weight: 750; white-space: nowrap; flex: 0 0 auto }
+#private-state { color: #ead9ff; background: #46355d; border-radius: 4px; padding: 2px 5px; flex-shrink: 0; font-size: 11px; font-weight: 650; white-space: nowrap }
+#newPrivateTab { color: #ead9ff }
 .unloaded { flex: 0 0 auto; font-size: 10px; color: #bcddbe }
 .tab .tabclose { flex: 0 0 auto; padding: 2px 6px; color: #f3faeb }
 #tabactions, #site { flex: 0 0 auto }
 #shield { max-width: 105px; font-size: 12px }
 #shield[data-disabled="true"] { opacity: .72 }
 #placement, #zoom { padding-inline: 4px }
+#library { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 5px; padding: 8px; min-height: 0; background: #172d25 }
+.library-top, .library-actions { display: flex; align-items: center; gap: 5px; min-width: 0; flex: none }
+.library-top h1 { font-size: 14px; margin: 0; margin-right: 6px; color: #c5f0ad; white-space: nowrap }
+#library-close { margin-inline-start: auto }
+#library [aria-pressed="true"] { background: #b8f88c; color: #152e23; font-weight: 650 }
+.library-actions { flex-wrap: wrap }
+#library-search { flex: 1 1 105px; min-width: 85px; width: auto; min-height: 27px; align-self: stretch }
+#book-tools { display: flex; gap: 5px; align-items: center; flex-wrap: wrap }
+#library-list { flex: 1 1 0; min-height: 0; overflow: auto; scrollbar-width: thin }
+.librow { display: flex; gap: 4px; align-items: stretch; margin-bottom: 4px; border: 1px solid #3d5a4a; border-radius: 6px; background: #1f3a2f }
+.librow > button { text-align: left; background: transparent }
+.librow .lib-open { flex: 1 1 0; min-width: 0; padding-block: 4px }
+.lib-title, .lib-url, .lib-time { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; unicode-bidi: plaintext }
+.lib-title { font-weight: 650 }
+.lib-url, .lib-time { color: #c4daca; font-size: 11px }
+.lib-remove { flex: 0 0 auto; font-size: 16px }
+#library-empty, #library-status { color: #c4daca; font-size: 12px; margin: 0; unicode-bidi: plaintext }
+#library-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none }
+#library-status:empty { display: none }
+@media(max-width: 420px) { .library-top h1 { display:none } #library-search { flex-basis:100% } }
+@media(max-height: 140px) {
+  #library { gap:3px; padding:3px 6px }
+  #library-search { flex-basis:80px }
+  #library button, #library input { min-height:23px }
+  #library-list .lib-url, #library-list .lib-time { display:none }
+  .librow { margin-bottom:2px }
+}
 #keepLoaded[aria-pressed="true"], #ai-open[aria-pressed="true"] { color: #152e23; background: #b8f88c }
 [data-placement="bottom"] #tabsrow { order: -1 }
 :is([data-placement="left"], [data-placement="right"]) #chrome { justify-content: flex-start; padding: 6px; gap: 5px }
 :is([data-placement="left"], [data-placement="right"]) #brand,
 :is([data-placement="left"], [data-placement="right"]) #hint { display: none }
-:is([data-placement="left"], [data-placement="right"]) #toolbar { display: grid; grid-template-columns: repeat(3, min-content) 1fr; grid-template-rows: 27px 29px; flex-basis: 60px }
-:is([data-placement="left"], [data-placement="right"]) #downloads { grid-row: 1; grid-column: 4; justify-self: end }
+:is([data-placement="left"], [data-placement="right"]) #toolbar { display: grid; grid-template-columns: repeat(4, min-content) 1fr; grid-template-rows: 27px 29px; flex-basis: 60px }
+:is([data-placement="left"], [data-placement="right"]) #downloads { grid-row: 1; grid-column: 5; justify-self: end }
+:is([data-placement="left"], [data-placement="right"]) #private-state { grid-row: 1; grid-column: 4 }
 :is([data-placement="left"], [data-placement="right"]) :is(#nav,#finder) { grid-row: 2; grid-column: 1 / -1 }
 :is([data-placement="left"], [data-placement="right"]) #tabsrow { flex: 1 1 0; flex-direction: column; align-items: stretch; order: 0 }
 :is([data-placement="left"], [data-placement="right"]) #tabactions { flex-wrap: wrap; order: -1 }
@@ -55,7 +89,7 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
 :is([data-placement="left"], [data-placement="right"]) #tabstrip { flex-direction: column; flex: 1 1 0; align-items: stretch; overflow: hidden auto; min-height: 0 }
 :is([data-placement="left"], [data-placement="right"]) .tab { width: auto }
 @media (max-width: 600px) { #brand, #hint, .keep-text { display: none } }
-@media (max-width: 380px) { #chrome { padding-inline: 5px } #toolbar, #tabsrow { gap: 3px } }
+@media (max-width: 380px) { #private-state span { display:none } #chrome { padding-inline: 5px } #toolbar, #tabsrow { gap: 3px } }
 </style>
 </head>
 <body data-surface="shell" data-placement="top">
@@ -75,6 +109,7 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
       <button type="button" id="next" title="Следующее совпадение" aria-label="Следующее совпадение">↓</button>
       <button type="button" id="hidefind" title="Закрыть поиск" aria-label="Закрыть поиск">×</button>
     </form>
+    <span id="private-state" title="Эта вкладка изолирована от других вкладок, не попадает в историю или сессию. Сайты и ваша сеть всё ещё могут видеть активность." hidden><b aria-hidden="true">●</b> Приватно<span> · без истории</span></span>
     <button id="downloads" aria-label="Загрузки" title="Загрузки">⇩</button>
     <span id="hint" aria-live="polite"></span>
   </div>
@@ -83,6 +118,8 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
     <div id="tabactions" role="group" aria-label="Управление вкладками">
       <button id="ai-open" aria-pressed="false" aria-label="Показать или скрыть ИИ-чат" title="Показать или скрыть ИИ-чат">ИИ</button>
       <button id="newTab" aria-label="Новая вкладка" title="Новая вкладка">＋</button>
+      <button id="newPrivateTab" aria-label="Новая приватная вкладка" title="Новая приватная вкладка">●＋</button>
+      <button id="library-open" aria-label="Закладки и история" title="Закладки и история">★</button>
       <button id="reopenTab" aria-label="Вернуть закрытую вкладку" title="Вернуть закрытую вкладку" disabled>↶</button>
       <select id="placement" aria-label="Расположение вкладок" title="Расположение вкладок">
         <option value="top">Сверху</option>
@@ -119,6 +156,24 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
     </div>
   </div>
 </main>
+<section id="library" aria-label="Закладки и история" hidden>
+  <div class="library-top" role="group" aria-label="Раздел библиотеки">
+    <h1>Библиотека</h1>
+    <button id="library-bookmarks" aria-pressed="true">Закладки</button>
+    <button id="library-history" aria-pressed="false">История</button>
+    <button id="library-close" title="Закрыть библиотеку" aria-label="Закрыть библиотеку">×</button>
+  </div>
+  <div class="library-actions">
+    <input id="library-search" type="search" maxlength="200" autocomplete="off" placeholder="Найти" aria-label="Поиск по названию и адресу">
+    <div id="book-tools" role="group" aria-label="Управление закладками">
+      <button id="bookmark-add" disabled title="Добавить текущую обычную HTTP(S)-страницу">＋ Текущую</button>
+      <button id="bookmark-import" title="Выбрать HTML-файл для импорта закладок">Импорт HTML</button>
+      <button id="bookmark-export" title="Выбрать новый HTML-файл для экспорта закладок">Экспорт HTML</button>
+    </div>
+  </div>
+  <div id="library-list" aria-label="Результаты"></div>
+  <p id="library-status" role="status" aria-live="polite"></p>
+</section>
 <script nonce="rustle-shell">
 'use strict';
 
@@ -138,8 +193,9 @@ let current = '';
 let activeId = null;
 let site = null;
 let blocker = null;
+let activePrivate = false;
 
-for (const action of ['back', 'forward', 'reload', 'downloads', 'newTab', 'reopenTab']) {
+for (const action of ['back', 'forward', 'reload', 'downloads', 'newTab', 'newPrivateTab', 'reopenTab']) {
   el(action).onclick = () => send(action);
 }
 el('ai-open').onclick = () => send('aiToggle');
@@ -169,6 +225,11 @@ el('prev').onclick = () => search('prev');
 el('next').onclick = () => search('next');
 el('hidefind').onclick = () => send('closeFind');
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && libraryVisible) {
+    e.preventDefault();
+    closeLibrary();
+    return;
+  }
   if (e.key === 'Escape' && !el('finder').hidden) {
     e.preventDefault();
     send('closeFind');
@@ -265,6 +326,133 @@ function title(value) {
     ? Array.from(value.slice(0, 480)).slice(0, 240).join('').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim()
     : '';
 }
+// Library data never gives this document a network target. Open and remove use
+// only IDs from the current Rust snapshot, never a URL/title returned from the DOM.
+const libraryKinds = new Set(['bookmarks','history']);
+const libraryRowId = id => typeof id === 'string' && /^[A-Za-z0-9:_-]{1,80}(?![\s\S])/.test(id);
+const libraryRowCap = 200;
+let libraryVisible = false, libraryKind = 'bookmarks', libraryRows = [];
+let libraryCanAdd = false, libraryCanOpen = false, libraryLoading = false;
+function cleanUrl(raw) {
+  if (typeof raw !== 'string' || !raw || raw.length > 8192 || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.host && !u.username && !u.password ? u.href : null;
+  } catch (_) { return null; }
+}
+function updateLibraryActions() {
+  const item = el('bookmark-add');
+  item.disabled = activePrivate || !libraryCanAdd || !cleanUrl(current);
+  item.title = activePrivate ? 'Приватные страницы нельзя добавить в закладки'
+    : 'Добавить текущую обычную HTTP(S)-страницу';
+}
+function libraryStatus(value) {
+  const message = typeof value === 'string' ? value : value && value.text;
+  const display = typeof message === 'string' ? title(message) : '';
+  const status = el('library-status');
+  status.textContent = display; status.title = display;
+  if (display && !libraryVisible) window.rustleUi.status(display);
+}
+function renderLibraryRows() {
+  const list = el('library-list');
+  list.replaceChildren();
+  const needle = el('library-search').value.trim().toLocaleLowerCase();
+  const rows = libraryRows.filter(row => !needle || (row.title + ' ' + row.url).toLocaleLowerCase().includes(needle));
+  if (rows.length === 0) {
+    let message = libraryKind === 'bookmarks' ? 'Закладок пока нет.' : 'История пока пуста.';
+    if (libraryLoading) message = 'Загрузка…';
+    else if (needle) message = 'Ничего не найдено в загруженном списке.';
+    list.append(make('p','',message));
+    list.firstElementChild.id = 'library-empty';
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const row of rows) {
+    const item = make('div','librow');
+    const open = make('button','lib-open');
+    open.type = 'button';
+    open.title = row.url;
+    open.disabled = !libraryCanOpen;
+    open.setAttribute('aria-label', 'Открыть: ' + row.title + ' (' + row.url + ')');
+    open.append(make('span','lib-title',row.title), make('span','lib-url',row.url));
+    if (row.time) open.append(make('span','lib-time',row.time));
+    const kind = libraryKind;
+    open.onclick = () => {
+      if (!libraryVisible || libraryKind !== kind || !libraryCanOpen) return;
+      send('libraryOpen',{kind,id:row.id}); closeLibrary(false);
+    };
+    item.append(open);
+    if (kind === 'bookmarks') {
+      const remove = make('button','lib-remove','×');
+      remove.type = 'button';
+      remove.title = 'Удалить закладку';
+      remove.setAttribute('aria-label','Удалить закладку: ' + row.title);
+      remove.onclick = () => {
+        if (!libraryVisible || libraryKind !== kind) return;
+        remove.disabled = true;
+        send('bookmarkRemove',{id:row.id});
+      };
+      item.append(remove);
+    }
+    fragment.append(item);
+  }
+  list.append(fragment);
+}
+function library(value) {
+  if (!value || typeof value !== 'object') return;
+  if (value.visible === false) { closeLibrary(false,false); return; }
+  if (activePrivate || !libraryKinds.has(value.kind) || value.kind !== libraryKind || !libraryVisible
+      || !Array.isArray(value.rows)) return;
+  const seen = new Set();
+  libraryRows = [];
+  for (const row of value.rows.slice(0,libraryRowCap)) {
+    if (!row || !libraryRowId(row.id) || seen.has(row.id)) continue;
+    const url = cleanUrl(row.url);
+    if (!url) continue;
+    const timestamp = row.visitedAt;
+    const time = Number.isInteger(timestamp) && timestamp > 0 && timestamp < 4e9
+      ? new Date(timestamp * 1000).toLocaleString()
+      : typeof timestamp === 'string' ? title(timestamp).slice(0,40) : '';
+    seen.add(row.id);
+    libraryRows.push({id:row.id, title:title(row.title) || url, url, time});
+  }
+  libraryLoading = false;
+  libraryCanAdd = value.canAdd === true;
+  libraryCanOpen = value.canOpen !== false;
+  updateLibraryActions(); renderLibraryRows();
+}
+function setLibraryKind(kind) {
+  if (!libraryKinds.has(kind)) return;
+  libraryKind = kind; libraryRows = []; libraryCanAdd = false; libraryCanOpen = false; libraryLoading = true;
+  el('library-bookmarks').setAttribute('aria-pressed',String(kind === 'bookmarks'));
+  el('library-history').setAttribute('aria-pressed',String(kind === 'history'));
+  el('book-tools').hidden = kind !== 'bookmarks';
+  el('library-search').value = '';
+  updateLibraryActions(); libraryStatus(''); renderLibraryRows(); send('libraryList',{kind});
+}
+function openLibrary() {
+  if (libraryVisible || activePrivate) return;
+  libraryVisible = true;
+  el('chrome').hidden = true; el('library').hidden = false;
+  setLibraryKind('bookmarks'); el('library-search').focus();
+}
+function closeLibrary(restoreFocus = true, notify = true) {
+  if (!libraryVisible) return;
+  libraryVisible = false;
+  libraryRows = [];
+  el('library-list').replaceChildren();
+  el('library').hidden = true; el('chrome').hidden = false;
+  if (notify) send('libraryClose');
+  if (restoreFocus) el('library-open').focus();
+}
+el('library-open').onclick = openLibrary;
+el('library-close').onclick = () => closeLibrary();
+el('library-bookmarks').onclick = () => setLibraryKind('bookmarks');
+el('library-history').onclick = () => setLibraryKind('history');
+el('library-search').oninput = renderLibraryRows;
+el('bookmark-add').onclick = () => { if (!el('bookmark-add').disabled) send('bookmarkCurrent'); };
+el('bookmark-import').onclick = () => send('bookmarkImport');
+el('bookmark-export').onclick = () => send('bookmarkExport');
 function makeTab(id) {
   const row = make('div', 'tab');
   const select = make('button', 'tabname');
@@ -280,24 +468,30 @@ function makeTab(id) {
   image.onerror = () => { image.hidden = true; glyph.hidden = false; };
   icon.append(glyph, image);
   const text = make('span', 'tabtext');
+  const privateMark = make('span', 'private-mark', 'Прив.');
+  privateMark.setAttribute('aria-hidden', 'true');
+  privateMark.hidden = true;
   const sleep = make('span', 'unloaded', '◌');
   sleep.title = 'Вкладка выгружена';
   sleep.setAttribute('aria-hidden', 'true');
-  select.append(icon, text, sleep);
+  select.append(icon, privateMark, text, sleep);
   select.onclick = () => send('selectTab', {id});
   const close = make('button', 'tabclose', '×');
   close.type = 'button';
   close.onclick = () => send('closeTab', {id});
   row.append(select, close);
-  return {row, select, close, image, glyph, text, sleep, icon: null, iconInput: null};
+  return {row, select, close, image, glyph, text, sleep, privateMark, icon: null, iconInput: null};
 }
 function updateTab(node, tab) {
   const name = title(tab.title) || 'Новая вкладка';
   const selected = tab.id === activeId;
   const sleeping = tab.unloaded === true;
+  const privateTab = tab.private === true;
   node.row.dataset.active = String(selected);
+  node.row.dataset.private = String(privateTab);
+  node.privateMark.hidden = !privateTab;
   node.text.textContent = name;
-  node.select.title = sleeping ? name + ' (выгружена)' : name;
+  node.select.title = (privateTab ? 'Приватная вкладка: ' : '') + name + (sleeping ? ' (выгружена)' : '');
   node.select.setAttribute('aria-label', node.select.title);
   node.select.setAttribute('aria-pressed', String(selected));
   node.close.title = 'Закрыть вкладку: ' + name;
@@ -349,13 +543,34 @@ function renderTabs(state) {
   if (oldActive !== activeId || reoriented) {
     nodes.get(activeId)?.row.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
-  renderSite(state.site);
+  activePrivate = state.activePrivate === true || state.tabs.some(tab => tab && tab.id === activeId && tab.private === true);
+  el('private-state').hidden = !activePrivate;
+  el('newPrivateTab').disabled = state.privateAvailable === false;
+  el('newPrivateTab').title = state.privateAvailable === false
+    ? 'Изолированные приватные вкладки недоступны на этой платформе' : 'Новая приватная вкладка';
+  el('ai-open').disabled = activePrivate;
+  el('ai-open').title = activePrivate ? 'ИИ недоступен в приватной вкладке' : 'Показать или скрыть ИИ-чат';
+  el('downloads').disabled = activePrivate;
+  el('downloads').title = activePrivate ? 'Загрузки недоступны в приватной вкладке' : 'Загрузки';
+  el('library-open').disabled = activePrivate;
+  el('library-open').title = activePrivate ? 'Библиотека недоступна в приватной вкладке' : 'Закладки и история';
+  const inherited = activePrivate ? 'Новая приватная вкладка' : 'Новая вкладка';
+  el('newTab').title = inherited; el('newTab').setAttribute('aria-label',inherited);
+  if (activePrivate) closeLibrary(false,false);
+  updateLibraryActions();
+  renderSite(activePrivate ? null : state.site);
   renderBlocker(state.adblock);
+  if (activePrivate) {
+    el('shield').disabled = true;
+    el('shield').title = 'Настройки блокировщика недоступны в приватной вкладке';
+  }
 }
 
 window.rustleUi = {
-  aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true)); },
+  library, libraryStatus,
+  aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {
+    closeLibrary(false);
     const find = which === 'find';
     el('finder').hidden = !find;
     el('nav').hidden = find;
@@ -375,6 +590,7 @@ window.rustleUi = {
   matches(value) { el('matches').textContent = value; },
   page(url, back, forward) {
     current = url === 'about:blank' ? '' : url;
+    updateLibraryActions();
     if (document.activeElement !== el('address')) el('address').value = current;
     el('back').disabled = !back;
     el('forward').disabled = !forward;

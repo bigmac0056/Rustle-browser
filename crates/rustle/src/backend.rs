@@ -44,6 +44,9 @@ pub struct WryEngine<'a> {
     pub files: Rc<RefCell<FileGate>>,
     pub downloads: Rc<RefCell<Downloads>>,
     pub initial: Option<ViewKey>,
+    pub private: bool,
+    #[cfg(target_os = "windows")]
+    pub state_dir: &'a std::path::Path,
 }
 pub struct WryView {
     #[cfg(target_os = "macos")]
@@ -62,7 +65,30 @@ impl BrowserEngine for WryEngine<'_> {
     type View = WryView;
     type Error = wry::Error;
     fn create_view(&self, surface: Surface, initial: Bounds) -> wry::Result<WryView> {
-        let builder = WebViewBuilder::new()
+        #[cfg(target_os = "windows")]
+        let mut context = {
+            let path = self.state_dir.join("webview2");
+            crate::storage::check_directory(&path, true).map_err(wry::Error::Io)?;
+            wry::WebContext::new(Some(path))
+        };
+        #[cfg(target_os = "windows")]
+        let builder = WebViewBuilder::new_with_web_context(&mut context);
+        #[cfg(not(target_os = "windows"))]
+        let builder = WebViewBuilder::new();
+        #[cfg(target_os = "windows")]
+        let builder = if self.private {
+            use wry::WebViewBuilderExtWindows;
+            let key = self.initial.expect("private content identity");
+            builder.with_profile_name(format!(
+                "RustlePrivate-{}-{}-{}",
+                std::process::id(),
+                key.id,
+                key.generation
+            ))
+        } else {
+            builder
+        };
+        let builder = builder
             .with_bounds(rect(initial))
             .with_incognito(true)
             .with_focused(false)
@@ -100,15 +126,24 @@ impl BrowserEngine for WryEngine<'_> {
                 let gate = self.files.clone();
                 let start = self.downloads.clone();
                 let end = self.downloads.clone();
+                let private = self.private;
                 let pp = self.proxy.clone();
                 let pn = self.proxy.clone();
                 let pm = self.proxy.clone();
                 let pd = self.proxy.clone();
                 let pe = self.proxy.clone();
-                builder
+                let builder = builder
                     .with_html(include_str!("../assets/content.html"))
-                    .with_initialization_script(include_str!("../assets/ai_selection.js"))
-                    .with_devtools(true)
+                    .with_devtools(!private);
+                let builder = if private {
+                    builder
+                } else {
+                    builder.with_initialization_script_for_main_only(
+                        include_str!("../assets/ai_selection.js"),
+                        true,
+                    )
+                };
+                builder
                     .with_navigation_handler(move |url| gate.borrow_mut().accept(&url))
                     .with_on_page_load_handler(move |event, url| {
                         if url.len() <= 16384 {
@@ -129,17 +164,30 @@ impl BrowserEngine for WryEngine<'_> {
                         NewWindowResponse::Deny
                     })
                     .with_download_started_handler(move |url, path| {
+                        if private {
+                            return false;
+                        }
                         let ok = start.borrow_mut().start(key, &url, path);
                         let _ = pd.send_event(Message::DownloadChanged(key));
                         ok
                     })
                     .with_download_completed_handler(move |url, path, ok| {
+                        if private {
+                            return;
+                        }
                         end.borrow_mut().finish(key, &url, path.as_deref(), ok);
                         let _ = pe.send_event(Message::DownloadChanged(key));
                     })
             }
         };
         let webview = builder.build_as_child(self.parent)?;
+        // Wry creates only our embedded blank HTML here; verify native policy
+        // before App can load any external or local user document.
+        if self.private && !private_store(&webview) {
+            return Err(wry::Error::Io(std::io::Error::other(
+                "Приватное хранилище недоступно; вкладка не была открыта.",
+            )));
+        }
         #[cfg(target_os = "windows")]
         {
             let proxy = self.proxy.clone();
@@ -159,6 +207,46 @@ impl BrowserEngine for WryEngine<'_> {
         })
     }
 }
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn private_store(w: &WebView) -> bool {
+    use wry::WebViewExtMacOS;
+    // SAFETY: creation and this read occur synchronously on the Cocoa main
+    // thread. The wrapper owns the live view and all returned objects are retained.
+    unsafe {
+        !w.webview()
+            .configuration()
+            .websiteDataStore()
+            .isPersistent()
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn private_store(w: &WebView) -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_13, ICoreWebView2Environment10,
+    };
+    use windows_core::{BOOL, Interface};
+    use wry::WebViewExtWindows;
+    // SAFETY: all interfaces come from this live UI-thread controller; COM
+    // retains them until drop, and the written BOOL has valid local storage.
+    let result = (|| -> windows_core::Result<bool> {
+        let _: ICoreWebView2Environment10 = w.environment().cast()?;
+        let current: ICoreWebView2_13 = w.webview().cast()?;
+        let mut enabled = BOOL::default();
+        unsafe {
+            current.Profile()?.IsInPrivateModeEnabled(&mut enabled)?;
+        }
+        Ok(enabled.as_bool())
+    })();
+    result.unwrap_or(false)
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn private_store(_: &WebView) -> bool {
+    false
+}
+
 impl TabView for WryView {
     type Error = wry::Error;
     fn set_bounds(&self, b: Bounds) -> wry::Result<()> {

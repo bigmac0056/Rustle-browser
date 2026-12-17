@@ -1,4 +1,4 @@
-//! Project-local preferences and a bounded snapshot of tabs. No content or credential storage.
+//! Project-local preferences, normal-mode tabs, bookmarks and history. No document or credential storage.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use rustle_core::TabPlacement;
 use serde_json::{Value, json};
@@ -9,11 +9,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::{Host, Url};
 
 pub const MAX_OPEN_TABS: usize = 128;
 pub const MAX_CLOSED_TABS: usize = 20;
+pub const MAX_BOOKMARKS: usize = 5_000;
+pub const MAX_HISTORY: usize = 10_000;
+const MAX_IMPORT_ROWS: usize = 10_000;
+const MAX_RECORD_URL_BYTES: usize = 4_096;
 const MAX_CONFIG_BYTES: u64 = 16_384;
 const MAX_TIMEOUT: u64 = 86_400;
 const MAX_SCROLL: f64 = 10_000_000.0;
@@ -21,7 +25,7 @@ const MAX_URL_BYTES: usize = 16_384;
 const MAX_TITLE_CHARS: usize = 300;
 const CONFIG_FILE: &str = "config.json";
 const DB_FILE: &str = "browser.sqlite3";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const STAGE3_SCHEMA: &str = "
             CREATE TABLE IF NOT EXISTS site_prefs (
                 host TEXT PRIMARY KEY NOT NULL,
@@ -41,6 +45,23 @@ const STAGE3_SCHEMA: &str = "
                 y REAL NOT NULL,
                 PRIMARY KEY (bucket, ordinal)
             );
+";
+const STAGE4_SCHEMA: &str = "
+    CREATE TABLE adblock_allowlist (host TEXT PRIMARY KEY NOT NULL);
+";
+const STAGE5_SCHEMA: &str = "
+    CREATE TABLE bookmarks (
+        url TEXT PRIMARY KEY NOT NULL CHECK(length(CAST(url AS BLOB)) BETWEEN 1 AND 4096),
+        title TEXT NOT NULL CHECK(length(title) <= 300),
+        created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0)
+    ) STRICT;
+    CREATE INDEX bookmarks_newest ON bookmarks(created_at_ms DESC, url);
+    CREATE TABLE history_visits (
+        id INTEGER PRIMARY KEY,
+        url TEXT NOT NULL CHECK(length(CAST(url AS BLOB)) BETWEEN 1 AND 4096),
+        title TEXT NOT NULL CHECK(length(title) <= 300),
+        visited_at_ms INTEGER NOT NULL CHECK(visited_at_ms >= 0)
+    ) STRICT;
 ";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -182,11 +203,35 @@ impl Default for SitePrefs {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bookmark {
+    pub url: String,
+    pub title: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryVisit {
+    pub url: String,
+    pub title: String,
+    pub visited_at_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BookmarkImport {
+    pub inserted: usize,
+    /// Invalid input, duplicates, existing bookmarks and rows beyond capacity.
+    pub skipped: usize,
+}
+
 #[derive(Debug)]
 pub enum StoreError {
     Io(io::Error),
     Sql(rusqlite::Error),
     InvalidHost,
+    InvalidRecordUrl,
+    BookmarksFull,
+    ImportTooLarge,
     UnsupportedSchema(i64),
 }
 
@@ -198,6 +243,14 @@ impl fmt::Display for StoreError {
             Self::Io(error) => write!(f, "Ошибка доступа к профилю: {error}"),
             Self::Sql(error) => write!(f, "Ошибка SQLite: {error}"),
             Self::InvalidHost => f.write_str("Для настроек сайта нужен корректный сетевой адрес."),
+            Self::InvalidRecordUrl => {
+                f.write_str("Нужен корректный HTTP(S)-адрес без логина и пароля.")
+            }
+            Self::BookmarksFull => write!(f, "Достигнут лимит закладок ({MAX_BOOKMARKS})."),
+            Self::ImportTooLarge => write!(
+                f,
+                "В одном импорте допустимо не больше {MAX_IMPORT_ROWS} записей."
+            ),
             Self::UnsupportedSchema(version) => write!(
                 f,
                 "Версия схемы профиля {version} не поддерживается (ожидалась {SCHEMA_VERSION} или старее)."
@@ -211,7 +264,11 @@ impl Error for StoreError {
         match self {
             Self::Io(error) => Some(error),
             Self::Sql(error) => Some(error),
-            Self::InvalidHost | Self::UnsupportedSchema(_) => None,
+            Self::InvalidHost
+            | Self::InvalidRecordUrl
+            | Self::BookmarksFull
+            | Self::ImportTooLarge
+            | Self::UnsupportedSchema(_) => None,
         }
     }
 }
@@ -258,18 +315,19 @@ impl BrowserStore {
         db.execute_batch("PRAGMA trusted_schema = OFF;")?;
         match schema_version(&db)? {
             SCHEMA_VERSION => (),
-            0 => {
-                // Stage 3 databases used SQLite's default schema version (0).
-                // Recheck after obtaining the reservation in case another process migrated it.
+            0 | 1 => {
+                // Recheck after obtaining the write reservation; another process could
+                // already have upgraded the profile between the read and the lock.
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                match schema_version(&tx)? {
-                    0 => {
-                        tx.execute_batch(STAGE3_SCHEMA)?;
-                        tx.execute_batch(
-                            "CREATE TABLE adblock_allowlist (
-                            host TEXT PRIMARY KEY NOT NULL
-                        );",
-                        )?;
+                let current = schema_version(&tx)?;
+                match current {
+                    0 | 1 => {
+                        if current == 0 {
+                            // Original Stage 3 data may already contain the v0 tables.
+                            tx.execute_batch(STAGE3_SCHEMA)?;
+                            tx.execute_batch(STAGE4_SCHEMA)?;
+                        }
+                        tx.execute_batch(STAGE5_SCHEMA)?;
                         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     }
                     SCHEMA_VERSION => (),
@@ -355,6 +413,177 @@ impl BrowserStore {
             params![host, prefs.zoom_percent, prefs.keep_loaded],
         )?;
         Ok(())
+    }
+
+    /// Newest first; malformed records are skipped instead of becoming navigable URLs.
+    pub fn list_bookmarks(&self, limit: usize) -> StoreResult<Vec<Bookmark>> {
+        let mut query = self.db.prepare(
+            "SELECT url,title,created_at_ms FROM bookmarks
+             ORDER BY created_at_ms DESC,url LIMIT ?1",
+        )?;
+        let rows = query.query_map([limit.min(MAX_BOOKMARKS) as i64], |row| {
+            let (Ok(url), Ok(title), Ok(time)) = (
+                row.get_ref(0)?.as_str(),
+                row.get_ref(1)?.as_str(),
+                row.get::<_, i64>(2),
+            ) else {
+                return Ok(None);
+            };
+            Ok(canonical_record_url(url)
+                .filter(|u| *u == url && time >= 0)
+                .map(|url| Bookmark {
+                    url,
+                    title: record_title(title),
+                    created_at_ms: time,
+                }))
+        })?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// Normal-mode caller only. Updates a bookmark's title without changing creation time.
+    pub fn upsert_bookmark(&mut self, url: &str, title: &str) -> StoreResult<()> {
+        let url = canonical_record_url(url).ok_or(StoreError::InvalidRecordUrl)?;
+        let title = record_title(title);
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE bookmarks SET title=?2 WHERE url=?1",
+            params![url, title],
+        )?;
+        if changed == 0 {
+            if bookmark_count(&tx)? >= MAX_BOOKMARKS {
+                return Err(StoreError::BookmarksFull);
+            }
+            tx.execute(
+                "INSERT INTO bookmarks (url,title,created_at_ms) VALUES (?1,?2,?3)",
+                params![url, title, now_ms()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_bookmark(&mut self, url: &str) -> StoreResult<bool> {
+        let url = canonical_record_url(url).ok_or(StoreError::InvalidRecordUrl)?;
+        Ok(self
+            .db
+            .execute("DELETE FROM bookmarks WHERE url=?1", [url])?
+            != 0)
+    }
+
+    /// One atomic merge. The first occurrence wins. Existing titles and creation dates
+    /// are always retained. Input ADD_DATE is in Unix seconds; stored dates are milliseconds.
+    pub fn import_bookmarks(
+        &mut self,
+        items: &[(String, String, Option<u64>)],
+    ) -> StoreResult<BookmarkImport> {
+        if items.len() > MAX_IMPORT_ROWS {
+            return Err(StoreError::ImportTooLarge);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut available = MAX_BOOKMARKS.saturating_sub(bookmark_count(&tx)?);
+        let now = now_ms();
+        let mut inserted = 0;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO bookmarks (url,title,created_at_ms) VALUES (?1,?2,?3)
+                 ON CONFLICT(url) DO NOTHING",
+            )?;
+            for (raw_url, title, added_at) in items {
+                if available == 0 {
+                    break;
+                }
+                let Some(url) = canonical_record_url(raw_url) else {
+                    continue;
+                };
+                let time = added_at
+                    .and_then(|s| s.checked_mul(1000))
+                    .and_then(|ms| i64::try_from(ms).ok())
+                    .filter(|&ms| ms <= now)
+                    .unwrap_or(now);
+                let changed = insert.execute(params![url, record_title(title), time])?;
+                available -= changed;
+                inserted += changed;
+            }
+        }
+        tx.commit()?;
+        Ok(BookmarkImport {
+            inserted,
+            skipped: items.len() - inserted,
+        })
+    }
+
+    /// Normal-mode committed top-level navigation only. Never pass private pages, URL
+    /// input, restore/reload, redirects that didn't commit, metadata polls, or subresources.
+    /// Consecutive equal addresses coalesce, and fragments are never stored in history.
+    pub fn record_visit(&mut self, url: &str, title: &str) -> StoreResult<()> {
+        let url = history_url(url).ok_or(StoreError::InvalidRecordUrl)?;
+        let title = record_title(title);
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let last = tx
+            .query_row(
+                "SELECT id,url FROM history_visits ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1).ok())),
+            )
+            .optional()?;
+        if let Some((id, _)) = last.filter(|(_, previous)| previous.as_deref() == Some(&url)) {
+            if !title.is_empty() {
+                tx.execute(
+                    "UPDATE history_visits SET title=?2 WHERE id=?1",
+                    params![id, title],
+                )?;
+            }
+        } else {
+            tx.execute(
+                "INSERT INTO history_visits(url,title,visited_at_ms) VALUES (?1,?2,?3)",
+                params![url, title, now_ms()],
+            )?;
+            tx.execute(
+                "DELETE FROM history_visits WHERE id <=
+                 (SELECT id FROM history_visits ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+                [MAX_HISTORY as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Most recently committed visit first, including when the system clock moves backwards.
+    pub fn list_history(&self, limit: usize) -> StoreResult<Vec<HistoryVisit>> {
+        let mut query = self.db.prepare(
+            "SELECT url,title,visited_at_ms FROM history_visits ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = query.query_map([limit.min(MAX_HISTORY) as i64], |row| {
+            let (Ok(url), Ok(title), Ok(time)) = (
+                row.get_ref(0)?.as_str(),
+                row.get_ref(1)?.as_str(),
+                row.get::<_, i64>(2),
+            ) else {
+                return Ok(None);
+            };
+            Ok(history_url(url)
+                .filter(|u| *u == url && time >= 0)
+                .map(|url| HistoryVisit {
+                    url,
+                    title: record_title(title),
+                    visited_at_ms: time,
+                }))
+        })?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect())
     }
 
     pub fn load_session(&self) -> StoreResult<Session> {
@@ -471,6 +700,74 @@ fn web_url(input: &str) -> Option<Url> {
         return None;
     }
     (url.as_str().len() <= MAX_URL_BYTES).then_some(url)
+}
+
+/// Canonical bookmark URL. No implicit parsing of text as a URL or filesystem path.
+/// Signed query strings are not rewritten; a normal bookmark can contain sensitive paths/queries.
+pub fn canonical_record_url(input: &str) -> Option<String> {
+    record_url(input).map(|u| u.to_string())
+}
+
+fn record_url(input: &str) -> Option<Url> {
+    if input.len() > MAX_RECORD_URL_BYTES || input.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = web_url(input)?;
+    if let Some(Host::Domain(domain)) = url.host() {
+        let name = domain.strip_suffix('.').unwrap_or(domain);
+        if !valid_record_domain(name) {
+            return None;
+        }
+    }
+    (url.as_str().len() <= MAX_RECORD_URL_BYTES).then_some(url)
+}
+
+fn valid_record_domain(name: &str) -> bool {
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+fn history_url(input: &str) -> Option<String> {
+    let mut url = record_url(input)?;
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
+fn record_title(title: &str) -> String {
+    // Bound even a maliciously long all-control / all-whitespace title.
+    title
+        .chars()
+        .take(1200)
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|&c| !forbidden_in_state(c))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_TITLE_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn bookmark_count(db: &Connection) -> StoreResult<usize> {
+    let count: i64 = db.query_row("SELECT count(*) FROM bookmarks", [], |row| row.get(0))?;
+    Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
 pub fn normalized_host(input: &str) -> Option<String> {
@@ -1061,5 +1358,344 @@ mod tests {
             br#"{"adblock_network":"false","adblock_cosmetic":null,"adblock_scriptlets":1}"#,
         );
         assert_eq!(malformed, Config::default());
+    }
+    #[test]
+    fn v1_migration_preserves_legacy_data_and_reopens_fresh_records() {
+        let profile = TestProfile::new();
+        let path = profile.0.join(DB_FILE);
+        let old_config = br#"{"placement":"bottom","inactivity_seconds":51}"#;
+        fs::write(profile.0.join(CONFIG_FILE), old_config).unwrap();
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(STAGE3_SCHEMA).unwrap();
+            old.execute_batch(STAGE4_SCHEMA).unwrap();
+            old.execute_batch(
+                "
+                PRAGMA user_version=1;
+                INSERT INTO adblock_allowlist (host) VALUES ('example.test');
+                INSERT INTO site_prefs VALUES ('example.test',125,1);
+                INSERT INTO session_meta VALUES (1,0);
+                INSERT INTO session_tabs VALUES (0,0,'https://example.test/saved','Old tab',0,12);
+                INSERT INTO session_tabs VALUES (1,0,'https://example.test/closed','Closed',0,36);
+            ",
+            )
+            .unwrap();
+        }
+        {
+            let mut store = BrowserStore::open(&profile.0).unwrap();
+            assert_eq!(schema_version(&store.db).unwrap(), 2);
+            assert_eq!(
+                store.site("example.test").unwrap(),
+                SitePrefs {
+                    zoom_percent: 125,
+                    keep_loaded: true
+                }
+            );
+            assert!(store.adblock_disabled("example.test").unwrap());
+            let session = store.load_session().unwrap();
+            assert_eq!(session.active, Some(0));
+            assert_eq!(session.tabs[0].scroll_y, 12.);
+            assert_eq!(session.closed[0].title, "Closed");
+            assert!(store.list_history(10).unwrap().is_empty());
+            assert!(store.list_bookmarks(10).unwrap().is_empty());
+            store
+                .record_visit("https://example.test/entry", "Entry")
+                .unwrap();
+            store
+                .upsert_bookmark("https://example.test/saved", "Bookmark")
+                .unwrap();
+        }
+        let store = BrowserStore::open(&profile.0).unwrap();
+        assert_eq!(schema_version(&store.db).unwrap(), SCHEMA_VERSION);
+        assert_eq!(store.list_history(10).unwrap()[0].title, "Entry");
+        assert_eq!(store.list_bookmarks(10).unwrap()[0].title, "Bookmark");
+        assert_eq!(store.load_session().unwrap().tabs[0].title, "Old tab");
+        assert_eq!(fs::read(profile.0.join(CONFIG_FILE)).unwrap(), old_config);
+    }
+
+    #[test]
+    fn failed_stage_five_migration_rolls_back_partial_schema() {
+        let profile = TestProfile::new();
+        let path = profile.0.join(DB_FILE);
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(STAGE3_SCHEMA).unwrap();
+            old.execute_batch(STAGE4_SCHEMA).unwrap();
+            old.execute_batch(
+                "
+                PRAGMA user_version=1;
+                INSERT INTO adblock_allowlist (host) VALUES ('keep.test');
+                CREATE TABLE history_visits (something TEXT);
+            ",
+            )
+            .unwrap();
+        }
+        // history_visits already exists, after bookmarks and its index were created.
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            BrowserStore::open(&profile.0),
+            Err(StoreError::Sql(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let check = Connection::open(&path).unwrap();
+        assert_eq!(schema_version(&check).unwrap(), 1);
+        assert!(
+            !check
+                .query_row::<bool, _, _>(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='bookmarks')",
+                    [],
+                    |r| r.get(0)
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn record_urls_require_web_urls_and_canonicalize() {
+        assert_eq!(
+            canonical_record_url("HTTPS://ExAMPle.test:443/dir/../a?q=1#section").as_deref(),
+            Some("https://example.test/a?q=1#section")
+        );
+        assert_eq!(
+            canonical_record_url("http://[::1]:8080/").as_deref(),
+            Some("http://[::1]:8080/")
+        );
+        assert_eq!(
+            canonical_record_url("https://пример.рф").as_deref(),
+            Some("https://xn--e1afmkfd.xn--p1ai/")
+        );
+        for bad in [
+            "http:example.test",
+            "https:///example.test",
+            "https://",
+            "//example.test",
+            "example.test",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file:///example.test",
+            "/private.txt",
+            "https://u:p@example.test",
+            "https://@example.test",
+            "https://user@example.test",
+            "https://example.test\\x",
+            "https://example.test/ x",
+            " https://example.test",
+            "https://example.test/\n",
+            "https://example.test/\u{202e}",
+            "https://*.test/",
+            "https://example..test/",
+        ] {
+            assert!(canonical_record_url(bad).is_none(), "{bad:?}");
+        }
+        assert!(
+            canonical_record_url(&format!(
+                "https://example.test/{}",
+                "x".repeat(MAX_RECORD_URL_BYTES)
+            ))
+            .is_none()
+        );
+        assert!(
+            canonical_record_url(&format!("https://example.test/{}", "é".repeat(1500))).is_none()
+        );
+    }
+
+    #[test]
+    fn bookmarks_merge_preserving_existing_and_rollback_on_failure() {
+        fn item(url: &str, title: &str, time: Option<u64>) -> (String, String, Option<u64>) {
+            (url.to_owned(), title.to_owned(), time)
+        }
+        let mut store = memory();
+        store
+            .upsert_bookmark("https://example.test/#kept", "Kept ✓")
+            .unwrap();
+        let kept = store.list_bookmarks(1).unwrap().remove(0);
+        let result = store
+            .import_bookmarks(&[
+                item(
+                    "https://EXAMPLE.test:443/#kept",
+                    "Foreign replacement",
+                    Some(99),
+                ),
+                item("https://example.test/first", "   First \n 🐚  ", Some(120)),
+                item("https://example.test/first", "Later duplicate", Some(240)),
+                item("https://u:p@example.test/ignore", "ignored", None),
+                item("file:///missing", "ignored", None),
+                item(
+                    "https://example.test/future",
+                    "Huge timestamp",
+                    Some(u64::MAX),
+                ),
+            ])
+            .unwrap();
+        assert_eq!(
+            result,
+            BookmarkImport {
+                inserted: 2,
+                skipped: 4
+            }
+        );
+        let bookmarks = store.list_bookmarks(30).unwrap();
+        assert!(bookmarks.contains(&kept));
+        assert_eq!(
+            bookmarks.last().unwrap(),
+            &Bookmark {
+                url: "https://example.test/first".into(),
+                title: "First 🐚".into(),
+                created_at_ms: 120_000
+            }
+        );
+        assert!(
+            bookmarks
+                .iter()
+                .find(|b| b.url.ends_with("future"))
+                .unwrap()
+                .created_at_ms
+                <= now_ms()
+        );
+        store
+            .upsert_bookmark("https://example.test/#kept", "New title")
+            .unwrap();
+        let changed = store
+            .list_bookmarks(30)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.url == kept.url)
+            .unwrap();
+        assert_eq!(changed.created_at_ms, kept.created_at_ms);
+        assert_eq!(changed.title, "New title");
+        store
+            .db
+            .execute_batch(
+                "
+            CREATE TRIGGER fail_bookmark_import BEFORE INSERT ON bookmarks
+            WHEN NEW.url='https://example.test/abort' BEGIN SELECT RAISE(ABORT,'fixture'); END;
+        ",
+            )
+            .unwrap();
+        assert!(
+            store
+                .import_bookmarks(&[
+                    item("https://example.test/transient", "Must roll back", None),
+                    item("https://example.test/abort", "", None)
+                ])
+                .is_err()
+        );
+        assert_eq!(store.list_bookmarks(30).unwrap().len(), 3);
+        assert!(store.remove_bookmark("https://EXAMPLE.TEST/first").unwrap());
+        assert!(!store.remove_bookmark("https://example.test/first").unwrap());
+        assert!(matches!(
+            store.remove_bookmark("file:///a"),
+            Err(StoreError::InvalidRecordUrl)
+        ));
+    }
+
+    #[test]
+    fn visits_strip_fragments_coalesce_and_ignore_invalid_rows() {
+        let mut store = memory();
+        store
+            .upsert_bookmark("https://example.test#anchor", "Bookmark")
+            .unwrap();
+        let clean = "https://example.test/?q=test";
+        store
+            .record_visit(&format!("{clean}#a"), "first title")
+            .unwrap();
+        store
+            .record_visit(&format!("{clean}#b"), "updated title")
+            .unwrap();
+        let history = store.list_history(100).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].url, clean);
+        assert_eq!(history[0].title, "updated title");
+        store
+            .record_visit("https://example.test/other", &"🐚".repeat(321))
+            .unwrap();
+        store.record_visit(clean, "back again").unwrap();
+        assert!(matches!(
+            store.record_visit("https://user:pass@example.test", "never"),
+            Err(StoreError::InvalidRecordUrl)
+        ));
+        assert!(matches!(
+            store.record_visit("file:///private", "never"),
+            Err(StoreError::InvalidRecordUrl)
+        ));
+        store
+            .db
+            .execute_batch(
+                "
+            INSERT INTO history_visits (url,title,visited_at_ms) VALUES
+                ('javascript:alert(1)','unsafe',0),
+                ('https://example.test/#should-be-absent','tampered hash',0),
+                (CAST(x'FF' AS TEXT),'malformed',0);
+            INSERT INTO bookmarks VALUES ('file:///secret','tampered',0);
+        ",
+            )
+            .unwrap();
+        let history = store.list_history(100).unwrap();
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].title, "back again");
+        assert_eq!(history[1].title.chars().count(), 300);
+        assert_eq!(history[2].title, "updated title");
+        assert_eq!(
+            store.list_bookmarks(100).unwrap()[0].url,
+            "https://example.test/#anchor"
+        );
+    }
+
+    #[test]
+    fn caps_keep_newest_history_and_do_not_evict_bookmarks() {
+        let mut store = memory();
+        store
+            .db
+            .execute(
+                "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<?1)
+             INSERT INTO history_visits(id,url,title,visited_at_ms)
+             SELECT id,'https://test.invalid/' || id,'',id FROM n",
+                [MAX_HISTORY as i64],
+            )
+            .unwrap();
+        store
+            .record_visit("https://test.invalid/new", "new")
+            .unwrap();
+        assert_eq!(store.list_history(1).unwrap()[0].title, "new");
+        assert_eq!(store.list_history(0).unwrap().len(), 0);
+        let visits = store.list_history(usize::MAX).unwrap();
+        assert_eq!(visits.len(), MAX_HISTORY);
+        assert_eq!(visits.last().unwrap().url, "https://test.invalid/2");
+        store
+            .db
+            .execute(
+                "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<?1)
+             INSERT INTO bookmarks(url,title,created_at_ms)
+             SELECT 'https://test.invalid/' || id,'',id FROM n",
+                [MAX_BOOKMARKS as i64],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.upsert_bookmark("https://test.invalid/new", "new"),
+            Err(StoreError::BookmarksFull)
+        ));
+        store
+            .upsert_bookmark("https://test.invalid/1", "existing")
+            .unwrap();
+        let result = store
+            .import_bookmarks(&[("https://test.invalid/new".into(), "new".into(), None)])
+            .unwrap();
+        assert_eq!(
+            result,
+            BookmarkImport {
+                inserted: 0,
+                skipped: 1
+            }
+        );
+        let bookmarks = store.list_bookmarks(usize::MAX).unwrap();
+        assert_eq!(bookmarks.len(), MAX_BOOKMARKS);
+        assert_eq!(bookmarks.last().unwrap().title, "existing");
+        assert!(matches!(
+            store.import_bookmarks(&vec![
+                (String::new(), String::new(), None);
+                MAX_IMPORT_ROWS + 1
+            ]),
+            Err(StoreError::ImportTooLarge)
+        ));
     }
 }

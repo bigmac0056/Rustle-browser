@@ -79,6 +79,41 @@ impl TabLayout {
         };
         Self { shell, content }
     }
+    /// Temporarily reserve space in the horizontal Chrome child, not an overlay.
+    /// Vertical tab bars already use the full height.
+    pub fn with_library(self, placement: TabPlacement, open: bool) -> Self {
+        let size = if open {
+            (self.content.height - 125.).clamp(0., 245.)
+        } else {
+            0.
+        };
+        match placement {
+            TabPlacement::Top => Self {
+                shell: Bounds {
+                    height: self.shell.height + size,
+                    ..self.shell
+                },
+                content: Bounds {
+                    y: self.content.y + size,
+                    height: self.content.height - size,
+                    ..self.content
+                },
+            },
+            TabPlacement::Bottom => Self {
+                shell: Bounds {
+                    y: self.shell.y - size,
+                    height: self.shell.height + size,
+                    ..self.shell
+                },
+                content: Bounds {
+                    height: self.content.height - size,
+                    ..self.content
+                },
+            },
+            _ => self,
+        }
+    }
+
     /// The adjacent AI child takes part of the content area, not the tab strip.
     /// Keep at least 125 points for the page; a very narrow window hides the side.
     pub fn with_sidebar(self, open: bool) -> (Bounds, Bounds) {
@@ -113,6 +148,21 @@ mod tests {
         TabPlacement::Right,
         TabPlacement::Bottom,
     ];
+
+    #[test]
+    fn library_reserves_no_overlay_and_keeps_the_page() {
+        for p in PLACEMENTS {
+            let closed = TabLayout::new(800., 560., p);
+            assert_eq!(closed.with_library(p, false), closed);
+            let open = closed.with_library(p, true);
+            assert!(open.content.height >= 125.);
+            match p {
+                TabPlacement::Top => assert_eq!(open.shell.height, open.content.y),
+                TabPlacement::Bottom => assert_eq!(open.content.height, open.shell.y),
+                _ => assert_eq!(open, closed),
+            }
+        }
+    }
 
     #[test]
     fn sidebar_uses_only_content_and_is_hidden_when_closed_or_too_narrow() {
