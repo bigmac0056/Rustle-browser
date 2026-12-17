@@ -1,0 +1,201 @@
+//! The sidebar command surface is distinct from site and toolbar IPC.
+use super::*;
+
+impl App {
+    pub(super) fn ai_toggle(&mut self) -> AppResult<()> {
+        if self.ai.open {
+            return self.ai_close();
+        }
+        let bounds = self.layout().with_sidebar(true).1;
+        if !bounds.has_area() {
+            return self.status("Увеличьте окно, чтобы открыть ИИ-сайдбар.");
+        }
+        if self.ai_view.is_none() {
+            self.ai_view = Some(
+                WryEngine {
+                    parent: &self.window,
+                    proxy: self.proxy.clone(),
+                    files: Default::default(),
+                    downloads: self.downloads.clone(),
+                    initial: None,
+                }
+                .create_view(Surface::Ai, bounds)?,
+            );
+        }
+        self.ai.open = true;
+        self.resize()?;
+        self.shell_js("window.rustleUi?.aiState?.(true)")?;
+        if self.accept_focus
+            && let Some(v) = &self.ai_view
+        {
+            v.focus()?;
+        }
+        Ok(())
+    }
+    fn ai_close(&mut self) -> AppResult<()> {
+        if let Some(ui) = self.ai.cancel() {
+            self.ai_event(ui)?;
+        }
+        self.ai_notice("Запрос отменён при закрытии панели.")?;
+        self.ai.open = false;
+        self.resize()?;
+        self.shell_js("window.rustleUi?.aiState?.(false)")?;
+        self.focus_content()
+    }
+    pub(super) fn ai_event(&self, event: UiEvent) -> AppResult<()> {
+        if self.ai.ready
+            && let Some(v) = &self.ai_view
+        {
+            let (method, packet) = event;
+            v.evaluate_script(&format!("window.rustleAi?.{method}({packet})"))
+                .map_err(|_| "Сайдбар не смог обновить состояние.")?;
+        }
+        Ok(())
+    }
+    fn ai_notice(&self, text: &str) -> AppResult<()> {
+        self.ai_event(("notice", json!({"text":text})))
+    }
+    pub(super) fn ai_invalidate(&mut self, text: &str) {
+        if self.ai.invalidate() {
+            let _ = self.ai_notice(text);
+        }
+    }
+    pub(super) fn ai_navigation(&mut self) {
+        let i = self.current();
+        self.tabs[i].navigation = self.tabs[i].navigation.wrapping_add(1);
+        self.ai_invalidate("Документ изменился. Сформируйте предпросмотр заново.");
+    }
+    fn ai_scope(&self) -> Option<Scope> {
+        let t = &self.tabs[self.current()];
+        let u = t.view.as_ref()?.url().ok()?;
+        (self.ai.open && !t.busy && backend::is_network(&u) && u == t.url()).then(|| Scope {
+            key: t.key(),
+            navigation: t.navigation,
+            url: u,
+        })
+    }
+    pub(super) fn ai_command(&mut self, raw: &str) -> AppResult<()> {
+        if !self.ai.open || raw.len() > 16384 {
+            return Ok(());
+        }
+        let Ok(body) = serde_json::from_str::<Value>(raw) else {
+            return Ok(());
+        };
+        if body["v"].as_u64() != Some(1) {
+            return Ok(());
+        }
+        let field = |name: &str| body[name].as_str().unwrap_or_default();
+        let action = field("action");
+        if action == "aiReady" {
+            self.ai.ready = true;
+            self.ai_event(("profiles", self.ai.profiles()))?;
+            if let Some(e) = &self.ai.profile_error {
+                self.ai_notice(e)?;
+            }
+            return Ok(());
+        }
+        if !self.ai.ready {
+            return Ok(());
+        }
+        match action {
+            "aiClose" => self.ai_close()?,
+            "aiClear" => {
+                self.ai.clear();
+                self.ai_event(("reset", Value::Null))?;
+            }
+            "aiCancel" => {
+                if let Some(e) = self.ai.cancel() {
+                    self.ai_event(e)?;
+                } else {
+                    self.ai_notice("Отменено.")?;
+                }
+            }
+            "aiSelectProfile" => {
+                if let Some(e) = self.ai.select(field("profileId")) {
+                    self.ai_event(e)?;
+                }
+            }
+            "aiDiscardPreview" => self.ai.discard(field("token")),
+            "aiAsk" => {
+                let scope = self.ai_scope();
+                match self.ai.ask(
+                    field("profileId"),
+                    field("question"),
+                    field("mode"),
+                    scope,
+                    &self.proxy,
+                ) {
+                    Ok(Ask::Begin(packet)) => self.ai_event(("begin", packet))?,
+                    Ok(Ask::Collect(id, js)) => {
+                        let p = self.proxy.clone();
+                        if self
+                            .content()
+                            .evaluate_script_with_callback(&js, move |raw| {
+                                let value = if raw.len() <= 620000 {
+                                    raw
+                                } else {
+                                    String::new()
+                                };
+                                let _ = p.send_event(Message::AiCaptured(id, value));
+                            })
+                            .is_err()
+                        {
+                            self.ai_invalidate("Не удалось прочитать текст документа.");
+                        }
+                    }
+                    Err(e) => self.ai_notice(&e)?,
+                }
+            }
+            "aiSendPreview" => {
+                let scope = self.ai_scope();
+                match self.ai.approve(field("token"), scope.as_ref()) {
+                    Ok(id) => {
+                        let p = self.proxy.clone();
+                        if self
+                            .content()
+                            .evaluate_script_with_callback(
+                                "String(performance.timeOrigin)",
+                                move |value| {
+                                    let _ = p.send_event(Message::AiValidate(
+                                        id,
+                                        if value.len() < 96 {
+                                            value
+                                        } else {
+                                            String::new()
+                                        },
+                                    ));
+                                },
+                            )
+                            .is_err()
+                        {
+                            self.ai_invalidate(
+                                "Документ недоступен. Сформируйте новый предпросмотр.",
+                            );
+                        }
+                    }
+                    Err(e) => self.ai_notice(&e)?,
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub(super) fn ai_capture_result(&mut self, id: u64, raw: &str) -> AppResult<()> {
+        let scope = self.ai_scope();
+        match self.ai.captured(id, raw, scope.as_ref()) {
+            Ok(Some(packet)) => self.ai_event(("preview", packet))?,
+            Ok(None) => {}
+            Err(e) => self.ai_notice(&e)?,
+        }
+        Ok(())
+    }
+    pub(super) fn ai_validate_result(&mut self, id: u64, raw: &str) -> AppResult<()> {
+        let scope = self.ai_scope();
+        match self.ai.validated(id, raw, scope.as_ref(), &self.proxy) {
+            Ok(Some(packet)) => self.ai_event(("begin", packet))?,
+            Ok(None) => {}
+            Err(e) => self.ai_notice(&e)?,
+        }
+        Ok(())
+    }
+}

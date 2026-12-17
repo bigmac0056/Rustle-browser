@@ -12,6 +12,7 @@ pub const SHELL_HEIGHT: f64 = 56.0;
 pub enum Surface {
     Shell,
     Content,
+    Ai,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

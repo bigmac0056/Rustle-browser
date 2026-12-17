@@ -69,10 +69,15 @@ impl BrowserEngine for WryEngine<'_> {
             .with_visible(false)
             .with_permission_handler(|_| PermissionResponse::Deny);
         let builder = match surface {
-            Surface::Shell => {
+            Surface::Shell | Surface::Ai => {
                 let p = self.proxy.clone();
+                let ai = surface == Surface::Ai;
                 builder
-                    .with_html(include_str!("../assets/shell.html"))
+                    .with_html(if ai {
+                        include_str!("../assets/ai.html")
+                    } else {
+                        include_str!("../assets/shell.html")
+                    })
                     .with_navigation_handler(|u| u == "about:blank")
                     .with_devtools(false)
                     .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -80,7 +85,11 @@ impl BrowserEngine for WryEngine<'_> {
                     .with_ipc_handler(move |r| {
                         let body = r.body();
                         if body.len() <= 16384 {
-                            let _ = p.send_event(Message::Shell(body.clone()));
+                            let _ = p.send_event(if ai {
+                                Message::AiShell(body.clone())
+                            } else {
+                                Message::Shell(body.clone())
+                            });
                         }
                     })
             }
@@ -98,6 +107,7 @@ impl BrowserEngine for WryEngine<'_> {
                 let pe = self.proxy.clone();
                 builder
                     .with_html(include_str!("../assets/content.html"))
+                    .with_initialization_script(include_str!("../assets/ai_selection.js"))
                     .with_devtools(true)
                     .with_navigation_handler(move |url| gate.borrow_mut().accept(&url))
                     .with_on_page_load_handler(move |event, url| {
@@ -177,6 +187,7 @@ impl WryView {
         let role = match surface {
             Surface::Shell => "shell",
             Surface::Content => "content",
+            Surface::Ai => "ai",
         };
         self.web.evaluate_script_with_callback(&format!("document.body?.dataset.surface === '{role}' && Math.abs(innerWidth - {}) <= 1 && Math.abs(innerHeight - {}) <= 1",b.width,b.height),move|v|reply(ok && v=="true"))
     }

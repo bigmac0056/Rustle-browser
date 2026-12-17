@@ -79,6 +79,28 @@ impl TabLayout {
         };
         Self { shell, content }
     }
+    /// The adjacent AI child takes part of the content area, not the tab strip.
+    /// Keep at least 125 points for the page; a very narrow window hides the side.
+    pub fn with_sidebar(self, open: bool) -> (Bounds, Bounds) {
+        let c = self.content;
+        let remaining = (c.width - 125.).max(0.);
+        let width = if open && remaining >= 180. {
+            (c.width * 0.40).clamp(265., 420.).min(remaining)
+        } else {
+            0.
+        };
+        (
+            Bounds {
+                width: c.width - width,
+                ..c
+            },
+            Bounds {
+                x: c.x + c.width - width,
+                width,
+                ..c
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -91,6 +113,24 @@ mod tests {
         TabPlacement::Right,
         TabPlacement::Bottom,
     ];
+
+    #[test]
+    fn sidebar_uses_only_content_and_is_hidden_when_closed_or_too_narrow() {
+        for p in PLACEMENTS {
+            let l = TabLayout::new(920., 580., p);
+            let (page, ai) = l.with_sidebar(true);
+            assert!(page.has_area() && ai.has_area());
+            assert_eq!(page.x + page.width, ai.x);
+            assert_eq!(ai.x + ai.width, l.content.x + l.content.width);
+            assert_eq!((page.y, page.height), (ai.y, ai.height));
+            let (page, ai) = l.with_sidebar(false);
+            assert_eq!(page, l.content);
+            assert!(!ai.has_area());
+        }
+        let (page, ai) = TabLayout::new(320., 220., TabPlacement::Left).with_sidebar(true);
+        assert!(page.has_area());
+        assert!(!ai.has_area());
+    }
 
     #[test]
     fn split_geometry_abuts_each_edge_with_fractional_logical_size() {

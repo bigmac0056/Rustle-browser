@@ -2,6 +2,7 @@
 use crate::{
     AppResult, Message,
     adblock_engine::Source,
+    ai_session::{AiSession, Ask, Scope, UiEvent},
     backend::{self, WryEngine, WryView},
     blocker::Blocker,
     downloads::{Downloads, project_root},
@@ -24,11 +25,26 @@ use url::Url;
 
 #[path = "adblock_replay.rs"]
 pub(crate) mod ad_replay;
+#[path = "ai_smoke.rs"]
+pub(crate) mod ai_smoke;
+#[path = "ai_view.rs"]
+mod ai_view;
 #[path = "tab_replay.rs"]
 pub(crate) mod replay;
 
+pub struct Launch<'a> {
+    pub ephemeral: bool,
+    pub placement: TabPlacement,
+    pub replay: Option<&'a replay::Replay>,
+    pub ad_fixture: Option<Url>,
+    pub ai_mock: Option<&'a str>,
+    pub avoid_focus: bool,
+}
+
 pub struct App {
     menu: NativeUi,
+    ai_view: Option<WryView>,
+    ai: AiSession,
     pub shell: WryView,
     tabs: Vec<Tab>,
     pub window: Window,
@@ -66,7 +82,7 @@ struct PageUi {
 fn quoted(value: &str) -> String {
     serde_json::to_string(value).expect("strings serialize")
 }
-fn local_dir() -> AppResult<PathBuf> {
+pub(crate) fn local_dir() -> AppResult<PathBuf> {
     let key = std::env::var("RUSTLE_STATE_KEY").unwrap_or_else(|_| "default".into());
     if key.is_empty()
         || key.len() > 32
@@ -98,12 +114,16 @@ impl App {
     pub fn new(
         window: Window,
         proxy: EventLoopProxy<Message>,
-        testing: bool,
-        test_placement: TabPlacement,
-        replay: Option<&replay::Replay>,
-        ad_fixture: Option<Url>,
-        avoid_focus: bool,
+        opts: Launch<'_>,
     ) -> AppResult<Self> {
+        let Launch {
+            ephemeral: testing,
+            placement: test_placement,
+            replay,
+            ad_fixture,
+            ai_mock,
+            avoid_focus,
+        } = opts;
         let dir = local_dir()?;
         let (store, config, saved) = if testing {
             (
@@ -178,6 +198,8 @@ impl App {
         let next = tabs.len() as u64 + 1;
         let mut app = Self {
             menu,
+            ai_view: None,
+            ai: AiSession::new(&dir, normal, ai_mock),
             shell,
             tabs,
             window,
@@ -216,15 +238,22 @@ impl App {
     }
     pub fn resize(&self) -> AppResult<()> {
         let l = self.layout();
+        let (page, side) = l.with_sidebar(self.ai.open);
+        if let Some(v) = &self.ai_view {
+            if side.has_area() {
+                v.set_bounds(side)?;
+            }
+            v.set_visible(side.has_area())?;
+        }
         if l.shell.has_area() {
             self.shell.set_bounds(l.shell)?;
         }
         self.shell.set_visible(l.shell.has_area())?;
         for t in &self.tabs {
             if let Some(v) = &t.view {
-                let shown = t.id == self.active && l.content.has_area();
+                let shown = t.id == self.active && page.has_area();
                 if shown {
-                    v.set_bounds(l.content)?;
+                    v.set_bounds(page)?;
                 }
                 v.set_visible(shown)?;
             }
@@ -348,7 +377,7 @@ impl App {
         if self.tabs[i].view.is_some() {
             return Ok(());
         }
-        let bounds = self.layout().content;
+        let bounds = self.layout().with_sidebar(self.ai.open).0;
         let t = &mut self.tabs[i];
         t.generation = t
             .generation
@@ -451,6 +480,7 @@ impl App {
         }
         self.load(id)?;
         if self.active != id {
+            self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
             let old = self.current();
             let pending = &mut self.tabs[old];
             pending.inactive_since = Instant::now();
@@ -550,17 +580,20 @@ impl App {
             }
             Action::Back => {
                 if self.content().can_go_back()? {
+                    self.ai_navigation();
                     self.content().go_back()?;
                 }
                 self.focus_content()?;
             }
             Action::Forward => {
                 if self.content().can_go_forward()? {
+                    self.ai_navigation();
                     self.content().go_forward()?;
                 }
                 self.focus_content()?;
             }
             Action::Reload => {
+                self.ai_navigation();
                 let current = self.content().url()?;
                 if current.starts_with("file:")
                     && let Ok(u) = Url::parse(&current)
@@ -588,6 +621,7 @@ impl App {
             Ok(u) => u,
             Err(e) => return self.status(&e.to_string()),
         };
+        self.ai_navigation();
         self.tabs[self.current()].files.borrow_mut().grant(&u);
         self.content().load_url(u.as_str())?;
         self.focus_content()?;
@@ -649,6 +683,7 @@ impl App {
                 }
                 self.page()?;
                 self.tabs_ui()?;
+                self.shell_js("window.rustleUi?.aiState?.(false)")?;
             }
             "navigate" => self.navigate(value)?,
             "reload" => self.native(Action::Reload)?,
@@ -678,6 +713,7 @@ impl App {
             }
             "placement" => self.set_placement(value)?,
             "siteSettings" => self.set_site(&obj)?,
+            "aiToggle" => self.ai_toggle()?,
             "adblockSite" => self.set_adblock_site(&obj)?,
             "adblockToggle" => self.set_adblock_layer(&obj)?,
             "adblockRefresh" => {
@@ -869,6 +905,7 @@ impl App {
             return Ok(false);
         }
         t.state.url = canonical;
+        t.navigation = t.navigation.wrapping_add(1);
         t.reset_document();
         t.pending_scroll = None;
         self.dirty = true;
@@ -880,6 +917,9 @@ impl App {
             return Ok(());
         };
         self.sync_url(i)?;
+        if started && key.id == self.active && event_url != ABOUT {
+            self.ai_navigation();
+        }
         let t = &mut self.tabs[i];
         let Some(v) = &t.view else {
             return Ok(());
@@ -1021,6 +1061,12 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        if self.ai.expire() {
+            self.ai_event((
+                "notice",
+                json!({"text":"Предпросмотр устарел. Сформируйте его заново."}),
+            ))?;
+        }
         for i in 0..self.tabs.len() {
             if self.tabs[i].busy && self.tabs[i].loading_since.elapsed() > Duration::from_secs(30) {
                 self.tabs[i].busy(false);
@@ -1037,6 +1083,7 @@ impl App {
         }
         let current = self.current();
         if self.sync_url(current)? {
+            self.ai_invalidate("Адрес документа изменился. Сформируйте предпросмотр заново.");
             self.tabs_ui()?;
         }
         self.page()?;
@@ -1069,6 +1116,14 @@ impl App {
     pub fn message(&mut self, m: &Message) -> AppResult<()> {
         match m {
             Message::Shell(body) => self.shell_command(body)?,
+            Message::AiShell(body) => self.ai_command(body)?,
+            Message::AiCaptured(id, raw) => self.ai_capture_result(*id, raw)?,
+            Message::AiValidate(id, raw) => self.ai_validate_result(*id, raw)?,
+            Message::AiWorker(id, event) => {
+                if let Some(ui) = self.ai.event(*id, event) {
+                    self.ai_event(ui)?;
+                }
+            }
             Message::BlockerWorker(event) => {
                 if self.blocker.worker(event, &self.proxy) {
                     self.blocker_updated()?;

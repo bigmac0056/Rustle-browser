@@ -2,10 +2,13 @@
 mod adblock_engine;
 #[allow(unsafe_code)]
 mod adblock_native;
+mod ai_profiles;
+mod ai_session;
 mod app;
 mod backend;
 mod blocker;
 mod downloads;
+mod llm;
 #[allow(unsafe_code)]
 mod native_ui;
 mod navigation_smoke;
@@ -14,7 +17,7 @@ mod storage;
 mod tabs;
 mod view;
 
-use app::App;
+use app::{App, Launch};
 use native_ui::Action;
 use rustle_core::{Surface, TabPlacement};
 use std::{
@@ -32,6 +35,10 @@ use tao::{
 type AppResult<T> = Result<T, Box<dyn Error>>;
 enum Message {
     Shell(String),
+    AiShell(String),
+    AiCaptured(u64, String),
+    AiValidate(u64, String),
+    AiWorker(u64, ai_session::WorkerEvent),
     BlockerWorker(adblock_engine::WorkerEvent),
     #[cfg(target_os = "macos")]
     BlockerNative(u64, Result<(), String>),
@@ -58,7 +65,18 @@ enum Message {
 }
 fn run() -> AppResult<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|a| a == "--ai-key") {
+        let values = args
+            .iter()
+            .map(|v| v.to_str().ok_or("Arguments must use UTF-8."))
+            .collect::<Result<Vec<_>, _>>()?;
+        let values = values.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        ai_profiles::run_key_command(&values, &app::local_dir()?)?;
+        return Ok(());
+    }
     let mut placement = TabPlacement::Top;
+    let mut ai_mock = None;
+    let mut ai_probe = None;
     let mut replay = None;
     let mut ad_probe = None;
     let (smoke_mode,probe_origin)=match args.as_slice() {
@@ -66,6 +84,16 @@ fn run() -> AppResult<()> {
         [a] if a=="--smoke" => (true,None),
         [a,p] if a=="--smoke" => { placement=p.to_str().and_then(|s|s.parse().ok()).ok_or("Expected top/left/right/bottom")?; (true,None) },
         [a,u] if a=="--navigation-smoke" => (false,Some(u.to_str().ok_or("Invalid origin")?)),
+        [a, origin] if a=="--ai-smoke" => {
+            let u=checked_ai_origin(origin.to_str().ok_or("Invalid origin")?)?;
+            ai_probe=Some(app::ai_smoke::Probe::new(&u));
+            ai_mock=Some(u);
+            (false,None)
+        }
+        [a, origin] if a=="--ai-fixture" => {
+            ai_mock=Some(checked_ai_origin(origin.to_str().ok_or("Invalid origin")?)?);
+            (false,None)
+        }
         [a, origin] if a=="--adblock-fixture" => {
             ad_probe=Some(app::ad_replay::Probe::new(origin.to_str().ok_or("Invalid origin")?,app::ad_replay::Mode::Manual)?);
             (false,None)
@@ -80,10 +108,11 @@ fn run() -> AppResult<()> {
             replay=Some(app::replay::Replay::new(origin.to_str().ok_or("Invalid origin")?,phase.to_str().ok_or("Invalid phase")?)?);
             (false,None)
         }
-        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
+        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --ai-fixture ORIGIN | --ai-smoke ORIGIN | --ai-key set|delete PROFILE | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
     };
     let ephemeral = smoke_mode || probe_origin.is_some();
     let testing = ephemeral
+        || ai_probe.is_some()
         || replay.is_some()
         || ad_probe
             .as_ref()
@@ -101,11 +130,14 @@ fn run() -> AppResult<()> {
     let mut app = App::new(
         window,
         proxy.clone(),
-        ephemeral,
-        placement,
-        replay.as_ref(),
-        ad_probe.as_ref().map(app::ad_replay::Probe::fixture),
-        testing,
+        Launch {
+            ephemeral: ephemeral || ai_mock.is_some(),
+            placement,
+            replay: replay.as_ref(),
+            ad_fixture: ad_probe.as_ref().map(app::ad_replay::Probe::fixture),
+            ai_mock: ai_mock.as_deref(),
+            avoid_focus: testing,
+        },
     )?;
     let mut probe = probe_origin
         .map(|u| navigation_smoke::Probe::start(u, proxy.clone()))
@@ -126,6 +158,9 @@ fn run() -> AppResult<()> {
                 }
                 if let Some(r) = &mut ad_probe {
                     r.pulse(&mut app)?;
+                }
+                if let Some(r) = &ai_probe {
+                    r.pulse(&app)?;
                 }
                 wake = Instant::now() + Duration::from_millis(250);
             }
@@ -168,6 +203,11 @@ fn run() -> AppResult<()> {
                     {
                         *flow = ControlFlow::Exit;
                     }
+                    if let Some(r) = &mut ai_probe
+                        && r.result(&m, &mut app)?
+                    {
+                        *flow = ControlFlow::Exit;
+                    }
                     if let Some(c) = &mut smoke
                         && c.handle(&m, &app, app.shell_ready)?
                     {
@@ -194,4 +234,32 @@ fn main() {
         eprintln!("Rustle: {e}");
         std::process::exit(1);
     }
+}
+
+fn checked_ai_origin(input: &str) -> AppResult<String> {
+    if !cfg!(debug_assertions) {
+        return Err("AI fixture is available only in debug builds.".into());
+    }
+    let url = url::Url::parse(input)?;
+    let key = std::env::var("RUSTLE_STATE_KEY").unwrap_or_default();
+    if !key.starts_with("qa-ai-")
+        || key.len() <= 6
+        || key.len() > 32
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.port().is_none()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(
+            "AI fixture requires a dedicated qa-ai-* key and http://127.0.0.1:PORT.".into(),
+        );
+    }
+    Ok(url.to_string())
 }

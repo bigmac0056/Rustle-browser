@@ -546,7 +546,7 @@ fn normalize_tab(input: &SessionTab) -> SessionTab {
 
 /// Refuse symlinked directories and explicit parent traversal. The profile is app-owned;
 /// this intentionally does not claim protection against a concurrent process with write access.
-fn check_directory(path: &Path, create: bool) -> io::Result<()> {
+pub(crate) fn check_directory(path: &Path, create: bool) -> io::Result<()> {
     if path.as_os_str().is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

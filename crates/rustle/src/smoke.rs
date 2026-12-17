@@ -77,6 +77,7 @@ impl Smoke {
                 self.matches[match surface {
                     Surface::Shell => 0,
                     Surface::Content => 1,
+                    Surface::Ai => return Ok(false),
                 }] = true;
                 if shell_ready && self.matches == [true; 2] {
                     println!(

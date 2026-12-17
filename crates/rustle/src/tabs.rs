@@ -28,6 +28,7 @@ pub struct Pending {
 pub struct Tab {
     pub id: u64,
     pub generation: u64,
+    pub navigation: u64,
     pub view: Option<WryView>,
     pub blocker_applied: bool,
     pub files: Rc<RefCell<FileGate>>,
@@ -47,6 +48,7 @@ impl Tab {
         Self {
             id,
             generation: 0,
+            navigation: 0,
             view: None,
             blocker_applied: false,
             files: Default::default(),

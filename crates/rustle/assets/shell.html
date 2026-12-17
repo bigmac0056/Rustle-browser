@@ -41,7 +41,7 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
 #shield { max-width: 105px; font-size: 12px }
 #shield[data-disabled="true"] { opacity: .72 }
 #placement, #zoom { padding-inline: 4px }
-#keepLoaded[aria-pressed="true"] { color: #152e23; background: #b8f88c }
+#keepLoaded[aria-pressed="true"], #ai-open[aria-pressed="true"] { color: #152e23; background: #b8f88c }
 [data-placement="bottom"] #tabsrow { order: -1 }
 :is([data-placement="left"], [data-placement="right"]) #chrome { justify-content: flex-start; padding: 6px; gap: 5px }
 :is([data-placement="left"], [data-placement="right"]) #brand,
@@ -81,6 +81,7 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
   <div id="tabsrow">
     <div id="tabstrip" role="group" aria-label="Открытые вкладки"></div>
     <div id="tabactions" role="group" aria-label="Управление вкладками">
+      <button id="ai-open" aria-pressed="false" aria-label="Показать или скрыть ИИ-чат" title="Показать или скрыть ИИ-чат">ИИ</button>
       <button id="newTab" aria-label="Новая вкладка" title="Новая вкладка">＋</button>
       <button id="reopenTab" aria-label="Вернуть закрытую вкладку" title="Вернуть закрытую вкладку" disabled>↶</button>
       <select id="placement" aria-label="Расположение вкладок" title="Расположение вкладок">
@@ -141,6 +142,7 @@ let blocker = null;
 for (const action of ['back', 'forward', 'reload', 'downloads', 'newTab', 'reopenTab']) {
   el(action).onclick = () => send(action);
 }
+el('ai-open').onclick = () => send('aiToggle');
 el('nav').onsubmit = e => {
   e.preventDefault();
   sendValue('navigate', el('address').value);
@@ -352,6 +354,7 @@ function renderTabs(state) {
 }
 
 window.rustleUi = {
+  aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true)); },
   focus(which) {
     const find = which === 'find';
     el('finder').hidden = !find;

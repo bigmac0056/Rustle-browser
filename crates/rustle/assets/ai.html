@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; img-src 'none'; frame-src 'none'; object-src 'none'; script-src 'nonce-rustle-ai'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ИИ-чат · Rustle</title>
+<style>
+:root { color-scheme:dark; font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:#e7f2e8; background:#182c25; --lime:#b9ed9d; --dim:#acc1b3; --line:#41564b }
+* { box-sizing:border-box }
+html,body { margin:0; height:100%; min-width:0; overflow:hidden }
+body { display:flex; flex-direction:column; border-inline-start:1px solid var(--line) }
+[hidden] { display:none !important }
+header,footer,#settings { flex:none; padding:10px 13px }
+header { display:flex; gap:7px; align-items:center; border-bottom:1px solid var(--line) }
+h1 { font-size:17px; margin:0; flex:1 }
+.hint,small,label { color:var(--dim); font-size:12px }
+button,select,textarea { font:inherit; max-width:100%; color:inherit }
+button,select { cursor:pointer; background:#30483a; border:1px solid var(--line); border-radius:6px; min-height:29px; padding:4px 8px }
+button:disabled,select:disabled { cursor:default; opacity:.55 }
+button:not(:disabled):hover { background:#3e5844 }
+button.primary { background:var(--lime); color:#142a1d; border-color:transparent; font-weight:650 }
+button.primary:not(:disabled):hover { background:#d1f6ba }
+:focus-visible { outline:2px solid var(--lime); outline-offset:1px }
+#settings { display:grid; gap:3px; border-bottom:1px solid var(--line) }
+#ai-profile,#ai-mode { width:100% }
+#ai-route { overflow-wrap:anywhere; unicode-bidi:plaintext }
+#thread { min-height:48px; flex:1 1 40%; overflow:auto; padding:12px 13px; scrollbar-width:thin }
+#empty { margin:3vh 0 0; color:var(--dim) }
+#empty strong { display:block; font-size:16px; margin-bottom:5px; color:var(--lime) }
+#ai-history { display:grid; gap:12px }
+.turn { min-width:0; border-bottom:1px solid var(--line); padding-bottom:11px }
+.turn:last-child { border:0 }
+.speaker { margin:0 0 3px; font-size:11px; font-weight:650; color:var(--lime) }
+.question,.raw,#ai-preview-text,.body p,.body blockquote { white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext }
+.question { margin:0 0 10px }
+.body { overflow-wrap:anywhere; min-width:0; user-select:text }
+.body > :first-child { margin-top:0 }
+.body > :last-child { margin-bottom:0 }
+.body p,.body ul,.body ol,.body blockquote,.body pre { margin:5px 0 }
+.body h3,.body h4,.body h5 { margin:8px 0 4px; line-height:1.2 }
+.body ul,.body ol { padding-inline-start:22px }
+.body blockquote { padding-inline-start:8px; border-inline-start:2px solid #819b87; color:#c1d4c5 }
+.body code { background:#101e18; padding:1px 3px; border-radius:3px; font:12px/1.5 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere }
+.body pre { padding:8px; border-radius:6px; background:#101e18; overflow-x:auto }
+.body pre code { padding:0; white-space:pre; overflow-wrap:normal; direction:ltr; unicode-bidi:plaintext }
+.finish { color:var(--dim); margin:5px 0 0; font-size:12px; overflow-wrap:anywhere }
+footer { flex:0 1 auto; min-height:0; max-height:68%; overflow-y:auto; border-top:1px solid var(--line); display:grid; gap:6px }
+#ai-question { display:block; width:100%; min-height:52px; resize:vertical; border:1px solid var(--line); border-radius:6px; padding:7px; background:#10211a }
+.actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+#ai-preview { border:1px solid #799765; padding:8px; border-radius:7px; display:grid; gap:5px }
+#ai-preview h2 { font-size:14px; margin:0 }
+#ai-destination,#ai-status { overflow-wrap:anywhere; unicode-bidi:plaintext; margin:0 }
+#ai-preview-text { margin:0; padding:6px; background:#10211a; max-height:20vh; overflow:auto; font:12px/1.45 ui-monospace,monospace }
+#ai-status:empty { display:none }
+@media(max-height:420px){header,#settings,footer{padding:4px 8px} #thread{padding:5px 8px} #ai-question{min-height:32px} #settings label{display:none}}
+@media(max-height:260px){header{padding-block:0} #ai-route{display:none} #thread{min-height:0} footer{max-height:none}}
+</style>
+</head>
+<body data-surface="ai">
+<header>
+  <h1>ИИ-чат</h1>
+  <button id="ai-clear" title="Очистить переписку">Очистить</button>
+  <button id="ai-close" aria-label="Закрыть ИИ-чат" title="Закрыть ИИ-чат">×</button>
+</header>
+<section id="settings" aria-label="Профиль ИИ">
+  <label for="ai-profile">Профиль</label>
+  <select id="ai-profile"></select>
+  <small id="ai-route" dir="auto"></small>
+</section>
+<main id="thread" aria-label="Переписка">
+  <div id="empty"><strong>С чего начнём?</strong>Обычный чат использует ваш вопрос и недавнюю переписку этого профиля, но не читает вкладку. Чтобы обсудить страницу или выделенный фрагмент, выберите источник ниже.</div>
+  <div id="ai-history"></div>
+</main>
+<footer>
+  <label for="ai-mode">Источник</label>
+  <select id="ai-mode"><option value="chat">Чат без страницы</option><option value="page">Спросить про эту страницу</option><option value="selection">Спросить про выделенный текст</option></select>
+  <label for="ai-question">Сообщение</label>
+  <textarea id="ai-question" rows="2" maxlength="3000" placeholder="Ваш вопрос…" spellcheck="false"></textarea>
+  <div class="actions"><button id="ai-submit" class="primary" disabled>Отправить</button><button id="ai-cancel" hidden>Остановить</button></div>
+  <section id="ai-preview" aria-label="Проверка перед отправкой" hidden>
+    <h2>Перед отправкой</h2>
+    <div id="ai-destination" dir="auto"></div><small id="ai-preview-info"></small>
+    <pre id="ai-preview-text" dir="auto" tabindex="0"></pre>
+    <div class="actions"><button id="ai-confirm" class="primary">Отправить с этим текстом</button><button id="ai-dismiss">Отмена</button></div>
+  </section>
+  <p id="ai-status" class="hint" role="status" aria-live="polite"></p>
+</footer>
+<script nonce="rustle-ai">
+'use strict';
+const by = id => document.getElementById(id);
+const send = (action, fields = {}) => window.ipc.postMessage(JSON.stringify({v:1, action, ...fields}));
+const put = (tag, text, cls) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const profile = by('ai-profile'), mode = by('ai-mode'), question = by('ai-question'), historyBox = by('ai-history');
+const profileMap = new Map(), providerNames = {openai_compat:'OpenAI-compatible',anthropic:'Anthropic',gemini:'Gemini',ollama:'Ollama'};
+const limit = 65536, turns = 20, pageLimit = 100000;
+let pending = false, preview = null, active = null;
+const status = text => { by('ai-status').textContent = typeof text === 'string' ? text.slice(0, 1500) : ''; };
+const idLike = x => typeof x === 'string' && x.length > 0 && x.length <= 160;
+const draft = () => question.value.trim();
+function redraw() {
+  const p = profileMap.get(profile.value);
+  const contextOff = p && p.max_context_chars === 0;
+  for (const o of mode.options) o.disabled = o.value !== 'chat' && !!contextOff;
+  if (contextOff) mode.value = 'chat';
+  by('ai-submit').textContent = mode.value === 'chat' ? 'Отправить' : 'Показать, что отправится';
+  by('ai-submit').disabled = !p || !draft() || pending || !!active || !!preview;
+  by('ai-cancel').hidden = !active;
+  profile.disabled = !!active || (pending && pending !== 'preview') || !profileMap.size;
+  mode.disabled = !!active || pending;
+  question.disabled = !!active || pending;
+  by('ai-preview').hidden = !preview;
+  by('empty').hidden = historyBox.childElementCount !== 0;
+}
+function clearPreview(notify) {
+  const old = preview;
+  preview = null;
+  by('ai-preview-text').textContent = '';
+  by('ai-destination').textContent = '';
+  by('ai-preview-info').textContent = '';
+  if (old && notify) send('aiDiscardPreview',{token:old.token});
+}
+function route(p) {
+  if (!p) { by('ai-route').textContent = 'Нет профилей. Добавьте профиль в настройках Rustle.'; return; }
+  let host = '';
+  try { host = new URL(p.base_url).host; } catch (_) { /* Rust supplies validated profiles. */ }
+  const name = Object.hasOwn(providerNames,p.provider_type) ? providerNames[p.provider_type] : 'ИИ';
+  let text = [name, p.model, host].filter(Boolean).join(' · ');
+  if (p.max_context_chars === 0) text += ' · Без контекста страницы';
+  else if (p.max_context_chars < 2048) text += ' · Малый контекст: до ' + p.max_context_chars + ' симв.';
+  if (p.agent_enabled) text += ' · Действия агента недоступны';
+  by('ai-route').textContent = text;
+}
+function profiles(rows) {
+  if (!Array.isArray(rows)) return;
+  const old = profile.value, oldRow = profileMap.get(old);
+  profileMap.clear();
+  profile.replaceChildren();
+  for (const p of rows.slice(0,128)) {
+    if (!p || !idLike(p.id) || typeof p.name !== 'string' || profileMap.has(p.id)) continue;
+    profileMap.set(p.id,p);
+    const option = put('option',p.name); option.value = p.id; profile.append(option);
+  }
+  if (profileMap.has(old)) profile.value = old;
+  const row = profileMap.get(profile.value);
+  if (preview && (profile.value !== old || !oldRow || !row ||
+      ['provider_type','model','base_url','max_context_chars'].some(k => oldRow[k] !== row[k]))) {
+    clearPreview(true); status('Профиль изменился. Проверьте текст заново.');
+  }
+  route(row); redraw();
+}
+function changed() {
+  if (preview) { clearPreview(true); status('Черновик изменился. Для отправки нужен новый просмотр.'); }
+  else status('');
+  route(profileMap.get(profile.value)); redraw();
+}
+profile.onchange = () => {
+  if (pending === 'preview') pending = false;
+  changed();
+  send('aiSelectProfile',{profileId:profile.value});
+};
+mode.onchange = changed;
+question.oninput = changed;
+by('ai-close').onclick = () => { clearPreview(true); redraw(); send('aiClose'); };
+by('ai-clear').onclick = () => { clearPreview(true); send('aiClear'); };
+by('ai-cancel').onclick = () => { if (active) { by('ai-cancel').disabled = true; send('aiCancel'); status('Останавливаю ответ…'); } };
+by('ai-submit').onclick = () => {
+  if (by('ai-submit').disabled) return;
+  pending = mode.value === 'chat' ? 'send' : 'preview'; status(mode.value === 'chat' ? 'Ожидание ответа…' : 'Готовлю текст для просмотра…');
+  const args = {profileId:profile.value,question:draft(),mode:mode.value};
+  redraw(); send('aiAsk',args);
+};
+question.onkeydown = e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); by('ai-submit').click(); }
+};
+by('ai-dismiss').onclick = () => { clearPreview(true); status('Текст не отправлен.'); redraw(); question.focus(); };
+by('ai-confirm').onclick = () => {
+  if (!preview || pending || active) return;
+  const token = preview.token;
+  clearPreview(false); pending = 'send'; status('Ожидание ответа…'); redraw();
+  send('aiSendPreview',{token});
+};
+function showPreview(p) {
+  if (!p || !idLike(p.token)) return;
+  if (pending !== 'preview' || active || p.profileId !== profile.value || p.question !== draft() || p.mode !== mode.value) {
+    // May belong to a previous capture. Do not unlock or discard the current draft.
+    send('aiDiscardPreview',{token:p.token}); return;
+  }
+  if (!['page','selection'].includes(p.mode) || typeof p.text !== 'string' || !p.text ||
+      p.text.length > pageLimit * 2 || Array.from(p.text).length > pageLimit || typeof p.destination !== 'string' || !p.destination) {
+    send('aiDiscardPreview',{token:p.token}); pending = false;
+    status('Текст недоступен. Запросите его заново.'); redraw(); return;
+  }
+  pending = false; clearPreview(true); preview = {token:p.token};
+  // Verbatim snapshot. Never summarise or shorten again between preview and confirmation.
+  by('ai-preview-text').textContent = p.text;
+  by('ai-destination').textContent = 'Получатель: ' + p.destination;
+  by('ai-preview-info').textContent = (p.mode === 'selection' ? 'Выделение' : 'Страница') + ' · '
+    + Array.from(p.text).length + ' симв.' + (p.truncated ? ' · Обрезано до лимита' : '') + '. Вместе с вопросом уйдёт только показанный текст страницы.';
+  status('Проверьте фрагмент и получателя. Запрос ещё не отправлен.'); redraw(); by('ai-confirm').focus();
+}
+// Small inert Markdown dialect. No raw HTML, URL/link/image elements, attributes
+// from model text, HTML parser, eval, highlighters or third-party resources.
+function inline(parent, str) {
+  const re = /(`[^`\n]{1,512}`|\*\*[^*\n]{1,512}\*\*)/g;
+  let last = 0, match;
+  while ((match = re.exec(str))) {
+    parent.append(str.slice(last,match.index));
+    const t = match[0], code = t[0] === '`';
+    parent.append(put(code ? 'code' : 'strong', code ? t.slice(1,-1) : t.slice(2,-2)));
+    last = re.lastIndex;
+  }
+  parent.append(str.slice(last));
+}
+function markdown(parent, text) {
+  const doc = document.createDocumentFragment();
+  let lines = [], fenced = false, body = [], list = null, listType = '', count = 0;
+  const paragraph = () => { if (body.length) { const p = put('p'); inline(p,body.join('\n')); doc.append(p); body = []; } };
+  const code = () => { const pre = put('pre'); pre.append(put('code',lines.join('\n'))); doc.append(pre); lines = []; };
+  for (const line of text.split('\n')) {
+    if (++count > 1500) { parent.textContent = text; return; }
+    if (/^\s{0,3}```/.test(line)) {
+      if (fenced) code(); else paragraph(); fenced = !fenced; list = null; continue;
+    }
+    if (fenced) { lines.push(line); continue; }
+    const bullet = /^\s{0,3}([-*+] |\d{1,6}[.] )(.*)$/.exec(line);
+    if (bullet) {
+      paragraph(); const tag = /^\d/.test(bullet[1]) ? 'ol' : 'ul';
+      if (!list || listType !== tag) { list = put(tag); listType = tag; doc.append(list); }
+      const li = put('li'); inline(li,bullet[2]); list.append(li); continue;
+    }
+    list = null;
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    if (heading) { paragraph(); const h = put('h'+Math.min(5,heading[1].length+2)); inline(h,heading[2]); doc.append(h); }
+    else if (line.startsWith('> ')) { paragraph(); const q = put('blockquote'); inline(q,line.slice(2)); doc.append(q); }
+    else if (!line.trim()) paragraph();
+    else body.push(line);
+  }
+  if (fenced) code(); else paragraph();
+  parent.replaceChildren(doc);
+}
+const nearBottom = () => { const t = by('thread'); return t.scrollHeight - t.scrollTop - t.clientHeight < 55; };
+const scrollEnd = () => { const t = by('thread'); t.scrollTop = t.scrollHeight; };
+function begin(b) {
+  if (!b || !idLike(b.id) || active || typeof b.question !== 'string') return;
+  pending = false; clearPreview(false);
+  const turn = put('article',undefined,'turn'), name = profileMap.get(b.profileId)?.name || 'ИИ';
+  const answer = put('div',undefined,'body raw'), tail = put('p','', 'finish');
+  const raw = document.createTextNode(''); answer.append(raw);
+  turn.append(put('p','Вы','speaker'),put('p',b.question,'question'),put('p',name,'speaker'),answer,tail);
+  if (historyBox.childElementCount >= turns) historyBox.firstElementChild.remove();
+  historyBox.append(turn);
+  active = {id:b.id,length:0,answer,raw,tail,clipped:false,notes:[]};
+  question.value = ''; by('ai-cancel').disabled = false;
+  status('Модель отвечает…'); redraw(); scrollEnd();
+}
+function annotate(a, error = '') {
+  a.tail.textContent = [...a.notes, a.clipped ? 'Ответ на экране ограничен по длине.' : '', error].filter(Boolean).join(' ');
+}
+function delta(d) {
+  if (!active || !d || active.id !== d.id || typeof d.text !== 'string') return;
+  const follow = nearBottom(), remain = limit - active.length, chunk = d.text.slice(0,remain);
+  if (chunk) { active.raw.appendData(chunk); active.length += chunk.length; }
+  if (chunk.length < d.text.length) { active.clipped = true; annotate(active); }
+  if (follow) scrollEnd();
+}
+function notice(n) {
+  if (!n || (n.id != null && (!active || n.id !== active.id))) return;
+  if (active && n.id === active.id && typeof n.text === 'string') {
+    const note = n.text.slice(0,1500);
+    if (note && !active.notes.includes(note)) { active.notes = [...active.notes.slice(-2),note]; annotate(active); }
+  }
+  if (!n.id && !active) { pending = false; clearPreview(false); }
+  status(n.text); redraw();
+}
+function end(e) {
+  if (!active || !e || active.id !== e.id) return;
+  const a = active, follow = nearBottom(); active = null;
+  a.answer.className = 'body'; markdown(a.answer,a.raw.data);
+  const error = typeof e.error === 'string' && e.error ? e.error.slice(0,1500) : '';
+  annotate(a,error);
+  status(error || 'Ответ завершён.'); redraw(); if (follow) scrollEnd();
+}
+function reset() {
+  active = null; pending = false; clearPreview(false); question.value = '';
+  historyBox.replaceChildren(); status(''); redraw();
+}
+window.rustleAi = Object.freeze({profiles,preview:showPreview,begin,delta,notice,end,reset});
+redraw(); send('aiReady');
+</script>
+</body>
+</html>
