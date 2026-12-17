@@ -92,7 +92,7 @@ impl Probe {
                         .matches_file(&fixture_url(path), bytes)
                     {
                         if self.step == 12 {
-                            app.content.evaluate_script(
+                            app.content().evaluate_script(
                                 "document.querySelector('#download-two').click()",
                             )?;
                         } else {
@@ -113,7 +113,7 @@ impl Probe {
             let v = if matches!(self.step, 10 | 11) {
                 &app.shell
             } else {
-                &app.content
+                app.content()
             };
             let step = self.step;
             let p = self.proxy.clone();
@@ -135,7 +135,7 @@ impl Probe {
             println!("PASS navigation probe step {}", self.step);
             match self.step {
                 1 => app
-                    .content
+                    .content()
                     .evaluate_script("document.querySelector('#redirect').click()")?,
                 2 => app.native(Action::Back)?,
                 3 => app.native(Action::Forward)?,
@@ -143,17 +143,17 @@ impl Probe {
                 5 => app.native(Action::Reload)?,
                 6 => app.native(Action::Back)?,
                 7 => app
-                    .content
+                    .content()
                     .evaluate_script("document.querySelector('#popup').click()")?,
-                8 => app.native(Action::Back)?,
+                8 => app.native(Action::CloseTab)?,
                 9 => {
                     app.native(Action::Find)?;
                     app.find("rustle-stage2-needle", 0)?;
                 }
                 10 => app.find("rustle-stage2-needle", 1)?,
                 11 => {
-                    app.shell_command(r#"{"action":"closeFind","value":""}"#)?;
-                    app.content
+                    app.shell_command(r#"{"v":1,"action":"closeFind","value":""}"#)?;
+                    app.content()
                         .evaluate_script("document.querySelector('#download-one').click()")?;
                 }
                 14 => {

@@ -48,14 +48,19 @@ impl Smoke {
                     .into());
                 }
                 if self.round == 1
-                    && ((l.shell.width - 700.).abs() > 1.
-                        || (l.shell.height + l.content.height - 420.).abs() > 1.)
+                    && (((l.shell.x + l.shell.width).max(l.content.x + l.content.width) - 700.)
+                        .abs()
+                        > 1.
+                        || ((l.shell.y + l.shell.height).max(l.content.y + l.content.height)
+                            - 420.)
+                            .abs()
+                            > 1.)
                 {
                     return Ok(false);
                 }
                 for (surface, view, b) in [
                     (Surface::Shell, &app.shell, l.shell),
-                    (Surface::Content, &app.content, l.content),
+                    (Surface::Content, app.content(), l.content),
                 ] {
                     let proxy = self.proxy.clone();
                     let round = self.round;

@@ -16,6 +16,9 @@ pub enum Action {
     Forward,
     DevTools,
     Downloads,
+    NewTab,
+    CloseTab,
+    ReopenTab,
 }
 
 // Single application window in stage 2. These handles are valid only on the
@@ -60,6 +63,14 @@ pub struct NativeUi {
 
 fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     match action {
+        Action::NewTab => ("newTab", "Новая вкладка", CMD_OR_CTRL, Code::KeyT),
+        Action::CloseTab => ("closeTab", "Закрыть вкладку", CMD_OR_CTRL, Code::KeyW),
+        Action::ReopenTab => (
+            "reopenTab",
+            "Вернуть закрытую вкладку",
+            CMD_OR_CTRL | Modifiers::SHIFT,
+            Code::KeyT,
+        ),
         Action::FocusAddress => ("address", "Адресная строка", CMD_OR_CTRL, Code::KeyL),
         Action::Find => ("find", "Найти на странице…", CMD_OR_CTRL, Code::KeyF),
         Action::Reload => ("reload", "Обновить страницу", CMD_OR_CTRL, Code::KeyR),
@@ -97,7 +108,10 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     }
 }
 
-const ACTIONS: [Action; 7] = [
+const ACTIONS: [Action; 10] = [
+    Action::NewTab,
+    Action::CloseTab,
+    Action::ReopenTab,
     Action::FocusAddress,
     Action::Back,
     Action::Forward,
@@ -164,7 +178,12 @@ impl NativeUi {
 
     /// Shows a native snapshot (no document/script injection and no file actions).
     /// The caller passes display name + transfer state, in newest-first order.
-    pub fn show_downloads(&self, window: &Window, rows: &[String]) -> Result<(), Box<dyn Error>> {
+    pub fn show_downloads(
+        &self,
+        window: &Window,
+        rows: &[String],
+        shell: rustle_core::Bounds,
+    ) -> Result<(), Box<dyn Error>> {
         let popup = Menu::new();
         popup.append(&MenuItem::new("Загрузки", false, None))?;
         popup.append(&PredefinedMenuItem::separator())?;
@@ -185,10 +204,14 @@ impl NativeUi {
         popup.append(&MenuItem::new("Закрыть", true, None))?;
         // Anchor below the toolbar in window coordinates even when the shortcut
         // is used with the pointer off-window (or on a different display).
-        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
         let anchor = tao::dpi::LogicalPosition::new(
-            (size.width - 140.0).max(0.0),
-            rustle_core::SHELL_HEIGHT.min(size.height),
+            shell.x + (shell.width - 140.0).max(0.0),
+            shell.y
+                + (if shell.y > 0. {
+                    0.
+                } else {
+                    shell.height.min(92.)
+                }),
         );
         // SAFETY: called synchronously on the event thread with a borrowed live
         // parent window. Pointer/handle is not stored by this popup.
@@ -264,6 +287,8 @@ pub fn wire_webview_accelerators(
             0x52 => Some(Code::KeyR),
             0x49 => Some(Code::KeyI),
             0x4a => Some(Code::KeyJ),
+            0x54 => Some(Code::KeyT),
+            0x57 => Some(Code::KeyW),
             k if k == u32::from(VK_LEFT) => Some(Code::ArrowLeft),
             k if k == u32::from(VK_RIGHT) => Some(Code::ArrowRight),
             _ => None,

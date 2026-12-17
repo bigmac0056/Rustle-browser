@@ -1,0 +1,745 @@
+//! Project-local preferences and a bounded snapshot of tabs. No content or credential storage.
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rustle_core::TabPlacement;
+use serde_json::{Value, json};
+use std::error::Error;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use url::{Host, Url};
+
+pub const MAX_OPEN_TABS: usize = 128;
+pub const MAX_CLOSED_TABS: usize = 20;
+const MAX_CONFIG_BYTES: u64 = 16_384;
+const MAX_TIMEOUT: u64 = 86_400;
+const MAX_SCROLL: f64 = 10_000_000.0;
+const MAX_URL_BYTES: usize = 16_384;
+const MAX_TITLE_CHARS: usize = 300;
+const CONFIG_FILE: &str = "config.json";
+const DB_FILE: &str = "browser.sqlite3";
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub inactivity_seconds: u64,
+    pub placement: TabPlacement,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            inactivity_seconds: 300,
+            placement: TabPlacement::Top,
+        }
+    }
+}
+
+impl Config {
+    pub fn load(project_local_dir: &Path) -> Self {
+        let path = project_local_dir.join(CONFIG_FILE);
+        let read = || -> io::Result<Self> {
+            check_directory(project_local_dir, false)?;
+            check_file(&path)?;
+            let mut bytes = Vec::new();
+            File::open(path)?
+                .take(MAX_CONFIG_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_CONFIG_BYTES {
+                return Ok(Self::default());
+            }
+            Ok(Self::from_bytes(&bytes))
+        };
+        read().unwrap_or_default()
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Self {
+        let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+            return Self::default();
+        };
+        let default = Self::default();
+        Self {
+            inactivity_seconds: value
+                .get("inactivity_seconds")
+                .and_then(Value::as_u64)
+                .map(|s| s.min(MAX_TIMEOUT))
+                .unwrap_or(default.inactivity_seconds),
+            placement: value
+                .get("placement")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn save(&self, project_local_dir: &Path) -> io::Result<()> {
+        check_directory(project_local_dir, true)?;
+        let path = project_local_dir.join(CONFIG_FILE);
+        check_file(&path)?;
+        let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp_path = project_local_dir.join(format!(".config-{}-{seq}.tmp", std::process::id()));
+        let mut temp = create_private_file(&temp_path)?;
+        let value = json!({
+            "inactivity_seconds": self.inactivity_seconds.min(MAX_TIMEOUT),
+            "placement": self.placement.as_str(),
+        });
+        let write = (|| -> io::Result<()> {
+            serde_json::to_writer_pretty(&mut temp, &value).map_err(io::Error::other)?;
+            temp.write_all(b"\n")?;
+            temp.sync_all()?;
+            drop(temp);
+            fs::rename(&temp_path, &path)
+        })();
+        if write.is_err() {
+            let _ = fs::remove_file(temp_path);
+        }
+        write
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    pub tabs: Vec<SessionTab>,
+    pub active: Option<usize>,
+    /// Most recently closed tab is last.
+    pub closed: Vec<SessionTab>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionTab {
+    pub url: Option<String>,
+    pub title: String,
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SitePrefs {
+    pub zoom_percent: u16,
+    pub keep_loaded: bool,
+}
+
+impl SitePrefs {
+    pub fn normalized(self) -> Self {
+        Self {
+            zoom_percent: self.zoom_percent.clamp(50, 200),
+            ..self
+        }
+    }
+}
+
+impl Default for SitePrefs {
+    fn default() -> Self {
+        Self {
+            zoom_percent: 100,
+            keep_loaded: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    Io(io::Error),
+    Sql(rusqlite::Error),
+    InvalidHost,
+}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "Ошибка доступа к профилю: {error}"),
+            Self::Sql(error) => write!(f, "Ошибка SQLite: {error}"),
+            Self::InvalidHost => f.write_str("Для настроек сайта нужен корректный сетевой адрес."),
+        }
+    }
+}
+
+impl Error for StoreError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Sql(error) => Some(error),
+            Self::InvalidHost => None,
+        }
+    }
+}
+
+impl From<io::Error> for StoreError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sql(error)
+    }
+}
+
+pub struct BrowserStore {
+    db: Connection,
+}
+
+impl BrowserStore {
+    pub fn open(project_local_dir: &Path) -> StoreResult<Self> {
+        check_directory(project_local_dir, true)?;
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            check_file(&project_local_dir.join(format!("{DB_FILE}{suffix}")))?;
+        }
+        let path = project_local_dir.join(DB_FILE);
+        if !path.exists() {
+            match create_private_file(&path) {
+                Ok(file) => drop(file),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => check_file(&path)?,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        Self::with_connection(db)
+    }
+
+    fn with_connection(db: Connection) -> StoreResult<Self> {
+        db.busy_timeout(Duration::from_millis(350))?;
+        db.execute_batch(
+            "
+            PRAGMA trusted_schema = OFF;
+            CREATE TABLE IF NOT EXISTS site_prefs (
+                host TEXT PRIMARY KEY NOT NULL,
+                zoom INTEGER NOT NULL,
+                keep_loaded INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS session_meta (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                active INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS session_tabs (
+                bucket INTEGER NOT NULL,
+                ordinal INTEGER NOT NULL,
+                url TEXT,
+                title TEXT NOT NULL,
+                x REAL NOT NULL,
+                y REAL NOT NULL,
+                PRIMARY KEY (bucket, ordinal)
+            );
+        ",
+        )?;
+        Ok(Self { db })
+    }
+
+    pub fn site(&self, url_or_host: &str) -> StoreResult<SitePrefs> {
+        let host = normalized_host(url_or_host).ok_or(StoreError::InvalidHost)?;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT zoom, keep_loaded FROM site_prefs WHERE host = ?1",
+                [&host],
+                |row| {
+                    let zoom = row
+                        .get::<_, i64>(0)
+                        .ok()
+                        .map_or(100, |v| v.clamp(50, 200) as u16);
+                    let keep_loaded = row.get::<_, i64>(1).ok() == Some(1);
+                    Ok(SitePrefs {
+                        zoom_percent: zoom,
+                        keep_loaded,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_site(&self, url_or_host: &str, prefs: SitePrefs) -> StoreResult<()> {
+        let host = normalized_host(url_or_host).ok_or(StoreError::InvalidHost)?;
+        let prefs = prefs.normalized();
+        self.db.execute(
+            "
+            INSERT INTO site_prefs (host, zoom, keep_loaded) VALUES (?1, ?2, ?3)
+            ON CONFLICT(host) DO UPDATE SET zoom = excluded.zoom, keep_loaded = excluded.keep_loaded
+        ",
+            params![host, prefs.zoom_percent, prefs.keep_loaded],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_session(&self) -> StoreResult<Session> {
+        let tx = self.db.unchecked_transaction()?;
+        let active_ordinal = tx
+            .query_row("SELECT active FROM session_meta WHERE id = 1", [], |row| {
+                Ok(row.get::<_, i64>(0).ok())
+            })
+            .optional()?
+            .flatten();
+        let read_bucket = |bucket, direction: &str, limit| -> StoreResult<Vec<(i64, SessionTab)>> {
+            let sql = format!(
+                "SELECT ordinal, url, title, x, y FROM session_tabs WHERE bucket = ?1 AND typeof(ordinal) = 'integer' AND ordinal >= 0 ORDER BY ordinal {direction} LIMIT ?2"
+            );
+            let mut query = tx.prepare(&sql)?;
+            let rows = query.query_map(params![bucket, limit], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    normalize_tab(&SessionTab {
+                        url: r.get(1).unwrap_or_default(),
+                        title: r.get(2).unwrap_or_default(),
+                        scroll_x: r.get(3).unwrap_or_default(),
+                        scroll_y: r.get(4).unwrap_or_default(),
+                    }),
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let tabs = read_bucket(0, "ASC", MAX_OPEN_TABS as i64)?;
+        let mut closed = read_bucket(1, "DESC", MAX_CLOSED_TABS as i64)?;
+        closed.reverse();
+        let active = tabs
+            .iter()
+            .position(|(ordinal, _)| Some(*ordinal) == active_ordinal)
+            .or_else(|| (!tabs.is_empty()).then_some(0));
+        tx.commit()?;
+        Ok(Session {
+            tabs: tabs.into_iter().map(|(_, tab)| tab).collect(),
+            active,
+            closed: closed.into_iter().map(|(_, tab)| tab).collect(),
+        })
+    }
+
+    pub fn save_session(&mut self, session: &Session) -> StoreResult<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM session_tabs", [])?;
+        let tab_count = session.tabs.len().min(MAX_OPEN_TABS);
+        let active = session
+            .active
+            .filter(|&index| index < tab_count)
+            .map(|i| i as i64);
+        tx.execute(
+            "
+            INSERT INTO session_meta (id, active) VALUES (1, ?1)
+            ON CONFLICT(id) DO UPDATE SET active = excluded.active
+        ",
+            [active],
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "
+                INSERT INTO session_tabs (bucket, ordinal, url, title, x, y)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ",
+            )?;
+            let mut write_bucket = |bucket, items: &[SessionTab]| -> StoreResult<()> {
+                for (ordinal, original) in items.iter().enumerate() {
+                    let tab = normalize_tab(original);
+                    insert.execute(params![
+                        bucket,
+                        ordinal as i64,
+                        tab.url,
+                        tab.title,
+                        tab.scroll_x,
+                        tab.scroll_y
+                    ])?;
+                }
+                Ok(())
+            };
+            write_bucket(0_i64, &session.tabs[..tab_count])?;
+            write_bucket(
+                1_i64,
+                &session.closed[session.closed.len().saturating_sub(MAX_CLOSED_TABS)..],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn forbidden_in_state(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+fn web_url(input: &str) -> Option<Url> {
+    if input.len() > MAX_URL_BYTES || input.contains('\\') || input.chars().any(forbidden_in_state)
+    {
+        return None;
+    }
+    let (scheme, left) = input.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = left.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let url = Url::parse(input).ok()?;
+    if url.host().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    (url.as_str().len() <= MAX_URL_BYTES).then_some(url)
+}
+
+pub fn normalized_host(input: &str) -> Option<String> {
+    let input = input.trim();
+    let url = if input.contains("://") {
+        web_url(input)?
+    } else {
+        if input.contains(['/', '?', '#', '\\', '@']) {
+            return None;
+        }
+        web_url(&format!("https://{input}"))?
+    };
+    match url.host()? {
+        Host::Domain(domain) => {
+            let host = domain.trim_end_matches('.');
+            (!host.is_empty()).then(|| host.to_ascii_lowercase())
+        }
+        Host::Ipv4(ip) => Some(ip.to_string()),
+        Host::Ipv6(ip) => Some(format!("[{ip}]")),
+    }
+}
+
+fn normalize_tab(input: &SessionTab) -> SessionTab {
+    // Discard the whole snapshot for local, unsafe or corrupt URLs, not merely the address.
+    let Some(url) = input.url.as_deref().and_then(web_url) else {
+        return SessionTab::default();
+    };
+    let scroll = |n: f64| {
+        if n.is_finite() {
+            n.clamp(-MAX_SCROLL, MAX_SCROLL)
+        } else {
+            0.0
+        }
+    };
+    let title = input
+        .title
+        .chars()
+        .filter(|&c| !forbidden_in_state(c))
+        .take(MAX_TITLE_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    SessionTab {
+        url: Some(url.to_string()),
+        title,
+        scroll_x: scroll(input.scroll_x),
+        scroll_y: scroll(input.scroll_y),
+    }
+}
+
+/// Refuse symlinked directories and explicit parent traversal. The profile is app-owned;
+/// this intentionally does not claim protection against a concurrent process with write access.
+fn check_directory(path: &Path, create: bool) -> io::Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty profile directory",
+        ));
+    }
+    let mut built = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "parent traversal in profile directory",
+                ));
+            }
+            Component::CurDir => continue,
+            _ => built.push(component),
+        }
+        if !matches!(component, Component::Normal(_)) {
+            continue;
+        }
+        match fs::symlink_metadata(&built) {
+            Ok(metadata) if metadata.file_type().is_dir() => (),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "profile path contains a symlink or non-directory",
+                ));
+            }
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+                let builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                let builder = {
+                    use std::os::unix::fs::DirBuilderExt;
+                    let mut builder = builder;
+                    builder.mode(0o700);
+                    builder
+                };
+                match builder.create(&built) {
+                    Ok(()) => (),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::AlreadyExists
+                            && fs::symlink_metadata(&built)?.file_type().is_dir() => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn check_file(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "profile file is a symlink or not a regular file",
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory() -> BrowserStore {
+        BrowserStore::with_connection(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    fn tab(number: usize) -> SessionTab {
+        SessionTab {
+            url: Some(format!("https://example.test/{number}")),
+            title: format!("Тест {number}"),
+            scroll_x: number as f64 + 0.25,
+            scroll_y: number as f64 * 2.0,
+        }
+    }
+
+    #[test]
+    fn preferences_use_normalized_exact_hosts_not_same_site() {
+        let store = memory();
+        let prefs = SitePrefs {
+            zoom_percent: 130,
+            keep_loaded: true,
+        };
+        store
+            .set_site("https://EXAMPLE.test.:443/path", prefs)
+            .unwrap();
+        assert_eq!(store.site("http://example.test:8080").unwrap(), prefs);
+        assert_eq!(store.site("example.test").unwrap(), prefs);
+        assert_eq!(
+            store.site("https://sub.example.test").unwrap(),
+            SitePrefs::default()
+        );
+        assert_eq!(
+            store.site("https://example.test.other").unwrap(),
+            SitePrefs::default()
+        );
+        assert_eq!(
+            store
+                .site("https://userinfo@example.test")
+                .unwrap_err()
+                .to_string(),
+            StoreError::InvalidHost.to_string()
+        );
+        assert!(store.site("file:///etc/passwd").is_err());
+
+        store
+            .set_site(
+                "пример.рф",
+                SitePrefs {
+                    zoom_percent: 0,
+                    keep_loaded: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .site("https://xn--e1afmkfd.xn--p1ai")
+                .unwrap()
+                .zoom_percent,
+            50
+        );
+        store
+            .set_site(
+                "[::1]:7171",
+                SitePrefs {
+                    zoom_percent: u16::MAX,
+                    keep_loaded: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .site("http://[0:0:0:0:0:0:0:1]/")
+                .unwrap()
+                .zoom_percent,
+            200
+        );
+    }
+
+    #[test]
+    fn ordered_session_and_active_index_roundtrip_with_bounded_closed_stack() {
+        let mut store = memory();
+        assert_eq!(store.load_session().unwrap(), Session::default());
+        let session = Session {
+            tabs: vec![tab(5), tab(1), tab(3)],
+            active: Some(2),
+            closed: (10..40).map(tab).collect(),
+        };
+        store.save_session(&session).unwrap();
+        let actual = store.load_session().unwrap();
+        assert_eq!(actual.tabs, session.tabs);
+        assert_eq!(actual.active, session.active);
+        assert_eq!(
+            actual.closed,
+            session.closed[session.closed.len() - MAX_CLOSED_TABS..]
+        );
+        store.save_session(&Session::default()).unwrap();
+        assert_eq!(store.load_session().unwrap(), Session::default());
+        let too_many = Session {
+            tabs: (0..MAX_OPEN_TABS + 1).map(tab).collect(),
+            active: Some(MAX_OPEN_TABS),
+            closed: Vec::new(),
+        };
+        store.save_session(&too_many).unwrap();
+        let actual = store.load_session().unwrap();
+        assert_eq!(actual.tabs.len(), MAX_OPEN_TABS);
+        assert_eq!(actual.active, Some(0));
+    }
+
+    #[test]
+    fn unsafe_urls_are_blank_even_when_old_rows_are_corrupt() {
+        let mut store = memory();
+        let rejected = |url: &str| SessionTab {
+            url: Some(url.to_owned()),
+            title: "filename or injected title".to_owned(),
+            scroll_x: 20.0,
+            scroll_y: 600.0,
+        };
+        let unsafe_urls = [
+            "file:///Users/Someone/local.html",
+            "javascript:alert(1)",
+            "http://user:pass@host/",
+            "http://@host/",
+            "data:text/html,Hello",
+            "https:///host",
+            "https://example.test\\a",
+            "https://example.test/\u{202e}",
+        ];
+        store
+            .save_session(&Session {
+                tabs: unsafe_urls.iter().map(|s| rejected(s)).collect(),
+                active: Some(4),
+                closed: Vec::new(),
+            })
+            .unwrap();
+        let actual = store.load_session().unwrap();
+        assert_eq!(actual.tabs, vec![SessionTab::default(); unsafe_urls.len()]);
+        assert_eq!(actual.active, Some(4));
+        // Simulate an old or externally corrupted row without using the new writer.
+        store.db.execute(
+            "UPDATE session_tabs SET url = ?1, title = 'local path', x = 900, y = 1200 WHERE bucket = 0 AND ordinal = 1",
+            ["file:///Users/Someone/secret.html"],
+        ).unwrap();
+        assert_eq!(store.load_session().unwrap().tabs[1], SessionTab::default());
+        let count = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM session_tabs WHERE url = 'file:///Users/Someone/local.html'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn scroll_values_title_and_config_are_bounded_or_defaulted() {
+        let mut store = memory();
+        let input = SessionTab {
+            url: Some("https://EXAMPLE.test/article#toc".to_owned()),
+            title: format!(" \u{202e}{}", "界".repeat(900)),
+            scroll_x: f64::INFINITY,
+            scroll_y: MAX_SCROLL * 7.0,
+        };
+        store
+            .save_session(&Session {
+                tabs: vec![input],
+                active: Some(99),
+                closed: vec![],
+            })
+            .unwrap();
+        let result = store.load_session().unwrap();
+        assert_eq!(result.active, Some(0));
+        assert_eq!(
+            result.tabs[0].url.as_deref(),
+            Some("https://example.test/article#toc")
+        );
+        assert_eq!(result.tabs[0].title, "界".repeat(299));
+        assert_eq!(result.tabs[0].scroll_x, 0.0);
+        assert_eq!(result.tabs[0].scroll_y, MAX_SCROLL);
+        assert_eq!(Config::from_bytes(br#"{ broken"#), Config::default());
+        assert_eq!(
+            Config::from_bytes(br#"{"inactivity_seconds":0,"placement":"bottom"}"#),
+            Config {
+                inactivity_seconds: 0,
+                placement: TabPlacement::Bottom
+            }
+        );
+        assert_eq!(
+            Config::from_bytes(br#"{"inactivity_seconds":999999,"placement":"unsupported"}"#),
+            Config {
+                inactivity_seconds: MAX_TIMEOUT,
+                placement: TabPlacement::Top
+            }
+        );
+        assert_eq!(
+            Config::from_bytes(br#"{"inactivity_seconds":-1,"placement":"left"}"#),
+            Config {
+                inactivity_seconds: 300,
+                placement: TabPlacement::Left
+            }
+        );
+    }
+
+    #[test]
+    fn failed_save_rolls_back_order_open_and_closed_as_one_snapshot() {
+        let mut store = memory();
+        let old = Session {
+            tabs: vec![tab(1), tab(2)],
+            active: Some(1),
+            closed: vec![tab(3)],
+        };
+        store.save_session(&old).unwrap();
+        store
+            .db
+            .execute_batch(
+                "
+            CREATE TEMP TRIGGER fail_closed BEFORE INSERT ON session_tabs
+            WHEN NEW.bucket = 1 BEGIN SELECT RAISE(ABORT, 'intentional test error'); END;
+        ",
+            )
+            .unwrap();
+        let next = Session {
+            tabs: vec![tab(9)],
+            active: Some(0),
+            closed: vec![tab(10)],
+        };
+        assert!(store.save_session(&next).is_err());
+        assert_eq!(store.load_session().unwrap(), old);
+    }
+}

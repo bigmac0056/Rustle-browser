@@ -1,5 +1,9 @@
 //! Native capability boundary: ONLY the embedded shell registers a command channel.
-use crate::{Message, downloads::Downloads};
+use crate::{
+    Message,
+    downloads::Downloads,
+    tabs::{ABOUT, ViewKey},
+};
 use rustle_core::{Bounds, BrowserEngine, Surface, TabView};
 use std::{
     cell::RefCell,
@@ -43,6 +47,7 @@ pub struct WryEngine<'a> {
     pub proxy: EventLoopProxy<Message>,
     pub files: Rc<RefCell<FileGate>>,
     pub downloads: Rc<RefCell<Downloads>>,
+    pub initial: Option<(ViewKey, &'a str)>,
 }
 pub struct WryView(WebView);
 fn rect(b: Bounds) -> Rect {
@@ -58,6 +63,8 @@ impl BrowserEngine for WryEngine<'_> {
         let builder = WebViewBuilder::new()
             .with_bounds(rect(initial))
             .with_incognito(true)
+            .with_focused(false)
+            .with_visible(false)
             .with_permission_handler(|_| PermissionResponse::Deny);
         let builder = match surface {
             Surface::Shell => {
@@ -76,37 +83,51 @@ impl BrowserEngine for WryEngine<'_> {
                     })
             }
             Surface::Content => {
+                let (key, url) = self
+                    .initial
+                    .expect("content must carry its native identity");
                 let gate = self.files.clone();
                 let start = self.downloads.clone();
                 let end = self.downloads.clone();
                 let pp = self.proxy.clone();
                 let pn = self.proxy.clone();
+                let pm = self.proxy.clone();
                 let pd = self.proxy.clone();
                 let pe = self.proxy.clone();
+                let builder = if url == ABOUT {
+                    builder.with_html(include_str!("../assets/content.html"))
+                } else {
+                    builder.with_url(url)
+                };
                 builder
-                    .with_html(include_str!("../assets/content.html"))
                     .with_devtools(true)
                     .with_navigation_handler(move |url| gate.borrow_mut().accept(&url))
-                    .with_on_page_load_handler(move |event, _url| {
-                        let _ = pn.send_event(Message::Page(matches!(
-                            event,
-                            wry::PageLoadEvent::Started
-                        )));
+                    .with_on_page_load_handler(move |event, url| {
+                        if url.len() <= 16384 {
+                            let _ = pn.send_event(Message::Page(
+                                key,
+                                matches!(event, wry::PageLoadEvent::Started),
+                                url,
+                            ));
+                        }
+                    })
+                    .with_document_title_changed_handler(move |_| {
+                        let _ = pm.send_event(Message::Title(key));
                     })
                     .with_new_window_req_handler(move |url, _| {
                         if is_network(&url) {
-                            let _ = pp.send_event(Message::Popup(url));
+                            let _ = pp.send_event(Message::Popup(key, url));
                         }
                         NewWindowResponse::Deny
                     })
                     .with_download_started_handler(move |url, path| {
-                        let ok = start.borrow_mut().start(&url, path);
-                        let _ = pd.send_event(Message::DownloadChanged);
+                        let ok = start.borrow_mut().start(key, &url, path);
+                        let _ = pd.send_event(Message::DownloadChanged(key));
                         ok
                     })
                     .with_download_completed_handler(move |url, path, ok| {
-                        end.borrow_mut().finish(&url, path.as_deref(), ok);
-                        let _ = pe.send_event(Message::DownloadChanged);
+                        end.borrow_mut().finish(key, &url, path.as_deref(), ok);
+                        let _ = pe.send_event(Message::DownloadChanged(key));
                     })
             }
         };
@@ -114,8 +135,12 @@ impl BrowserEngine for WryEngine<'_> {
         #[cfg(target_os = "windows")]
         {
             let proxy = self.proxy.clone();
+            let key = self.initial.map(|(key, _)| key);
             crate::native_ui::wire_webview_accelerators(&webview, move |action| {
-                let _ = proxy.send_event(Message::Native(action));
+                let _ = proxy.send_event(match key {
+                    Some(k) => Message::NativeFrom(k, action),
+                    None => Message::Native(action),
+                });
             })
             .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
         }
@@ -181,6 +206,9 @@ impl crate::view::NavigationView for WryView {
     }
     fn open_devtools(&self) {
         self.0.open_devtools()
+    }
+    fn zoom(&self, scale: f64) -> wry::Result<()> {
+        self.0.zoom(scale)
     }
     fn evaluate_script(&self, js: &str) -> wry::Result<()> {
         self.0.evaluate_script(js)

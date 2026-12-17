@@ -1,19 +1,329 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-rustle-shell'; frame-src 'none'; base-uri 'none'; form-action 'none'"><title>Rustle</title>
-<style>*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:flex;align-items:center;gap:5px;padding:7px 8px;background:#183229;color:#f0f7e6;font:15px system-ui}button,input{font:inherit}button{border:0;border-radius:5px;padding:4px 8px;background:#28483a;color:white;cursor:pointer}button:disabled{opacity:.4}button:focus-visible,input:focus-visible{outline:2px solid #b8f88c}#brand{font-weight:800;color:#b8f88c}form{display:flex;align-items:center;gap:5px;flex:1;min-width:35px}input{border:0;border-radius:6px;padding:5px 8px;min-width:25px;width:100%}#hint{font-size:11px;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}[hidden]{display:none!important}@media(max-width:520px){#brand,#hint{display:none}button{padding:4px}}</style></head>
-<body data-surface="shell"><span id="brand">Rustle</span><button id="back" title="Назад" aria-label="Назад">←</button><button id="forward" title="Вперёд" aria-label="Вперёд">→</button><button id="reload" title="Обновить" aria-label="Обновить">↻</button>
-<form id="nav"><input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Адрес или поиск" aria-label="Адрес или поиск"></form>
-<form id="finder" hidden><input id="term" aria-label="Найти на странице" placeholder="Найти на странице" autocomplete="off"><span id="matches" aria-live="polite"></span><button type="button" id="prev" aria-label="Предыдущее совпадение">↑</button><button type="button" id="next" aria-label="Следующее совпадение">↓</button><button type="button" id="hidefind" aria-label="Закрыть поиск">×</button></form>
-<button id="downloads" aria-label="Загрузки" title="Загрузки">⇩</button><span id="hint" aria-live="polite"></span>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-rustle-shell'; img-src data:; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Rustle</title>
+<style>
+* { box-sizing: border-box }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden }
+body { background: #162e26; color: #f3faeb; font: 13px system-ui, sans-serif; color-scheme: dark }
+[hidden] { display: none !important }
+button, input, select { font: inherit; min-width: 0 }
+button, select { border: 0; border-radius: 6px; min-height: 27px; color: inherit; background: #2c4c3e; padding: 3px 7px }
+button { cursor: pointer }
+button:not(:disabled):hover, select:hover { background: #3c604e }
+button:disabled, select:disabled { opacity: .45; cursor: default }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #b8f88c; outline-offset: -2px }
+input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background: #ecf6e7; color: #14352a }
+#chrome { display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 0; padding: 5px 8px; gap: 4px }
+#toolbar, #tabsrow, #tabactions, #site, #nav, #finder { display: flex; align-items: center; gap: 4px; min-width: 0 }
+#toolbar, #tabsrow { flex: 0 0 34px }
+#tabsrow { overflow: hidden }
+#brand { color: #b8f88c; font-weight: 800; flex-shrink: 0 }
+#nav, #finder { flex: 1 1 0 }
+#finder input { flex: 1 1 0 }
+#matches, #hint { font-size: 11px; color: #cae0ce; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#matches { max-width: 42px }
+#hint { max-width: 106px }
+#tabstrip { display: flex; flex: 1 1 auto; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin }
+.tab { display: flex; align-items: center; flex: 0 0 auto; width: clamp(92px, 21vw, 176px); min-width: 0; height: 29px; border: 1px solid transparent; border-radius: 6px; background: #213d32 }
+.tab[data-active="true"] { border-color: #8fcd70; background: #375646 }
+.tab button { background: transparent; min-height: 25px }
+.tab .tabname { display: flex; align-items: center; gap: 5px; flex: 1 1 0; text-align: left }
+.tabtext { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext }
+.icon { display: grid; place-items: center; width: 16px; height: 16px; flex: 0 0 16px; color: #bcddbe }
+.icon img { width: 16px; height: 16px; object-fit: contain }
+.unloaded { flex: 0 0 auto; font-size: 10px; color: #bcddbe }
+.tab .tabclose { flex: 0 0 auto; padding: 2px 6px; color: #f3faeb }
+#tabactions, #site { flex: 0 0 auto }
+#placement, #zoom { padding-inline: 4px }
+#keepLoaded[aria-pressed="true"] { color: #152e23; background: #b8f88c }
+[data-placement="bottom"] #tabsrow { order: -1 }
+:is([data-placement="left"], [data-placement="right"]) #chrome { justify-content: flex-start; padding: 6px; gap: 5px }
+:is([data-placement="left"], [data-placement="right"]) #brand,
+:is([data-placement="left"], [data-placement="right"]) #hint { display: none }
+:is([data-placement="left"], [data-placement="right"]) #toolbar { display: grid; grid-template-columns: repeat(3, min-content) 1fr; grid-template-rows: 27px 29px; flex-basis: 60px }
+:is([data-placement="left"], [data-placement="right"]) #downloads { grid-row: 1; grid-column: 4; justify-self: end }
+:is([data-placement="left"], [data-placement="right"]) :is(#nav,#finder) { grid-row: 2; grid-column: 1 / -1 }
+:is([data-placement="left"], [data-placement="right"]) #tabsrow { flex: 1 1 0; flex-direction: column; align-items: stretch; order: 0 }
+:is([data-placement="left"], [data-placement="right"]) #tabactions { flex-wrap: wrap; order: -1 }
+:is([data-placement="left"], [data-placement="right"]) #site { margin-left: auto }
+:is([data-placement="left"], [data-placement="right"]) #tabstrip { flex-direction: column; flex: 1 1 0; align-items: stretch; overflow: hidden auto; min-height: 0 }
+:is([data-placement="left"], [data-placement="right"]) .tab { width: auto }
+@media (max-width: 600px) { #brand, #hint, .keep-text { display: none } }
+@media (max-width: 380px) { #chrome { padding-inline: 5px } #toolbar, #tabsrow { gap: 3px } }
+</style>
+</head>
+<body data-surface="shell" data-placement="top">
+<main id="chrome">
+  <div id="toolbar" role="group" aria-label="Навигация">
+    <span id="brand">Rustle</span>
+    <button id="back" title="Назад" aria-label="Назад" disabled>←</button>
+    <button id="forward" title="Вперёд" aria-label="Вперёд" disabled>→</button>
+    <button id="reload" title="Обновить" aria-label="Обновить">↻</button>
+    <form id="nav">
+      <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Адрес или поиск" aria-label="Адрес или поиск">
+    </form>
+    <form id="finder" hidden>
+      <input id="term" aria-label="Найти на странице" placeholder="Найти на странице" autocomplete="off">
+      <span id="matches" aria-live="polite"></span>
+      <button type="button" id="prev" title="Предыдущее совпадение" aria-label="Предыдущее совпадение">↑</button>
+      <button type="button" id="next" title="Следующее совпадение" aria-label="Следующее совпадение">↓</button>
+      <button type="button" id="hidefind" title="Закрыть поиск" aria-label="Закрыть поиск">×</button>
+    </form>
+    <button id="downloads" aria-label="Загрузки" title="Загрузки">⇩</button>
+    <span id="hint" aria-live="polite"></span>
+  </div>
+  <div id="tabsrow">
+    <div id="tabstrip" role="group" aria-label="Открытые вкладки"></div>
+    <div id="tabactions" role="group" aria-label="Управление вкладками">
+      <button id="newTab" aria-label="Новая вкладка" title="Новая вкладка">＋</button>
+      <button id="reopenTab" aria-label="Вернуть закрытую вкладку" title="Вернуть закрытую вкладку" disabled>↶</button>
+      <select id="placement" aria-label="Расположение вкладок" title="Расположение вкладок">
+        <option value="top">Сверху</option>
+        <option value="left">Слева</option>
+        <option value="right">Справа</option>
+        <option value="bottom">Снизу</option>
+      </select>
+      <div id="site" role="group" aria-label="Настройки сайта" hidden>
+        <select id="zoom" aria-label="Масштаб сайта" title="Масштаб сайта">
+          <option value="0.5">50%</option>
+          <option value="0.67">67%</option>
+          <option value="0.75">75%</option>
+          <option value="0.8">80%</option>
+          <option value="0.9">90%</option>
+          <option value="1" selected>100%</option>
+          <option value="1.1">110%</option>
+          <option value="1.2">120%</option>
+          <option value="1.25">125%</option>
+          <option value="1.33">133%</option>
+          <option value="1.5">150%</option>
+          <option value="1.75">175%</option>
+          <option value="2">200%</option>
+        </select>
+        <button id="keepLoaded" aria-label="Не выгружать сайт" title="Не выгружать сайт" aria-pressed="false"><span aria-hidden="true">◆</span><span class="keep-text"> Не выгружать</span></button>
+      </div>
+    </div>
+  </div>
+</main>
 <script nonce="rustle-shell">
-'use strict';const el=id=>document.getElementById(id),send=(action,value='')=>window.ipc.postMessage(JSON.stringify({action,value}));let current='';
-for(const a of ['back','forward','reload','downloads'])el(a).onclick=()=>send(a);
-el('nav').onsubmit=e=>{e.preventDefault();send('navigate',el('address').value);el('address').blur()};
-el('address').onkeydown=e=>{if(e.key==='Escape'){el('address').value=current;send('focusContent')}};
-function search(a){send(a,el('term').value)}
-el('term').oninput=()=>search('find');el('finder').onsubmit=e=>{e.preventDefault();search('next')};el('term').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search(e.shiftKey?'prev':'next')}};
-el('prev').onclick=()=>search('prev');el('next').onclick=()=>search('next');el('hidefind').onclick=()=>send('closeFind');
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!el('finder').hidden){e.preventDefault();send('closeFind')}});
-window.rustleUi={focus(which){let find=which==='find';el('finder').hidden=!find;el('nav').hidden=find;let input=el(find?'term':'address');input.focus();input.select()},closeFind(){el('finder').hidden=true;el('nav').hidden=false;el('matches').textContent=''},status(s){el('hint').textContent=s;el('hint').title=s},matches(s){el('matches').textContent=s},page(url,back,forward){current=url==='about:blank'?'':url;if(document.activeElement!==el('address'))el('address').value=current;el('back').disabled=!back;el('forward').disabled=!forward}};
+'use strict';
+
+const el = id => document.getElementById(id);
+const send = (action, fields = {}) => window.ipc.postMessage(JSON.stringify({v: 1, action, ...fields}));
+const sendValue = (action, value) => send(action, {value});
+const placements = new Set(['top', 'left', 'right', 'bottom']);
+const tabId = s => typeof s === 'string' && s.length <= 20 && /^(?:0|[1-9][0-9]{0,19})(?![\s\S])/.test(s);
+const nodes = new Map();
+const make = (tag, kind, value) => {
+  const item = document.createElement(tag);
+  if (kind) item.className = kind;
+  if (value !== undefined) item.textContent = value;
+  return item;
+};
+let current = '';
+let activeId = null;
+let site = null;
+
+for (const action of ['back', 'forward', 'reload', 'downloads', 'newTab', 'reopenTab']) {
+  el(action).onclick = () => send(action);
+}
+el('nav').onsubmit = e => {
+  e.preventDefault();
+  sendValue('navigate', el('address').value);
+  el('address').blur();
+};
+el('address').onkeydown = e => {
+  if (e.key === 'Escape') {
+    el('address').value = current;
+    send('focusContent');
+  }
+};
+function search(action) {
+  sendValue(action, el('term').value);
+}
+el('term').oninput = () => search('find');
+el('finder').onsubmit = e => { e.preventDefault(); search('next'); };
+el('term').onkeydown = e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    search(e.shiftKey ? 'prev' : 'next');
+  }
+};
+el('prev').onclick = () => search('prev');
+el('next').onclick = () => search('next');
+el('hidefind').onclick = () => send('closeFind');
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !el('finder').hidden) {
+    e.preventDefault();
+    send('closeFind');
+  }
+});
+el('placement').onchange = () => sendValue('placement', el('placement').value);
+el('zoom').onchange = () => {
+  if (site) send('siteSettings', {host: site.host, zoom: Number(el('zoom').value)});
+};
+el('keepLoaded').onclick = () => {
+  if (site) send('siteSettings', {host: site.host, keepLoaded: !site.keepLoaded});
+};
+
+function renderSite(value) {
+  const valid = value && typeof value.host === 'string' && value.host.length <= 253
+    && value.host.length > 0 && Number.isFinite(value.zoom) && value.zoom >= 0.5
+    && value.zoom <= 2 && typeof value.keepLoaded === 'boolean';
+  site = valid ? value : null;
+  el('site').hidden = !site;
+  if (!site) return;
+  el('site').setAttribute('aria-label', 'Настройки сайта: ' + site.host);
+  const zoom = el('zoom');
+  const option = String(site.zoom);
+  if (zoom.value !== option) {
+    document.getElementById('customZoom')?.remove();
+    if (!Array.from(zoom.options).some(o => o.value === option)) {
+      const custom = make('option', '', Math.round(site.zoom * 100) + '%');
+      custom.id = 'customZoom';
+      custom.value = option;
+      zoom.add(custom);
+    }
+    zoom.value = option;
+  }
+  el('keepLoaded').setAttribute('aria-pressed', String(site.keepLoaded));
+}
+
+// The Rust backend also validates these bytes. The shell never attaches a network
+// URL, SVG, arbitrary data URL, or unbounded payload to an image.
+const iconLimit = 8192;
+const png24 = '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x18\0\0\0\x18';
+const pngEnd = '\0\0\0\0IEND\xaeB\x60\x82';
+function raster(value) {
+  if (typeof value !== 'string' || value.length > iconLimit) return null;
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/]{32,}={0,2})$/.exec(value);
+  if (!match || match[0] !== value || match[1].length % 4 !== 0) return null;
+  const bytes = match[1];
+  return atob(bytes.slice(0, 32)) === png24 && atob(bytes.slice(-20)).endsWith(pngEnd) ? value : null;
+}
+function title(value) {
+  return typeof value === 'string'
+    ? Array.from(value.slice(0, 480)).slice(0, 240).join('').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim()
+    : '';
+}
+function makeTab(id) {
+  const row = make('div', 'tab');
+  const select = make('button', 'tabname');
+  select.type = 'button';
+  const icon = make('span', 'icon');
+  icon.setAttribute('aria-hidden', 'true');
+  const glyph = make('span', '', '◉');
+  const image = make('img');
+  image.alt = '';
+  image.decoding = 'async';
+  image.hidden = true;
+  image.onload = () => { image.hidden = false; glyph.hidden = true; };
+  image.onerror = () => { image.hidden = true; glyph.hidden = false; };
+  icon.append(glyph, image);
+  const text = make('span', 'tabtext');
+  const sleep = make('span', 'unloaded', '◌');
+  sleep.title = 'Вкладка выгружена';
+  sleep.setAttribute('aria-hidden', 'true');
+  select.append(icon, text, sleep);
+  select.onclick = () => send('selectTab', {id});
+  const close = make('button', 'tabclose', '×');
+  close.type = 'button';
+  close.onclick = () => send('closeTab', {id});
+  row.append(select, close);
+  return {row, select, close, image, glyph, text, sleep, icon: null, iconInput: null};
+}
+function updateTab(node, tab) {
+  const name = title(tab.title) || 'Новая вкладка';
+  const selected = tab.id === activeId;
+  const sleeping = tab.unloaded === true;
+  node.row.dataset.active = String(selected);
+  node.text.textContent = name;
+  node.select.title = sleeping ? name + ' (выгружена)' : name;
+  node.select.setAttribute('aria-label', node.select.title);
+  node.select.setAttribute('aria-pressed', String(selected));
+  node.close.title = 'Закрыть вкладку: ' + name;
+  node.close.setAttribute('aria-label', node.close.title);
+  node.sleep.hidden = !sleeping;
+  if (tab.icon === node.iconInput) return;
+  node.iconInput = typeof tab.icon === 'string' && tab.icon.length <= iconLimit ? tab.icon : null;
+  const icon = raster(node.iconInput);
+  if (icon !== node.icon) {
+    node.image.hidden = true;
+    node.glyph.hidden = false;
+    if (icon) node.image.src = icon;
+    else node.image.removeAttribute('src');
+    node.icon = icon;
+  }
+}
+function renderTabs(state) {
+  if (!state || state.v !== 1 || !Array.isArray(state.tabs) || !placements.has(state.placement)) return;
+  const oldActive = activeId;
+  const reoriented = document.body.dataset.placement !== state.placement;
+  activeId = tabId(state.activeId) ? state.activeId : null;
+  document.body.dataset.placement = state.placement;
+  el('placement').value = state.placement;
+  el('reopenTab').disabled = state.canReopen !== true;
+  const list = el('tabstrip');
+  const ids = new Set();
+  const ordered = [];
+  for (const tab of state.tabs.slice(0, 128)) {
+    if (!tab || !tabId(tab.id) || ids.has(tab.id)) continue;
+    ids.add(tab.id);
+    let node = nodes.get(tab.id);
+    if (!node) {
+      node = makeTab(tab.id);
+      nodes.set(tab.id, node);
+    }
+    updateTab(node, tab);
+    ordered.push(node);
+  }
+  for (const [id, node] of nodes) {
+    if (!ids.has(id)) {
+      node.row.remove();
+      nodes.delete(id);
+    }
+  }
+  for (let i = 0; i < ordered.length; i++) {
+    const row = ordered[i].row;
+    if (row !== list.children[i]) list.insertBefore(row, list.children[i] || null);
+  }
+  if (oldActive !== activeId || reoriented) {
+    nodes.get(activeId)?.row.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  }
+  renderSite(state.site);
+}
+
+window.rustleUi = {
+  focus(which) {
+    const find = which === 'find';
+    el('finder').hidden = !find;
+    el('nav').hidden = find;
+    const input = el(find ? 'term' : 'address');
+    input.focus();
+    input.select();
+  },
+  closeFind() {
+    el('finder').hidden = true;
+    el('nav').hidden = false;
+    el('matches').textContent = '';
+  },
+  status(value) {
+    el('hint').textContent = value;
+    el('hint').title = value;
+  },
+  matches(value) { el('matches').textContent = value; },
+  page(url, back, forward) {
+    current = url === 'about:blank' ? '' : url;
+    if (document.activeElement !== el('address')) el('address').value = current;
+    el('back').disabled = !back;
+    el('forward').disabled = !forward;
+  },
+  tabs: renderTabs,
+};
 send('ready');
-</script></body></html>
+</script>
+</body>
+</html>

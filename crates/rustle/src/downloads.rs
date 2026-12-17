@@ -1,16 +1,17 @@
 //! Project-local destinations. Wry requires a path which does not already exist.
 //! Atomically reserve a private directory rather than racing a filename check.
+use crate::tabs::ViewKey;
 use rustle_core::safe_download_name;
 use std::{
     collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
 };
-use url::Url;
 
 pub const LIMIT: usize = 100;
 
 struct Entry {
+    key: ViewKey,
     url: String,
     path: PathBuf,
     name: String,
@@ -55,7 +56,7 @@ impl Downloads {
             root: project_root().join(".stage2-local"),
         }
     }
-    pub fn start(&mut self, url: &str, destination: &mut PathBuf) -> bool {
+    pub fn start(&mut self, key: ViewKey, url: &str, destination: &mut PathBuf) -> bool {
         if !super::backend::is_network(url) {
             return false;
         }
@@ -93,6 +94,7 @@ impl Downloads {
         };
         let allowed = state == State::Active;
         self.entries.push_front(Entry {
+            key,
             url: url.to_owned(),
             name: label,
             path,
@@ -100,12 +102,15 @@ impl Downloads {
         });
         allowed
     }
-    pub fn finish(&mut self, url: &str, path: Option<&Path>, success: bool) {
+    pub fn finish(&mut self, key: ViewKey, url: &str, path: Option<&Path>, success: bool) {
         let candidates: Vec<_> = self
             .entries
             .iter_mut()
             .filter(|e| {
-                e.state == State::Active && e.url == url && path.is_none_or(|p| p == e.path)
+                e.state == State::Active
+                    && e.key == key
+                    && e.url == url
+                    && path.is_none_or(|p| p == e.path)
             })
             .collect();
         if candidates.len() > 1 {
@@ -149,19 +154,26 @@ impl Downloads {
                 && fs::read(&entry.path).is_ok_and(|b| b == expected)
         })
     }
+    pub fn is_transfer_active(&self, key: ViewKey) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.key == key && e.state == State::Active)
+    }
+    pub fn view_closed(&mut self, key: ViewKey) {
+        for e in self
+            .entries
+            .iter_mut()
+            .filter(|e| e.key == key && e.state == State::Active)
+        {
+            e.state = State::Unclear;
+        }
+    }
     pub fn done(&self) -> usize {
         self.entries
             .iter()
             .filter(|e| e.state == State::Done)
             .count()
     }
-}
-pub fn display_url(value: &str) -> String {
-    Url::parse(value)
-        .ok()
-        .filter(|u| u.username().is_empty() && u.password().is_none())
-        .map(|u| u.to_string())
-        .unwrap_or_default()
 }
 #[cfg(test)]
 mod tests {
@@ -182,16 +194,20 @@ mod tests {
             ..Downloads::new()
         };
         let url = "http://127.0.0.1/file.txt";
+        let key = ViewKey {
+            id: 1,
+            generation: 1,
+        };
         let mut first = PathBuf::new();
-        assert!(downloads.start(url, &mut first));
+        assert!(downloads.start(key, url, &mut first));
         assert!(!first.exists());
         fs::write(&first, b"original").unwrap();
-        downloads.finish(url, None, true);
+        downloads.finish(key, url, None, true);
         let mut second = PathBuf::new();
-        assert!(downloads.start(url, &mut second));
+        assert!(downloads.start(key, url, &mut second));
         assert_ne!(first, second);
         assert!(!second.exists());
-        downloads.finish(url, None, false);
+        downloads.finish(key, url, None, false);
         assert_eq!(downloads.done(), 1);
         assert_eq!(fs::read(first).unwrap(), b"original");
         assert!(downloads.rows()[0].contains("ошибка"));

@@ -12,6 +12,7 @@ pub trait NavigationView: TabView {
     fn reload(&self) -> Result<(), Self::Error>;
     fn focus(&self) -> Result<(), Self::Error>;
     fn open_devtools(&self);
+    fn zoom(&self, scale: f64) -> Result<(), Self::Error>;
     fn evaluate_script(&self, js: &str) -> Result<(), Self::Error>;
     fn evaluate_script_with_callback(
         &self,
