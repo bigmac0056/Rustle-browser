@@ -1,7 +1,19 @@
-<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-rustle-ready'; base-uri 'none'; form-action 'none'">
-<title>Rustle shell</title><style>
-*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:flex;align-items:center;gap:12px;padding:0 22px;background:#17271f;color:#edf4dc;font:600 16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;border-bottom:1px solid #354c3b}b{background:#c6e1a2;color:#213927;border-radius:5px;padding:4px 7px}small{font-weight:450;color:#afc1b3;margin-left:auto}
-</style></head><body data-surface="shell"><b>R</b> Rustle <small>Локальная оболочка</small>
-<script nonce="rustle-ready">window.ipc.postMessage('ready')</script></body></html>
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-rustle-shell'; frame-src 'none'; base-uri 'none'; form-action 'none'"><title>Rustle</title>
+<style>*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:flex;align-items:center;gap:5px;padding:7px 8px;background:#183229;color:#f0f7e6;font:15px system-ui}button,input{font:inherit}button{border:0;border-radius:5px;padding:4px 8px;background:#28483a;color:white;cursor:pointer}button:disabled{opacity:.4}button:focus-visible,input:focus-visible{outline:2px solid #b8f88c}#brand{font-weight:800;color:#b8f88c}form{display:flex;align-items:center;gap:5px;flex:1;min-width:35px}input{border:0;border-radius:6px;padding:5px 8px;min-width:25px;width:100%}#hint{font-size:11px;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}[hidden]{display:none!important}@media(max-width:520px){#brand,#hint{display:none}button{padding:4px}}</style></head>
+<body data-surface="shell"><span id="brand">Rustle</span><button id="back" title="Назад" aria-label="Назад">←</button><button id="forward" title="Вперёд" aria-label="Вперёд">→</button><button id="reload" title="Обновить" aria-label="Обновить">↻</button>
+<form id="nav"><input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Адрес или поиск" aria-label="Адрес или поиск"></form>
+<form id="finder" hidden><input id="term" aria-label="Найти на странице" placeholder="Найти на странице" autocomplete="off"><span id="matches" aria-live="polite"></span><button type="button" id="prev" aria-label="Предыдущее совпадение">↑</button><button type="button" id="next" aria-label="Следующее совпадение">↓</button><button type="button" id="hidefind" aria-label="Закрыть поиск">×</button></form>
+<button id="downloads" aria-label="Загрузки" title="Загрузки">⇩</button><span id="hint" aria-live="polite"></span>
+<script nonce="rustle-shell">
+'use strict';const el=id=>document.getElementById(id),send=(action,value='')=>window.ipc.postMessage(JSON.stringify({action,value}));let current='';
+for(const a of ['back','forward','reload','downloads'])el(a).onclick=()=>send(a);
+el('nav').onsubmit=e=>{e.preventDefault();send('navigate',el('address').value);el('address').blur()};
+el('address').onkeydown=e=>{if(e.key==='Escape'){el('address').value=current;send('focusContent')}};
+function search(a){send(a,el('term').value)}
+el('term').oninput=()=>search('find');el('finder').onsubmit=e=>{e.preventDefault();search('next')};el('term').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search(e.shiftKey?'prev':'next')}};
+el('prev').onclick=()=>search('prev');el('next').onclick=()=>search('next');el('hidefind').onclick=()=>send('closeFind');
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!el('finder').hidden){e.preventDefault();send('closeFind')}});
+window.rustleUi={focus(which){let find=which==='find';el('finder').hidden=!find;el('nav').hidden=find;let input=el(find?'term':'address');input.focus();input.select()},closeFind(){el('finder').hidden=true;el('nav').hidden=false;el('matches').textContent=''},status(s){el('hint').textContent=s;el('hint').title=s},matches(s){el('matches').textContent=s},page(url,back,forward){current=url==='about:blank'?'':url;if(document.activeElement!==el('address'))el('address').value=current;el('back').disabled=!back;el('forward').disabled=!forward}};
+send('ready');
+</script></body></html>

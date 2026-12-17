@@ -1,3 +1,4 @@
 /target/
 /.stage1-local/
 /.stage0-worktrees/
+/.stage2-local/

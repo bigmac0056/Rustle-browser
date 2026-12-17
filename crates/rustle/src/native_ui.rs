@@ -1,0 +1,329 @@
+//! Application accelerators and a read-only native downloads menu. All view and
+//! menu operations run on the UI thread; page JavaScript is not a shortcut source.
+use muda::{
+    ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+    accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers},
+};
+use std::{error::Error, sync::Arc};
+use tao::{event_loop::EventLoopBuilder, window::Window};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    FocusAddress,
+    Find,
+    Reload,
+    Back,
+    Forward,
+    DevTools,
+    Downloads,
+}
+
+// Single application window in stage 2. These handles are valid only on the
+// owning thread, while NativeUi and its parent window are both alive.
+#[cfg(target_os = "windows")]
+thread_local! {
+    static ACCEL: std::cell::Cell<(isize, isize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+pub fn configure_event_loop<T: 'static>(_builder: &mut EventLoopBuilder<T>) {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::EventLoopBuilderExtWindows;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsChild, MSG, TranslateAcceleratorW};
+        _builder.with_msg_hook(|raw| {
+            if raw.is_null() {
+                return false;
+            }
+            ACCEL.with(|slot| {
+                let (owner, table) = slot.get();
+                if owner == 0 || table == 0 {
+                    return false;
+                }
+                // SAFETY: Tao supplies a live MSG during this synchronous callback.
+                // All handles came from the owning UI thread. Translate against the
+                // parent even when the focused child WebView owns the keyboard MSG.
+                unsafe {
+                    let msg = &*raw.cast::<MSG>();
+                    let parent = owner as *mut _;
+                    (msg.hwnd == parent || IsChild(parent, msg.hwnd) != 0)
+                        && TranslateAcceleratorW(parent, table as *mut _, msg) != 0
+                }
+            })
+        });
+    }
+}
+
+pub struct NativeUi {
+    // Retain menu backend/HACCEL throughout the event loop.
+    _menu: Menu,
+}
+
+fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
+    match action {
+        Action::FocusAddress => ("address", "Адресная строка", CMD_OR_CTRL, Code::KeyL),
+        Action::Find => ("find", "Найти на странице…", CMD_OR_CTRL, Code::KeyF),
+        Action::Reload => ("reload", "Обновить страницу", CMD_OR_CTRL, Code::KeyR),
+        #[cfg(target_os = "macos")]
+        Action::Back => ("back", "Назад", CMD_OR_CTRL, Code::BracketLeft),
+        #[cfg(not(target_os = "macos"))]
+        Action::Back => ("back", "Назад", Modifiers::ALT, Code::ArrowLeft),
+        #[cfg(target_os = "macos")]
+        Action::Forward => ("forward", "Вперёд", CMD_OR_CTRL, Code::BracketRight),
+        #[cfg(not(target_os = "macos"))]
+        Action::Forward => ("forward", "Вперёд", Modifiers::ALT, Code::ArrowRight),
+        #[cfg(target_os = "macos")]
+        Action::DevTools => (
+            "devtools",
+            "Инструменты разработчика",
+            CMD_OR_CTRL | Modifiers::ALT,
+            Code::KeyI,
+        ),
+        #[cfg(not(target_os = "macos"))]
+        Action::DevTools => (
+            "devtools",
+            "Инструменты разработчика",
+            CMD_OR_CTRL | Modifiers::SHIFT,
+            Code::KeyI,
+        ),
+        #[cfg(target_os = "macos")]
+        Action::Downloads => (
+            "downloads",
+            "Загрузки",
+            CMD_OR_CTRL | Modifiers::SHIFT,
+            Code::KeyJ,
+        ),
+        #[cfg(not(target_os = "macos"))]
+        Action::Downloads => ("downloads", "Загрузки", CMD_OR_CTRL, Code::KeyJ),
+    }
+}
+
+const ACTIONS: [Action; 7] = [
+    Action::FocusAddress,
+    Action::Back,
+    Action::Forward,
+    Action::Reload,
+    Action::Find,
+    Action::Downloads,
+    Action::DevTools,
+];
+
+impl NativeUi {
+    pub fn install(
+        _window: &Window,
+        callback: impl Fn(Action) + Send + Sync + 'static,
+    ) -> Result<Self, Box<dyn Error>> {
+        let menu = Menu::new();
+        #[cfg(target_os = "macos")]
+        {
+            let app = Submenu::new("Rustle", true);
+            app.append(&PredefinedMenuItem::quit(Some("Завершить Rustle")))?;
+            menu.append(&app)?;
+        }
+        let edit = Submenu::new("Правка", true);
+        edit.append_items(&[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ])?;
+        menu.append(&edit)?;
+        let nav = Submenu::new("Браузер", true);
+        for action in ACTIONS {
+            let (id, title, mods, key) = binding(action);
+            nav.append(&MenuItem::with_id(
+                id,
+                title,
+                true,
+                Some(Accelerator::new(mods, key)),
+            ))?;
+        }
+        menu.append(&nav)?;
+        #[cfg(target_os = "macos")]
+        menu.init_for_nsapp();
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            let hwnd = _window.hwnd();
+            // SAFETY: the application owns this live Tao window; NativeUi must be
+            // dropped before the window, without moving either to a different thread.
+            unsafe {
+                menu.init_for_hwnd(hwnd)?;
+            }
+            ACCEL.with(|slot| slot.set((hwnd, menu.haccel())));
+        }
+        MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+            if let Some(action) = ACTIONS.into_iter().find(|&a| binding(a).0 == event.id.0) {
+                callback(action);
+            }
+        })));
+        Ok(Self { _menu: menu })
+    }
+
+    /// Shows a native snapshot (no document/script injection and no file actions).
+    /// The caller passes display name + transfer state, in newest-first order.
+    pub fn show_downloads(&self, window: &Window, rows: &[String]) -> Result<(), Box<dyn Error>> {
+        let popup = Menu::new();
+        popup.append(&MenuItem::new("Загрузки", false, None))?;
+        popup.append(&PredefinedMenuItem::separator())?;
+        if rows.is_empty() {
+            popup.append(&MenuItem::new("Пока нет загрузок", false, None))?;
+        }
+        for row in rows.iter().take(32) {
+            popup.append(&MenuItem::new(label(row), false, None))?;
+        }
+        if rows.len() > 32 {
+            popup.append(&MenuItem::new(
+                format!("Ещё: {}", rows.len() - 32),
+                false,
+                None,
+            ))?;
+        }
+        popup.append(&PredefinedMenuItem::separator())?;
+        popup.append(&MenuItem::new("Закрыть", true, None))?;
+        // Anchor below the toolbar in window coordinates even when the shortcut
+        // is used with the pointer off-window (or on a different display).
+        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+        let anchor = tao::dpi::LogicalPosition::new(
+            (size.width - 140.0).max(0.0),
+            rustle_core::SHELL_HEIGHT.min(size.height),
+        );
+        // SAFETY: called synchronously on the event thread with a borrowed live
+        // parent window. Pointer/handle is not stored by this popup.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            use tao::platform::macos::WindowExtMacOS;
+            popup.show_context_menu_for_nsview(window.ns_view().cast(), Some(anchor.into()));
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use tao::platform::windows::WindowExtWindows;
+            popup.show_context_menu_for_hwnd(window.hwnd(), Some(anchor.into()));
+        }
+        Ok(())
+    }
+}
+
+// Don't let an untrusted filename inject menu mnemonics, fake shortcut labels or
+// bidi/line separators, and don't slice UTF-8 in the middle of a character.
+fn label(input: &str) -> String {
+    input.chars().filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+        .take(120).collect::<String>().replace('&', "&&")
+}
+
+impl Drop for NativeUi {
+    fn drop(&mut self) {
+        MenuEvent::set_event_handler(None);
+        #[cfg(target_os = "windows")]
+        ACCEL.with(|slot| slot.set((0, 0)));
+    }
+}
+
+/// WebView2's renderer may receive accelerators without an HWND keyboard message
+/// ever reaching Tao. Register on *each* actual controller. The host message
+/// hook consumes its own handled messages before dispatch; the controller
+/// consumes only the matching keydowns the renderer actually receives.
+#[cfg(target_os = "windows")]
+pub fn wire_webview_accelerators(
+    webview: &wry::WebView,
+    callback: impl Fn(Action) + 'static,
+) -> Result<(), Box<dyn Error>> {
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+        },
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT,
+    };
+    use wry::WebViewExtWindows;
+
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut kind = Default::default();
+        let mut key = 0;
+        // SAFETY: event args are live on the WebView2 STA. Both out-pointers point
+        // to valid local storage. No WebView2 callback args escape this closure.
+        unsafe {
+            args.KeyEventKind(&mut kind)?;
+            args.VirtualKey(&mut key)?;
+        }
+        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+            && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+        {
+            return Ok(());
+        }
+        let Some(code) = (match key {
+            0x4c => Some(Code::KeyL),
+            0x46 => Some(Code::KeyF),
+            0x52 => Some(Code::KeyR),
+            0x49 => Some(Code::KeyI),
+            0x4a => Some(Code::KeyJ),
+            k if k == u32::from(VK_LEFT) => Some(Code::ArrowLeft),
+            k if k == u32::from(VK_RIGHT) => Some(Code::ArrowRight),
+            _ => None,
+        }) else {
+            return Ok(());
+        };
+        // SAFETY: GetKeyState reads the calling GUI thread's key state; no
+        // pointers or cross-process input capture are involved.
+        let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) < 0 };
+        let mut mods = Modifiers::empty();
+        mods.set(Modifiers::CONTROL, down(VK_CONTROL));
+        mods.set(Modifiers::ALT, down(VK_MENU));
+        mods.set(Modifiers::SHIFT, down(VK_SHIFT));
+        mods.set(Modifiers::META, down(VK_LWIN) || down(VK_RWIN));
+        if let Some(action) = ACTIONS.into_iter().find(|a| {
+            let (_, _, m, k) = binding(*a);
+            m == mods && k == code
+        }) {
+            let mut status = Default::default();
+            // SAFETY: live callback args, a valid out-pointer and no reentrant
+            // calls into the renderer. Only matched native shortcuts are consumed.
+            unsafe {
+                args.PhysicalKeyStatus(&mut status)?;
+                args.SetHandled(true)?;
+            }
+            if !status.WasKeyDown.as_bool() {
+                callback(action);
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: Wry owns the controller on this UI thread; COM retains its own
+    // callback reference until the controller is dropped. The handler holds no
+    // WebView/controller references (no cycle) and the out-token is local.
+    unsafe {
+        webview
+            .controller()
+            .add_AcceleratorKeyPressed(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn popup_labels_cannot_set_shortcuts() {
+        assert_eq!(label("done\tX&Y\n\u{202e}txt"), "doneX&&Ytxt");
+        assert_eq!(label(&"я".repeat(180)).chars().count(), 120);
+    }
+    #[test]
+    fn each_native_action_has_one_unique_menu_id_and_shortcut() {
+        use std::collections::HashSet;
+        let mut ids = HashSet::new();
+        let mut shortcuts = HashSet::new();
+        for a in ACTIONS {
+            let (id, _, mods, key) = binding(a);
+            assert!(ids.insert(id));
+            assert!(shortcuts.insert((mods, key)));
+        }
+    }
+}
