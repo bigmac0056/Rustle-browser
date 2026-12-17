@@ -14,6 +14,8 @@ import platform
 import plistlib
 import re
 import secrets
+import shutil
+import stat
 import signal
 import statistics
 import struct
@@ -21,7 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import urllib.request
 import zlib
 
@@ -29,6 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PAGE_PATH = re.compile(r"/tab/([1-9][0-9]?)")
 NATIVE_PATH = re.compile(r"/native-status/([a-f0-9]{32})")
 READY_PATH = re.compile(r"/ready/([1-9][0-9]?)")
+TRACE_PATH = re.compile(r"/trace/([1-9][0-9]?)")
+TRACE_VALUES = {"script", "load", "decode", "font", "failure_script", "failure_load",
+                "failure_decode", "failure_font"}
 BOOT = re.compile(r"^[a-f0-9]{32}$")
 MIB = 1024**2
 CSS = b"""
@@ -41,12 +46,22 @@ img { display: block; width: 320px; height: 180px; object-fit: cover; }
 """
 JS = b"""
 'use strict';
+const fixturePage = Number(location.pathname.split('/').pop());
+let phase = 'script';
+const trace = stage => fetch('/trace/'+fixturePage, {
+  method:'POST', cache:'no-store', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({stage})
+}).catch(() => {});
 (async () => {
-  const id = Number(location.pathname.split('/').pop());
+  const id = fixturePage;
+  trace(phase);
   if (document.readyState !== 'complete')
     await new Promise(resolve => addEventListener('load', resolve, {once:true}));
+  phase = 'load'; trace(phase);
   await Promise.all([...document.images].map(img => img.decode()));
+  phase = 'decode'; trace(phase);
   await document.fonts.ready;
+  phase = 'font'; trace(phase);
   const retained = new Uint8Array(1024 * 1024);
   for (let i=0; i<retained.length; i+=4096) retained[i] = (id+i/4096) & 255;
   Object.defineProperty(window, '__rustleBenchRetained', {value:retained});
@@ -62,7 +77,7 @@ JS = b"""
   report();
   setInterval(report, 1000);
   document.addEventListener('visibilitychange', report);
-})().catch(() => {});
+})().catch(() => trace('failure_'+phase));
 """
 DOC = (
     "The station's field notes record temperature, cloud cover and wind each morning. "
@@ -124,6 +139,9 @@ class Fixture:
         self.reset()
         fixture = self
 
+        class LocalServer(ThreadingHTTPServer):
+            request_queue_size = 64
+
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args):
                 pass
@@ -159,7 +177,9 @@ class Fixture:
             def do_POST(self):
                 match = READY_PATH.fullmatch(self.path)
                 native = NATIVE_PATH.fullmatch(self.path)
-                if not native and (not match or int(match[1]) not in fixture.ids):
+                trace = TRACE_PATH.fullmatch(self.path)
+                page = match or trace
+                if not native and (not page or int(page[1]) not in fixture.ids):
                     return self.reply(404)
                 origin = self.headers.get("Origin")
                 if origin is not None and origin != fixture.origin:
@@ -174,6 +194,13 @@ class Fixture:
                             return self.reply(403)
                         accepted = fixture.native_receipt(native[1], data)
                         return self.reply(204 if accepted else 400)
+                    if trace:
+                        if set(data) != {"stage"} or data["stage"] not in TRACE_VALUES:
+                            return self.reply(400)
+                        with fixture.lock:
+                            events = fixture.traces.setdefault(int(trace[1]), set())
+                            events.add(data["stage"])
+                        return self.reply(204)
                     if set(data) != {"boot", "visible", "viewport", "dpr", "images", "retained"}:
                         return self.reply(400)
                     if not BOOT.fullmatch(data["boot"]) or type(data["visible"]) is not bool:
@@ -192,7 +219,7 @@ class Fixture:
                     fixture.latest[index] = (time.monotonic(), data)
                 self.reply(204)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -205,6 +232,7 @@ class Fixture:
             self.requests = Counter()
             self.generations = {}
             self.latest = {}
+            self.traces = {}
             self.native_dir = native_dir
             self.native_nonce = secrets.token_hex(16) if native_dir else None
             self.native_pid = None
@@ -240,6 +268,7 @@ class Fixture:
         now = time.monotonic()
         with self.lock:
             visits = dict(self.requests)
+            stages = {i: sorted(events) for i, events in self.traces.items()}
             records = {
                 i: {**data, "heartbeat_age_s": round(now - timestamp, 3),
                     "document_count": len(self.generations[i])}
@@ -260,7 +289,7 @@ class Fixture:
         # is hidden. Its active-tab index is instead checked via the Rustle status.
         if kind == "chrome" and any(r["visible"] for i, r in records.items() if i != 1):
             errors.append("unexpected_visible_chrome_tab")
-        return {"document_requests": visits, "pages": records, "errors": errors}
+        return {"document_requests": visits, "stages": stages, "pages": records, "errors": errors}
 
     def close(self):
         self.server.shutdown()
@@ -325,8 +354,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
-def local_get(port, path, limit=512000):
-    with OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=2) as response:
+def local_get(port, path, limit=512000, *, method="GET"):
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method)
+    with OPENER.open(request, timeout=2) as response:
         if urlsplit(response.geturl()).netloc != f"127.0.0.1:{port}":
             raise ValueError("Unexpected non-local control response.")
         return response.read(limit)
@@ -341,20 +371,23 @@ def chrome_args(profile, fixture):
         "--disable-extensions", "--disable-breakpad", "--disable-crash-reporter",
         "--disable-domain-reliability", "--disable-features=MediaRouter,OptimizationHints,Translate,AutofillServerCommunication",
         "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-        "--new-window", *fixture.urls,
+        "--new-window", fixture.urls[0],
     ]
 
 
-def chrome_targets(cdp_port, fixture):
+def valid_target(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
+
+
+def chrome_targets(cdp_port, urls):
     data = json.loads(local_get(cdp_port, "/json/list"))
     tabs = [t for t in data if t.get("type") == "page"]
     targets = {t.get("url"): t.get("id") for t in tabs}
-    if len(tabs) != len(fixture.urls) or set(targets) != set(fixture.urls):
+    if len(tabs) != len(urls) or set(targets) != set(urls):
         return None
-    if not all(isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", t)
-               for t in targets.values()):
+    if not all(valid_target(t) for t in targets.values()):
         return None
-    return [targets[url] for url in fixture.urls]
+    return [targets[url] for url in urls]
 
 
 def chrome_pid(profile):
@@ -407,31 +440,46 @@ def profile_data(path, count):
     return status
 
 
+def process_gone(pid):
+    result = subprocess.run(
+        ["/bin/ps", "-p", str(pid), "-o", "stat="],
+        capture_output=True, text=True, timeout=5, check=False,
+    )
+    stat = result.stdout.strip()
+    if result.returncode == 1 and not stat and not result.stderr.strip():
+        return True
+    # A zombie holds no live browsing processes, even if its PID has not yet
+    # been reaped. Failed observation is otherwise not proof of exit.
+    return result.returncode == 0 and stat.startswith("Z")
+
+
 def stop_owned(pid, binary, arg, birth):
     """Never terminate process groups, kill global browser instances, or touch their profiles."""
-    actual = pid_identity(pid, binary, arg)
-    if actual is None:
-        # A dead process is already cleaned up, but lost identification of a
-        # live PID isn't permission to signal it or to start another browser.
-        exists = subprocess.run(
-            ["/bin/ps", "-p", str(pid), "-o", "pid="],
-            capture_output=True, timeout=5, check=False,
-        )
-        if exists.returncode == 0 and exists.stdout.strip():
-            raise RunError("Could not reverify the active PID; no PID was signaled.")
+    if pid_identity(pid, binary, arg) != birth:
+        if process_gone(pid):
+            return
+        raise RunError("Could not reverify the active PID; no PID was signaled.")
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
         return
-    if actual != birth:
-        raise RunError("PID identity changed; did not stop process.")
-    os.kill(pid, signal.SIGTERM)
     end = time.monotonic() + 8
     while time.monotonic() < end:
-        if pid_identity(pid, binary, arg) != birth:
+        match = pid_identity(pid, binary, arg)
+        if match is None and process_gone(pid):
             return
+        if match not in (None, birth):
+            raise RunError("PID identity changed during shutdown; no further signal was sent.")
         time.sleep(0.15)
     # Revalidate immediately before signalling anything again.
     if pid_identity(pid, binary, arg) == birth:
-        os.kill(pid, signal.SIGKILL)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
         raise RunError("Dedicated browser did not stop cleanly after SIGTERM.")
+    if not process_gone(pid):
+        raise RunError("Owned shutdown could not be confirmed; no further signal was sent.")
 
 
 def measure(probe, pid, kind, binary):
@@ -453,13 +501,23 @@ def complete_probe(value):
         return False
     root = value.get("root_pid")
     processes = value.get("processes")
-    if (type(root) is not int or root <= 0 or not isinstance(processes, list)
+    if (type(root) is not int or root <= 1 or not isinstance(processes, list)
         or any(not isinstance(row, dict) for row in processes)):
         return False
     ids = [p.get("pid") for p in processes]
-    if (any(type(pid) is not int or pid <= 0 for pid in ids)
+    if (any(type(pid) is not int or pid <= 1 for pid in ids)
         or root not in ids or len(set(ids)) != len(ids)):
         return False
+    allowed = (
+        "root", "descendant", "resource_coalition", "responsibility",
+        "resource_coalition_and_responsibility",
+    )
+    for row in processes:
+        source = row.get("attribution")
+        if source not in allowed or (source == "root") != (row["pid"] == root):
+            return False
+        if not isinstance(row.get("name"), str) or not row["name"]:
+            return False
     for metric in ("physical_footprint_bytes", "rss_bytes"):
         values = [p.get(metric) for p in processes]
         total = value.get("total_" + metric)
@@ -470,18 +528,51 @@ def complete_probe(value):
     return True
 
 
+def chrome_temp_parent():
+    """The caller must explicitly opt into a fresh profile in Darwin's own user temp."""
+    raw = subprocess.check_output(
+        ["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True, timeout=5,
+    ).strip()
+    candidate = Path(raw).resolve(strict=True)
+    info = candidate.stat()
+    if (Path("/private/var/folders") not in candidate.parents
+        or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+        raise ValueError("Cannot verify macOS's private, per-user temporary directory.")
+    return candidate
+
+
+def cleanup_chrome_temp(path, identity):
+    info = path.lstat()
+    if ((info.st_dev, info.st_ino) != identity or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid() or not path.name.startswith("qa-memory-cft-")
+        or not shutil.rmtree.avoids_symlink_attacks):
+        raise RunError("The dedicated temporary directory identity cannot be verified.")
+    shutil.rmtree(path)
+
+
 def collect(kind, pair, state, result_dir, app, binary, fixture, args):
-    profile = Path(tempfile.mkdtemp(prefix=f"qa-memory-{kind}-", dir=state))
+    temp_root = None
+    temp_identity = None
+    if kind == "chrome" and args.chrome_profile_temp:
+        temp_root = Path(tempfile.mkdtemp(prefix="qa-memory-cft-", dir=chrome_temp_parent()))
+        verified = temp_root.stat()
+        temp_identity = (verified.st_dev, verified.st_ino)
+        profile = temp_root / "profile"
+        profile.mkdir(mode=0o700)
+    else:
+        profile = Path(tempfile.mkdtemp(prefix=f"qa-memory-{kind}-", dir=state))
     run = {
-        "kind": kind, "pair": pair, "profile": profile.name, "pid": None,
-        "status": "invalid", "errors": [], "samples": [],
+        "kind": kind, "pair": pair, "profile": temp_root.name if temp_root else profile.name,
+        "profile_storage": "macos_private_temporary_directory" if temp_root else "project_local",
+        "pid": None, "status": "invalid", "errors": [], "samples": [],
         "started_utc": datetime.now(timezone.utc).isoformat(),
     }
     cdp_port = None
     identity = None
     profile_arg = str(profile) if kind == "rustle" else f"--user-data-dir={profile}"
     nonce = fixture.reset(profile if kind == "rustle" else None)
-    scratch = result_dir / "tmp"
+    scratch = (temp_root or result_dir) / "tmp"
     scratch.mkdir(mode=0o700, exist_ok=True)
     log_stem = f"pair-{pair}-{kind}"
     try:
@@ -513,20 +604,32 @@ def collect(kind, pair, state, result_dir, app, binary, fixture, args):
                 raise RunError("Rustle native readiness PID does not match the launched app.")
         else:
             def cdp_ready():
+                if process_gone(pid):
+                    raise RunError("The dedicated Chrome for Testing process exited during startup.")
                 text = (profile / "DevToolsActivePort").read_text(encoding="utf-8")
                 port = int(text.splitlines()[0]) if text.splitlines() else 0
                 return port if 0 < port < 65536 else None
-            cdp_port = wait_until("Chrome loopback control", 20, cdp_ready)
-            targets = wait_until("Chrome exact target set", args.ready_timeout,
-                                 lambda: chrome_targets(cdp_port, fixture))
-            # Chrome can launch background tabs with a URL but without loading
-            # their document. Explicitly visit each tab and require its beacon.
-            # Restore tab 1 at the end, matching Rustle's active index.
-            for i, target in enumerate(targets, 1):
+            print("Chrome for Testing: waiting for normal startup and loopback control.", flush=True)
+            cdp_port = wait_until("Chrome loopback control", args.ready_timeout, cdp_ready)
+            first = wait_until("Chrome first exact target", args.ready_timeout,
+                               lambda: chrome_targets(cdp_port, fixture.urls[:1]))[0]
+            wait_until("Chrome tab 1 hydrated", args.ready_timeout,
+                       lambda: 1 in fixture.snapshot(kind)["pages"])
+            # Create each next target directly at its expected URL, avoiding
+            # Chrome deferring a batch of startup background tabs.
+            for index, url in enumerate(fixture.urls[1:], 2):
+                new = json.loads(local_get(cdp_port, "/json/new?" + quote(url, safe=""), method="PUT"))
+                target = new.get("id")
+                if not valid_target(target):
+                    raise RunError("Chrome created a target without a usable target ID.")
                 local_get(cdp_port, f"/json/activate/{target}", 4096)
-                wait_until(f"Chrome tab {i} hydrated", args.ready_timeout,
-                           lambda: i in fixture.snapshot(kind)["pages"])
-            local_get(cdp_port, f"/json/activate/{targets[0]}", 4096)
+                wait_until(f"Chrome tab {index} hydrated", args.ready_timeout,
+                           lambda: index in fixture.snapshot(kind)["pages"])
+            targets = wait_until("Chrome exact target set", args.ready_timeout,
+                                 lambda: chrome_targets(cdp_port, fixture.urls))
+            if targets[0] != first:
+                raise RunError("Chrome replaced the initial page target.")
+            local_get(cdp_port, f"/json/activate/{first}", 4096)
 
         def all_ready():
             snapshot = fixture.snapshot(kind)
@@ -544,7 +647,7 @@ def collect(kind, pair, state, result_dir, app, binary, fixture, args):
             if pid_identity(pid, binary, profile_arg) != identity:
                 raise RunError("Browser ended or changed identity before sampling.")
             targets_ok = (
-                chrome_targets(cdp_port, fixture) is not None if kind == "chrome"
+                chrome_targets(cdp_port, fixture.urls) is not None if kind == "chrome"
                 else profile_data(profile, fixture.count) == state_ready
             )
             before = fixture.snapshot(kind)
@@ -572,14 +675,26 @@ def collect(kind, pair, state, result_dir, app, binary, fixture, args):
         run["errors"].append(str(exc))
         run["failure_readiness"] = fixture.snapshot(kind)
     finally:
+        confirmed_exit = False
         if run["pid"] and identity:
             try:
                 stop_owned(run["pid"], binary, profile_arg, identity)
+                confirmed_exit = True
             except (RunError, OSError, subprocess.SubprocessError) as exc:
                 run["errors"].append(f"teardown: {exc}")
                 run["status"] = "invalid"
         else:
             run["errors"].append(f"Could not verify a launched {kind} root for teardown; no PID was signaled.")
+        if temp_root:
+            if confirmed_exit:
+                try:
+                    cleanup_chrome_temp(temp_root, temp_identity)
+                    run["profile_cleanup"] = "removed"
+                except (OSError, RunError) as exc:
+                    run["errors"].append(f"teardown: {exc}")
+                    run["status"] = "invalid"
+            else:
+                run["profile_cleanup"] = "preserved_unverified_exit"
         run["finished_utc"] = datetime.now(timezone.utc).isoformat()
     return run
 
@@ -657,10 +772,14 @@ def main():
     parser.add_argument("--rustle-app", type=Path, help="Rustle benchmark .app bundle")
     parser.add_argument("--chrome-app", type=Path,
                         help="official Chrome for Testing .app bundle; required for a comparison")
+    parser.add_argument("--chrome-profile-temp", action="store_true",
+                        help="opt in to an isolated CfT profile in the macOS user temp directory")
     parser.add_argument("--only", choices=("rustle", "chrome"),
                         help="collect diagnostics for just one browser; never report a comparison")
     parser.add_argument("--memprobe", type=Path, required=True)
     parser.add_argument("--tabs", type=int, choices=range(10, 21), default=15, metavar="10..20")
+    parser.add_argument("--start-with", choices=("rustle", "chrome"), default="rustle",
+                        help="first browser in the order-balanced paired series")
     parser.add_argument("--pairs", type=int, choices=range(1, 9), default=4, metavar="1..8")
     parser.add_argument("--warmup", type=int, choices=range(5, 61), default=15, metavar="5..60")
     parser.add_argument("--samples", type=int, choices=range(3, 16), default=5, metavar="3..15")
@@ -693,13 +812,15 @@ def main():
         "version": 1, "machine": f"macOS {platform.mac_ver()[0]} {platform.machine()}",
         "versions": {k: v[2] for k, v in apps.items()},
         "tabs": args.tabs, "pairs": args.pairs, "mode": args.only or "paired", "warmup_s": args.warmup,
+        "chrome_profile_temp": args.chrome_profile_temp,
         "samples": args.samples, "sample_spacing_s": args.sample_spacing,
         "order": [], "runs": [],
     }
     print(f"Local results: {result_dir.relative_to(ROOT)}", flush=True)
     try:
         for pair in range(1, args.pairs + 1):
-            order = (args.only,) if args.only else (("rustle", "chrome") if pair % 2 else ("chrome", "rustle"))
+            start_order = ("rustle", "chrome") if args.start_with == "rustle" else ("chrome", "rustle")
+            order = (args.only,) if args.only else (start_order if pair % 2 else start_order[::-1])
             data["order"].append(order)
             for kind in order:
                 run = collect(kind, pair, state, result_dir, *apps[kind][:2], fixture, args)
