@@ -45,6 +45,7 @@ pub struct Launch<'a> {
     pub library_fixture: Option<&'a Url>,
     pub avoid_focus: bool,
     pub release_state: Option<PathBuf>,
+    pub memory: Option<&'a crate::memory_benchmark::Workload>,
 }
 
 pub struct App {
@@ -72,6 +73,7 @@ pub struct App {
     dirty: bool,
     last_save: Instant,
     accept_focus: bool,
+    memory: bool,
     blocker: Blocker,
     pending_blocker_reload: Option<(ViewKey, String)>,
     #[cfg(target_os = "macos")]
@@ -122,11 +124,13 @@ impl App {
             library_fixture,
             avoid_focus,
             release_state,
+            memory,
         } = opts;
         let release_test = release_state.is_some();
-        let dir = match release_state {
-            Some(dir) => dir,
-            None => crate::paths::state_dir()?,
+        let dir = match (release_state, memory) {
+            (Some(dir), _) => dir,
+            (None, Some(benchmark)) => benchmark.dir.clone(),
+            (None, None) => crate::paths::state_dir()?,
         };
         let (store, config, saved) = if testing {
             (
@@ -134,6 +138,8 @@ impl App {
                 Config {
                     placement: test_placement,
                     inactivity_seconds: 0,
+                    adblock_network: memory.is_none(),
+                    adblock_cosmetic: memory.is_none(),
                     ..Config::default()
                 },
                 Session::default(),
@@ -181,7 +187,7 @@ impl App {
         let blocker = Blocker::new(&dir, allow, source, proxy.clone());
         let downloads = Rc::new(RefCell::new(Downloads::new(crate::paths::download_base(
             &dir,
-            release_test,
+            release_test || memory.is_some(),
         ))));
         let p = proxy.clone();
         let menu = NativeUi::install(&window, move |a| {
@@ -196,6 +202,7 @@ impl App {
             downloads: downloads.clone(),
             initial: None,
             private: false,
+            memory_url: None,
             #[cfg(target_os = "windows")]
             state_dir: &dir,
         }
@@ -206,6 +213,22 @@ impl App {
             .enumerate()
             .map(|(i, t)| Tab::new(i as u64 + 1, t))
             .collect();
+        if let Some(benchmark) = memory {
+            tabs = benchmark
+                .urls
+                .iter()
+                .enumerate()
+                .map(|(i, url)| {
+                    Tab::new(
+                        i as u64 + 1,
+                        SessionTab {
+                            url: Some(url.clone()),
+                            ..SessionTab::default()
+                        },
+                    )
+                })
+                .collect();
+        }
         if tabs.is_empty() {
             tabs.push(Tab::new(1, SessionTab::default()));
         }
@@ -221,7 +244,8 @@ impl App {
             downloads,
             active,
             active_normal: active,
-            private_available: cfg!(any(target_os = "macos", target_os = "windows")),
+            private_available: memory.is_none()
+                && cfg!(any(target_os = "macos", target_os = "windows")),
             library: Default::default(),
             next,
             closed: saved.closed,
@@ -236,6 +260,7 @@ impl App {
             dirty: true,
             last_save: Instant::now(),
             accept_focus: !avoid_focus,
+            memory: memory.is_some(),
             blocker,
             pending_blocker_reload: None,
             #[cfg(target_os = "macos")]
@@ -243,10 +268,51 @@ impl App {
             #[cfg(target_os = "macos")]
             estimate_serial: 0,
         };
-        app.load(active)?;
-        app.resize()?;
+        if memory.is_some() {
+            // Materialize every actual native view; only the first is shown
+            // and focused, after all initially hidden children were created.
+            for i in 0..app.tabs.len() {
+                app.load(app.tabs[i].id)?;
+            }
+            app.resize()?;
+            app.focus_content()?;
+        } else {
+            app.load(active)?;
+            app.resize()?;
+        }
         Ok(app)
     }
+    pub(crate) fn memory_tab(&self, key: ViewKey) -> Option<usize> {
+        (self.memory && key.generation == 1)
+            .then(|| self.key_index(key))
+            .flatten()
+    }
+    pub(crate) fn memory_ready(&self, urls: &[String]) -> AppResult<bool> {
+        use crate::memory_benchmark::{HEIGHT, WIDTH};
+        if !self.memory || !self.shell_ready || self.active != 1 || self.tabs.len() != urls.len() {
+            return Ok(false);
+        }
+        let size = self
+            .window
+            .inner_size()
+            .to_logical::<f64>(self.window.scale_factor());
+        if (size.width - WIDTH).abs() > 1. || (size.height - HEIGHT).abs() > 1. {
+            return Err(
+                "Rustle's macOS content window did not reach requested benchmark dimensions."
+                    .into(),
+            );
+        }
+        for (t, expected) in self.tabs.iter().zip(urls) {
+            let Some(v) = &t.view else {
+                return Ok(false);
+            };
+            if t.generation != 1 || t.busy || &v.url()? != expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// A real write/read roundtrip confined to the explicitly validated QA root.
     /// The dummy download is allocated here; no HTTP request is made.
     pub fn check_release_smoke(&mut self) -> AppResult<()> {
@@ -462,11 +528,13 @@ impl App {
             downloads: self.downloads.clone(),
             initial: Some(t.key()),
             private: t.private,
+            memory_url: if self.memory { url.clone() } else { None },
             #[cfg(target_os = "windows")]
             state_dir: &self.dir,
         }
         .create_view(Surface::Content, bounds)?;
-        t.blocker_applied = allow_platform_blocker(t.private)
+        t.blocker_applied = !self.memory
+            && allow_platform_blocker(t.private)
             && apply_blocker(&self.blocker, &self.config, &mut view);
         let starting_network = url.is_some();
         if let Some(url) = url {
@@ -820,6 +888,9 @@ impl App {
             return Ok(());
         }
         let action = obj["action"].as_str().unwrap_or("");
+        if self.memory && action != "ready" {
+            return Ok(());
+        }
         let value = obj["value"].as_str().unwrap_or("");
         let id = obj["id"]
             .as_str()
@@ -1317,6 +1388,14 @@ impl App {
         Ok(())
     }
     pub fn message(&mut self, m: &Message) -> AppResult<()> {
+        if self.memory
+            && !matches!(
+                m,
+                Message::Shell(_) | Message::Page(..) | Message::Title(_) | Message::Metadata(..)
+            )
+        {
+            return Ok(());
+        }
         match m {
             Message::Shell(body) => self.shell_command(body)?,
             Message::AiShell(body) => self.ai_command(body)?,

@@ -22,6 +22,7 @@ impl App {
                     downloads: self.downloads.clone(),
                     initial: None,
                     private: false,
+                    memory_url: None,
                     #[cfg(target_os = "windows")]
                     state_dir: &self.dir,
                 }

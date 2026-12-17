@@ -10,6 +10,7 @@ mod blocker;
 mod bookmarks_html;
 mod downloads;
 mod llm;
+mod memory_benchmark;
 #[allow(unsafe_code)]
 mod native_ui;
 mod navigation_smoke;
@@ -87,9 +88,16 @@ fn run() -> AppResult<()> {
         }
         _ => None,
     };
+    let mut memory = match args.as_slice() {
+        [a, path, port, count, nonce] if a == "--memory-benchmark" => Some(
+            memory_benchmark::Workload::new(std::path::Path::new(path), port, count, nonce)?,
+        ),
+        _ => None,
+    };
+    let memory_test = memory.is_some();
     let release_test = release_state.is_some();
-    if !cfg!(debug_assertions) && !args.is_empty() && !release_test {
-        return Err("Use rustle [--version | --ai-key set|delete PROFILE | --release-smoke ABSOLUTE-QA-DIRECTORY].".into());
+    if !cfg!(debug_assertions) && !args.is_empty() && !release_test && !memory_test {
+        return Err("Use rustle [--version | --ai-key set|delete PROFILE | --release-smoke ABSOLUTE-QA-DIRECTORY | --memory-benchmark ABSOLUTE-QA-DIRECTORY PORT COUNT NONCE].".into());
     }
     let mut placement = TabPlacement::Top;
     let mut ai_mock = None;
@@ -101,6 +109,7 @@ fn run() -> AppResult<()> {
     let (smoke_mode,probe_origin)=match args.as_slice() {
         [] => (false,None),
         [a,_] if a=="--release-smoke" => (true,None),
+        [a,_,_,_,_] if a=="--memory-benchmark" => (false,None),
         [a] if a=="--smoke" => (true,None),
         [a,p] if a=="--smoke" => { placement=p.to_str().and_then(|s|s.parse().ok()).ok_or("Expected top/left/right/bottom")?; (true,None) },
         [a,u] if a=="--navigation-smoke" => (false,Some(u.to_str().ok_or("Invalid origin")?)),
@@ -143,7 +152,8 @@ fn run() -> AppResult<()> {
         _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --library-smoke ORIGIN write|restore | --library-fixture ORIGIN | --ai-fixture ORIGIN | --ai-smoke ORIGIN | --ai-key set|delete PROFILE | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
     };
     let ephemeral = (smoke_mode && !release_test) || probe_origin.is_some();
-    let testing = release_test
+    let testing = memory_test
+        || release_test
         || ephemeral
         || library_probe.is_some()
         || ai_probe.is_some()
@@ -155,24 +165,30 @@ fn run() -> AppResult<()> {
     native_ui::configure_event_loop(&mut builder);
     let event_loop = builder.build();
     let proxy = event_loop.create_proxy();
+    let size = if memory_test {
+        LogicalSize::new(memory_benchmark::WIDTH, memory_benchmark::HEIGHT)
+    } else {
+        LogicalSize::new(920., 580.)
+    };
     let window = WindowBuilder::new()
         .with_title("Rustle")
-        .with_inner_size(LogicalSize::new(920., 580.))
+        .with_inner_size(size)
         .with_min_inner_size(LogicalSize::new(320., 220.))
-        .with_focused(!testing)
+        .with_focused(!testing || memory_test)
         .build(&event_loop)?;
     let mut app = App::new(
         window,
         proxy.clone(),
         Launch {
-            ephemeral: ephemeral || ai_mock.is_some(),
+            ephemeral: ephemeral || ai_mock.is_some() || memory_test,
             placement,
             replay: replay.as_ref(),
             ad_fixture: ad_probe.as_ref().map(app::ad_replay::Probe::fixture),
             ai_mock: ai_mock.as_deref(),
             library_fixture: library_origin.as_ref(),
-            avoid_focus: testing,
+            avoid_focus: testing && !memory_test,
             release_state,
+            memory: memory.as_ref(),
         },
     )?;
     if release_test {
@@ -204,6 +220,9 @@ fn run() -> AppResult<()> {
                 if let Some(r) = &mut library_probe {
                     r.pulse(&mut app)?;
                 }
+                if let Some(r) = &mut memory {
+                    r.pulse(&app)?;
+                }
                 wake = Instant::now() + Duration::from_millis(250);
             }
             *flow = ControlFlow::WaitUntil(wake);
@@ -212,7 +231,11 @@ fn run() -> AppResult<()> {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
-                    if testing {
+                    if testing
+                        && !memory
+                            .as_ref()
+                            .is_some_and(memory_benchmark::Workload::reported)
+                    {
                         return Err("smoke closed early".into());
                     }
                     app.save()?;
@@ -229,6 +252,9 @@ fn run() -> AppResult<()> {
                         }
                         log_app_error(&app, e.as_ref());
                         let _ = app.status("Не удалось выполнить действие");
+                    }
+                    if let Some(r) = &mut memory {
+                        r.page(&m, &app);
                     }
                     if let Some(c) = &mut probe
                         && c.handle(&m, &mut app)?

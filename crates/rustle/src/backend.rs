@@ -45,6 +45,7 @@ pub struct WryEngine<'a> {
     pub downloads: Rc<RefCell<Downloads>>,
     pub initial: Option<ViewKey>,
     pub private: bool,
+    pub memory_url: Option<String>,
     #[cfg(target_os = "windows")]
     pub state_dir: &'a std::path::Path,
 }
@@ -127,6 +128,8 @@ impl BrowserEngine for WryEngine<'_> {
                 let start = self.downloads.clone();
                 let end = self.downloads.clone();
                 let private = self.private;
+                let memory_url = self.memory_url.clone();
+                let memory = memory_url.is_some();
                 let pp = self.proxy.clone();
                 let pn = self.proxy.clone();
                 let pm = self.proxy.clone();
@@ -134,8 +137,8 @@ impl BrowserEngine for WryEngine<'_> {
                 let pe = self.proxy.clone();
                 let builder = builder
                     .with_html(include_str!("../assets/content.html"))
-                    .with_devtools(cfg!(debug_assertions) && !private);
-                let builder = if private {
+                    .with_devtools(cfg!(debug_assertions) && !private && !memory);
+                let builder = if private || memory {
                     builder
                 } else {
                     builder.with_initialization_script_for_main_only(
@@ -144,7 +147,10 @@ impl BrowserEngine for WryEngine<'_> {
                     )
                 };
                 builder
-                    .with_navigation_handler(move |url| gate.borrow_mut().accept(&url))
+                    .with_navigation_handler(move |url| match &memory_url {
+                        Some(pinned) => &url == pinned || url == "about:blank",
+                        None => gate.borrow_mut().accept(&url),
+                    })
                     .with_on_page_load_handler(move |event, url| {
                         if url.len() <= 16384 {
                             let _ = pn.send_event(Message::Page(
@@ -158,13 +164,13 @@ impl BrowserEngine for WryEngine<'_> {
                         let _ = pm.send_event(Message::Title(key));
                     })
                     .with_new_window_req_handler(move |url, _| {
-                        if is_network(&url) {
+                        if !memory && is_network(&url) {
                             let _ = pp.send_event(Message::Popup(key, url));
                         }
                         NewWindowResponse::Deny
                     })
                     .with_download_started_handler(move |url, path| {
-                        if private {
+                        if private || memory {
                             return false;
                         }
                         let ok = start.borrow_mut().start(key, &url, path);
@@ -172,7 +178,7 @@ impl BrowserEngine for WryEngine<'_> {
                         ok
                     })
                     .with_download_completed_handler(move |url, path, ok| {
-                        if private {
+                        if private || memory {
                             return;
                         }
                         end.borrow_mut().finish(key, &url, path.as_deref(), ok);

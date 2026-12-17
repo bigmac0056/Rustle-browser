@@ -4,6 +4,7 @@
 /.stage2-local/
 /.stage3-local/
 /.stage6-local/
+/.stage8-local/
 /dist/
 /packaging/macos/dist/
 /packaging/windows/dist/
