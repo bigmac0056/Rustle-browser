@@ -73,6 +73,8 @@ struct Live {
     question: String,
     answer: String,
     context_free: bool,
+    reviewed: bool,
+    complete: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -133,19 +135,47 @@ impl AiSession {
             mock: mock.map(str::to_owned),
         }
     }
-    fn next(&mut self) -> Result<u64, String> {
+    pub fn next(&mut self) -> Result<u64, String> {
         self.serial = self
             .serial
             .checked_add(1)
             .ok_or("Слишком много действий. Перезапустите Rustle.")?;
         Ok(self.serial)
     }
+    pub fn agent_profile(&self) -> Option<AiProfile> {
+        self.selected
+            .as_deref()
+            .and_then(|s| self.chosen(s))
+            .filter(|p| p.agent_enabled && p.stream && p.max_context_chars > 0)
+    }
+    pub fn agent_page(&self, url: &str) -> bool {
+        let Ok(u) = url::Url::parse(url) else {
+            return false;
+        };
+        if !crate::backend::is_network(url) {
+            return false;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(origin) = &self.mock {
+            return url::Url::parse(origin).is_ok_and(|v| v.origin() == u.origin());
+        }
+        u.scheme() == "https"
+    }
+    pub fn idle(&self) -> bool {
+        self.active.is_none()
+    }
+    pub fn agent_answer(&self, id: u64) -> Option<&str> {
+        self.active
+            .as_ref()
+            .filter(|a| a.id == id && a.reviewed && a.complete)
+            .map(|a| a.answer.as_str())
+    }
     pub fn profiles(&self) -> Value {
         // Separate schema: credentials never exist on a sidebar payload.
         json!(self.profiles.iter().map(|p|json!({"id":p.id,"name":p.name,"provider_type":p.provider_type.as_str(),
             "base_url":p.base_url,"model":p.model,"max_context_chars":p.max_context_chars,"agent_enabled":p.agent_enabled})).collect::<Vec<_>>())
     }
-    fn chosen(&self, id: &str) -> Option<AiProfile> {
+    pub fn chosen(&self, id: &str) -> Option<AiProfile> {
         (self.selected.as_deref() == Some(id))
             .then(|| self.profiles.iter().find(|p| p.id == id).cloned())
             .flatten()
@@ -230,7 +260,7 @@ impl AiSession {
         self.invalidate();
         if mode == Mode::Chat {
             return self
-                .launch(p, question.to_owned(), None, proxy)
+                .launch(p, question.to_owned(), None, None, proxy)
                 .map(Ask::Begin);
         }
         if p.max_context_chars == 0 {
@@ -358,21 +388,29 @@ impl AiSession {
             selection: p.capture.mode == Mode::Selection,
             text: p.text,
         };
-        self.launch(p.capture.profile, p.capture.question, Some(packet), proxy)
-            .map(Some)
+        self.launch(
+            p.capture.profile,
+            p.capture.question,
+            Some(packet),
+            None,
+            proxy,
+        )
+        .map(Some)
     }
-    fn launch(
+    pub fn launch(
         &mut self,
         p: AiProfile,
         question: String,
         context: Option<PageContext>,
+        target_list: Option<String>,
         proxy: &EventLoopProxy<Message>,
     ) -> Result<Value, String> {
         if self.workers.len() >= 2 {
             return Err("Подождите, пока завершится отменённое соединение.".into());
         }
         let id = self.next()?;
-        let context_free = context.is_none();
+        let reviewed = target_list.is_some();
+        let context_free = context.is_none() && !reviewed;
         let history = self.history_for(&p.id, context_free);
         let req = LlmRequest {
             provider_type: p.provider_type.as_str().into(),
@@ -384,6 +422,15 @@ impl AiSession {
             max_context_chars: p.max_context_chars,
             stream: p.stream,
         };
+        let review_request = target_list.map(|context| llm::AgentRequest {
+            provider_type: req.provider_type.clone(),
+            base_url: req.base_url.clone(),
+            model: req.model.clone(),
+            question: req.question.clone(),
+            context,
+            max_context_chars: req.max_context_chars,
+            stream: req.stream,
+        });
         #[cfg(debug_assertions)]
         let mock = self.mock.clone();
         let profile_id = p.id.clone();
@@ -400,18 +447,30 @@ impl AiSession {
                 };
                 #[cfg(debug_assertions)]
                 let result = if let Some(origin) = mock {
-                    llm::generate_mock(
-                        &req,
-                        &origin,
-                        (p.provider_type != ProviderType::Ollama).then_some("rustle-stage4-dummy"),
-                        &flag,
-                        &mut emit,
-                    )
+                    if let Some(r) = &review_request {
+                        llm::generate_agent_mock(
+                            r,
+                            &origin,
+                            (p.provider_type != ProviderType::Ollama)
+                                .then_some("rustle-stage4-dummy"),
+                            &flag,
+                            &mut emit,
+                        )
+                    } else {
+                        llm::generate_mock(
+                            &req,
+                            &origin,
+                            (p.provider_type != ProviderType::Ollama)
+                                .then_some("rustle-stage4-dummy"),
+                            &flag,
+                            &mut emit,
+                        )
+                    }
                 } else {
-                    send_real(&p, &req, &flag, &mut emit)
+                    send_real(&p, &req, review_request.as_ref(), &flag, &mut emit)
                 };
                 #[cfg(not(debug_assertions))]
-                let result = send_real(&p, &req, &flag, &mut emit);
+                let result = send_real(&p, &req, review_request.as_ref(), &flag, &mut emit);
                 let _ = send.send_event(Message::AiWorker(id, WorkerEvent::Done(result)));
             })
             .map_err(|_| "Не удалось запустить запрос.")?;
@@ -422,9 +481,13 @@ impl AiSession {
             question: question.clone(),
             answer: String::new(),
             context_free,
+            reviewed,
+            complete: true,
             cancel,
         });
-        Ok(json!({"id":id.to_string(),"question":question,"profileId":profile_id}))
+        Ok(
+            json!({"id":id.to_string(),"question":question,"profileId":profile_id,"mode":if reviewed {"agent"} else if context_free {"chat"} else {"context"}}),
+        )
     }
     fn history_for(&self, profile: &str, context_free: bool) -> Vec<Turn> {
         if !context_free {
@@ -450,6 +513,9 @@ impl AiSession {
             WorkerEvent::Output(LlmEvent::Text(text)) => {
                 let n = (MAX_REPLY_BYTES - active.answer.len()).min(text.len());
                 let n = text.floor_char_boundary(n);
+                if n != text.len() {
+                    active.complete = false;
+                }
                 if n == 0 {
                     return None;
                 }
@@ -492,6 +558,7 @@ impl Drop for AiSession {
 fn send_real(
     p: &AiProfile,
     r: &LlmRequest,
+    reviewed: Option<&llm::AgentRequest>,
     cancel: &AtomicBool,
     emit: &mut dyn FnMut(LlmEvent),
 ) -> Result<(), String> {
@@ -503,7 +570,11 @@ fn send_real(
     if cancel.load(Ordering::Acquire) {
         return Err("Запрос отменён.".into());
     }
-    llm::generate(r, key.as_deref(), cancel, emit)
+    if let Some(request) = reviewed {
+        llm::generate_agent(request, key.as_deref(), cancel, emit)
+    } else {
+        llm::generate(r, key.as_deref(), cancel, emit)
+    }
 }
 fn qa_profiles(origin: &str) -> Vec<AiProfile> {
     [
@@ -565,7 +636,7 @@ fn qa_profiles(origin: &str) -> Vec<AiProfile> {
         base_url: format!("{}{path}", origin.trim_end_matches('/')),
         model: model.into(),
         max_context_chars: 6000,
-        agent_enabled: false,
+        agent_enabled: id == "qa-openai",
         stream: true,
     })
     .collect()
@@ -641,6 +712,16 @@ mod tests {
         assert!(s.captured(9, RAW, Some(&scope)).unwrap().is_none());
         assert!(s.approve("9", Some(&scope)).is_err());
     }
+    #[cfg(debug_assertions)]
+    #[test]
+    fn qa_review_never_reads_another_test_port_or_real_site() {
+        let (s, _) = context();
+        assert!(s.agent_page("http://127.0.0.1:1234/probe"));
+        assert!(!s.agent_page("http://127.0.0.1:1235/probe"));
+        assert!(!s.agent_page("https://example.test/"));
+        assert!(!s.agent_page("file:///tmp/fixture.html"));
+    }
+
     #[test]
     fn contextless_history_is_private_to_selected_profile() {
         let (mut s, _) = context();

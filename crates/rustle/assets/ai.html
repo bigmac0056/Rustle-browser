@@ -48,8 +48,17 @@ button.primary:not(:disabled):hover { background:#d1f6ba }
 footer { flex:0 1 auto; min-height:0; max-height:68%; overflow-y:auto; border-top:1px solid var(--line); display:grid; gap:6px }
 #ai-question { display:block; width:100%; min-height:52px; resize:vertical; border:1px solid var(--line); border-radius:6px; padding:7px; background:#10211a }
 .actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
-#ai-preview { border:1px solid #799765; padding:8px; border-radius:7px; display:grid; gap:5px }
-#ai-preview h2 { font-size:14px; margin:0 }
+#ai-preview,#ai-action-proposal { border:1px solid #799765; padding:8px; border-radius:7px; display:grid; gap:5px }
+#ai-preview h2,#ai-action-proposal h2 { font-size:14px; margin:0 }
+#ai-agent-help { margin:0 }
+#ai-stop { background:#513b32; border-color:#a98574; color:#fff0e3 }
+#ai-action-proposal { background:#242f25; border-color:#d4b782 }
+#ai-action-proposal dl { margin:0; display:grid; gap:3px; min-width:0 }
+#ai-action-proposal dt { color:var(--dim); font-size:11px; font-weight:650 }
+#ai-action-proposal dd { margin:0; unicode-bidi:plaintext; overflow-wrap:anywhere; white-space:pre-wrap }
+#ai-action-proposal dd[dir="ltr"] { unicode-bidi:isolate }
+#ai-action-text { margin:0; padding:6px; background:#10211a; max-height:22vh; overflow:auto; font:12px/1.4 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext }
+#ai-action-warning { margin:0 }
 #ai-destination,#ai-status { overflow-wrap:anywhere; unicode-bidi:plaintext; margin:0 }
 #ai-preview-text { margin:0; padding:6px; background:#10211a; max-height:20vh; overflow:auto; font:12px/1.45 ui-monospace,monospace }
 #ai-status:empty { display:none }
@@ -60,6 +69,7 @@ footer { flex:0 1 auto; min-height:0; max-height:68%; overflow-y:auto; border-to
 <body data-surface="ai">
 <header>
   <h1>ИИ-чат</h1>
+  <button id="ai-stop" title="Остановить подготовку или проверку действия" hidden>Стоп</button>
   <button id="ai-clear" title="Очистить переписку">Очистить</button>
   <button id="ai-close" aria-label="Закрыть ИИ-чат" title="Закрыть ИИ-чат">×</button>
 </header>
@@ -74,7 +84,13 @@ footer { flex:0 1 auto; min-height:0; max-height:68%; overflow-y:auto; border-to
 </main>
 <footer>
   <label for="ai-mode">Источник</label>
-  <select id="ai-mode"><option value="chat">Чат без страницы</option><option value="page">Спросить про эту страницу</option><option value="selection">Спросить про выделенный текст</option></select>
+  <select id="ai-mode" aria-describedby="ai-agent-help">
+    <option value="chat">Чат без страницы</option>
+    <option value="page">Спросить про эту страницу</option>
+    <option value="selection">Спросить про выделенный текст</option>
+    <option value="agent" id="ai-agent-mode" disabled hidden>Предложить действие</option>
+  </select>
+  <p id="ai-agent-help" class="hint" hidden>Сначала проверьте список элементов, который увидит модель. Потом отдельно подтвердите одно действие. Вход, платежи и отправка данных через формы выполняются вручную.</p>
   <label for="ai-question">Сообщение</label>
   <textarea id="ai-question" rows="2" maxlength="3000" placeholder="Ваш вопрос…" spellcheck="false"></textarea>
   <div class="actions"><button id="ai-submit" class="primary" disabled>Отправить</button><button id="ai-cancel" hidden>Остановить</button></div>
@@ -83,6 +99,19 @@ footer { flex:0 1 auto; min-height:0; max-height:68%; overflow-y:auto; border-to
     <div id="ai-destination" dir="auto"></div><small id="ai-preview-info"></small>
     <pre id="ai-preview-text" dir="auto" tabindex="0"></pre>
     <div class="actions"><button id="ai-confirm" class="primary">Отправить с этим текстом</button><button id="ai-dismiss">Отмена</button></div>
+  </section>
+  <section id="ai-action-proposal" aria-labelledby="ai-action-title" tabindex="-1" hidden>
+    <h2 id="ai-action-title">Проверьте действие</h2>
+    <dl>
+      <dt>Действие и номер</dt><dd id="ai-action-kind"></dd>
+      <dt>Сайт</dt><dd id="ai-action-host" dir="ltr"></dd>
+      <dt>Выделенный элемент</dt><dd id="ai-action-descriptor" dir="auto"></dd>
+      <dt id="ai-action-destination-title" hidden>Адрес перехода</dt><dd id="ai-action-destination" dir="ltr" hidden></dd>
+    </dl>
+    <p id="ai-action-text-title" class="hint" hidden>Точный текст для ввода</p>
+    <pre id="ai-action-text" dir="auto" tabindex="0" hidden></pre>
+    <p id="ai-action-warning" class="hint">Будет выполнено только показанное действие. Стоп не отменяет то, что сайт уже сделал.</p>
+    <div class="actions"><button id="ai-approve-action" type="button">Подтвердить действие</button><button id="ai-reject-action" type="button">Отклонить</button></div>
   </section>
   <p id="ai-status" class="hint" role="status" aria-live="polite"></p>
 </footer>
@@ -100,21 +129,34 @@ const profile = by('ai-profile'), mode = by('ai-mode'), question = by('ai-questi
 const profileMap = new Map(), providerNames = {openai_compat:'OpenAI-compatible',anthropic:'Anthropic',gemini:'Gemini',ollama:'Ollama'};
 const limit = 65536, turns = 20, pageLimit = 100000;
 let pending = false, preview = null, active = null;
+let agentAvailable = false, agentStart = null, waitingAction = null, actionProposal = null, actionSent = null;
+const actionNames = {click:'Нажать', type:'Ввести текст', navigate:'Перейти по ссылке'};
+const agentModes = new Set(['page','selection','agent']);
 const status = text => { by('ai-status').textContent = typeof text === 'string' ? text.slice(0, 1500) : ''; };
 const idLike = x => typeof x === 'string' && x.length > 0 && x.length <= 160;
 const draft = () => question.value.trim();
+const allowedAgent = p => agentAvailable && p?.agent_enabled === true && p.max_context_chars > 0;
+const reviewBusy = () => !!(waitingAction || actionProposal || actionSent);
+const actionToken = x => typeof x === 'string' && /^[1-9][0-9]{0,19}(?![\s\S])/.test(x);
 function redraw() {
   const p = profileMap.get(profile.value);
   const contextOff = p && p.max_context_chars === 0;
-  for (const o of mode.options) o.disabled = o.value !== 'chat' && !!contextOff;
-  if (contextOff) mode.value = 'chat';
+  const allow = allowedAgent(p);
+  for (const o of mode.options) o.disabled = o.value === 'agent' ? !allow : o.value !== 'chat' && !!contextOff;
+  by('ai-agent-mode').hidden = !allow;
+  by('ai-agent-mode').disabled = !allow;
+  if (contextOff || (mode.value === 'agent' && !allow)) mode.value = 'chat';
+  by('ai-agent-help').hidden = mode.value !== 'agent';
   by('ai-submit').textContent = mode.value === 'chat' ? 'Отправить' : 'Показать, что отправится';
-  by('ai-submit').disabled = !p || !draft() || pending || !!active || !!preview;
-  by('ai-cancel').hidden = !active;
-  profile.disabled = !!active || (pending && pending !== 'preview') || !profileMap.size;
-  mode.disabled = !!active || pending;
-  question.disabled = !!active || pending;
+  by('ai-submit').disabled = !p || !draft() || !!pending || !!active || !!preview || reviewBusy();
+  by('ai-cancel').hidden = !active || active.reviewed;
+  by('ai-stop').hidden = !allow && !agentStart && !active?.reviewed && !reviewBusy();
+  profile.disabled = !!active || (pending && pending !== 'preview') || reviewBusy() || !profileMap.size;
+  mode.disabled = !!active || !!pending || reviewBusy();
+  question.disabled = !!active || !!pending || reviewBusy();
+  question.placeholder = mode.value === 'agent' ? 'Какое действие предложить?' : 'Ваш вопрос…';
   by('ai-preview').hidden = !preview;
+  by('ai-action-proposal').hidden = !actionProposal;
   by('empty').hidden = historyBox.childElementCount !== 0;
 }
 function clearPreview(notify) {
@@ -133,7 +175,7 @@ function route(p) {
   let text = [name, p.model, host].filter(Boolean).join(' · ');
   if (p.max_context_chars === 0) text += ' · Без контекста страницы';
   else if (p.max_context_chars < 2048) text += ' · Малый контекст: до ' + p.max_context_chars + ' симв.';
-  if (p.agent_enabled) text += ' · Действия агента недоступны';
+  if (p.agent_enabled) text += allowedAgent(p) ? ' · Действия с подтверждением доступны' : ' · Действия недоступны для этой вкладки';
   by('ai-route').textContent = text;
 }
 function profiles(rows) {
@@ -149,8 +191,13 @@ function profiles(rows) {
   if (profileMap.has(old)) profile.value = old;
   const row = profileMap.get(profile.value);
   if (preview && (profile.value !== old || !oldRow || !row ||
-      ['provider_type','model','base_url','max_context_chars'].some(k => oldRow[k] !== row[k]))) {
+      ['provider_type','model','base_url','max_context_chars','agent_enabled'].some(k => oldRow[k] !== row[k]))) {
     clearPreview(true); status('Профиль изменился. Проверьте текст заново.');
+  }
+  if (reviewBusy() && (profile.value !== old || !allowedAgent(row) || !oldRow ||
+      ['provider_type','model','base_url','max_context_chars','agent_enabled'].some(k => oldRow[k] !== row[k]))) {
+    clearReview(); send('aiStop');
+    status('Профиль изменился. Запросите действие заново.');
   }
   route(row); redraw();
 }
@@ -166,11 +213,15 @@ profile.onchange = () => {
 };
 mode.onchange = changed;
 question.oninput = changed;
-by('ai-close').onclick = () => { clearPreview(true); redraw(); send('aiClose'); };
-by('ai-clear').onclick = () => { clearPreview(true); send('aiClear'); };
+by('ai-close').onclick = () => {
+  clearPreview(true); clearReview();
+  if (mode.value === 'agent') mode.value = 'chat';
+  redraw(); send('aiClose');
+};
+by('ai-clear').onclick = () => { clearPreview(true); clearReview(); redraw(); send('aiClear'); };
 by('ai-cancel').onclick = () => { if (active) { by('ai-cancel').disabled = true; send('aiCancel'); status('Останавливаю ответ…'); } };
 by('ai-submit').onclick = () => {
-  if (by('ai-submit').disabled) return;
+  if (by('ai-submit').disabled || (mode.value === 'agent' && !allowedAgent(profileMap.get(profile.value)))) return;
   pending = mode.value === 'chat' ? 'send' : 'preview'; status(mode.value === 'chat' ? 'Ожидание ответа…' : 'Готовлю текст для просмотра…');
   const args = {profileId:profile.value,question:draft(),mode:mode.value};
   redraw(); send('aiAsk',args);
@@ -182,6 +233,10 @@ by('ai-dismiss').onclick = () => { clearPreview(true); status('Текст не �
 by('ai-confirm').onclick = () => {
   if (!preview || pending || active) return;
   const token = preview.token;
+  if (preview.mode === 'agent') {
+    if (!allowedAgent(profileMap.get(profile.value))) return;
+    agentStart = {profileId:profile.value,question:draft()};
+  }
   clearPreview(false); pending = 'send'; status('Ожидание ответа…'); redraw();
   send('aiSendPreview',{token});
 };
@@ -191,17 +246,22 @@ function showPreview(p) {
     // May belong to a previous capture. Do not unlock or discard the current draft.
     send('aiDiscardPreview',{token:p.token}); return;
   }
-  if (!['page','selection'].includes(p.mode) || typeof p.text !== 'string' || !p.text ||
+  if (!agentModes.has(p.mode) || (p.mode === 'agent' && !allowedAgent(profileMap.get(profile.value)))
+      || typeof p.text !== 'string' || !p.text ||
       p.text.length > pageLimit * 2 || Array.from(p.text).length > pageLimit || typeof p.destination !== 'string' || !p.destination) {
     send('aiDiscardPreview',{token:p.token}); pending = false;
     status('Текст недоступен. Запросите его заново.'); redraw(); return;
   }
-  pending = false; clearPreview(true); preview = {token:p.token};
+  pending = false; clearPreview(true); preview = {token:p.token,mode:p.mode};
   // Verbatim snapshot. Never summarise or shorten again between preview and confirmation.
   by('ai-preview-text').textContent = p.text;
   by('ai-destination').textContent = 'Получатель: ' + p.destination;
-  by('ai-preview-info').textContent = (p.mode === 'selection' ? 'Выделение' : 'Страница') + ' · '
-    + Array.from(p.text).length + ' симв.' + (p.truncated ? ' · Обрезано до лимита' : '') + '. Вместе с вопросом уйдёт только показанный текст страницы.';
+  const isAgent = p.mode === 'agent';
+  const label = isAgent ? 'Нумерованный список элементов' : p.mode === 'selection' ? 'Выделение' : 'Страница';
+  by('ai-preview-info').textContent = label + ' · '
+    + Array.from(p.text).length + ' симв.' + (p.truncated ? ' · Обрезано до лимита' : '')
+    + (isAgent ? '. Модель увидит ваш запрос и только этот снимок элементов. Действие ещё не подтверждено.'
+      : '. Вместе с вопросом уйдёт только показанный текст страницы.');
   status('Проверьте фрагмент и получателя. Запрос ещё не отправлен.'); redraw(); by('ai-confirm').focus();
 }
 // Small inert Markdown dialect. No raw HTML, URL/link/image elements, attributes
@@ -248,6 +308,10 @@ const nearBottom = () => { const t = by('thread'); return t.scrollHeight - t.scr
 const scrollEnd = () => { const t = by('thread'); t.scrollTop = t.scrollHeight; };
 function begin(b) {
   if (!b || !idLike(b.id) || active || typeof b.question !== 'string') return;
+  const reviewed = b.mode === 'agent';
+  if (reviewed && (!agentStart || agentStart.profileId !== b.profileId ||
+      agentStart.question !== b.question || !allowedAgent(profileMap.get(b.profileId)))) return;
+  agentStart = null;
   pending = false; clearPreview(false);
   const turn = put('article',undefined,'turn'), name = profileMap.get(b.profileId)?.name || 'ИИ';
   const answer = put('div',undefined,'body raw'), tail = put('p','', 'finish');
@@ -255,7 +319,7 @@ function begin(b) {
   turn.append(put('p','Вы','speaker'),put('p',b.question,'question'),put('p',name,'speaker'),answer,tail);
   if (historyBox.childElementCount >= turns) historyBox.firstElementChild.remove();
   historyBox.append(turn);
-  active = {id:b.id,length:0,answer,raw,tail,clipped:false,notes:[]};
+  active = {id:b.id,reviewed,profileId:b.profileId,length:0,answer,raw,tail,clipped:false,notes:[]};
   question.value = ''; by('ai-cancel').disabled = false;
   status('Модель отвечает…'); redraw(); scrollEnd();
 }
@@ -275,7 +339,7 @@ function notice(n) {
     const note = n.text.slice(0,1500);
     if (note && !active.notes.includes(note)) { active.notes = [...active.notes.slice(-2),note]; annotate(active); }
   }
-  if (!n.id && !active) { pending = false; clearPreview(false); }
+  if (!n.id && !active) { pending = false; agentStart = null; clearPreview(false); }
   status(n.text); redraw();
 }
 function end(e) {
@@ -284,13 +348,93 @@ function end(e) {
   a.answer.className = 'body'; markdown(a.answer,a.raw.data);
   const error = typeof e.error === 'string' && e.error ? e.error.slice(0,1500) : '';
   annotate(a,error);
-  status(error || 'Ответ завершён.'); redraw(); if (follow) scrollEnd();
+  if (a.reviewed && !error && allowedAgent(profileMap.get(a.profileId))) waitingAction = {id:a.id,profileId:a.profileId};
+  status(error || (waitingAction ? 'Проверяю, можно ли предложить действие…' : 'Ответ завершён.'));
+  redraw(); if (follow) scrollEnd();
 }
+// The chat renderer never parses assistant text as a command. A separate,
+// trusted Rust callback can render exactly one proposal after its target is
+// highlighted; the only approve path is the dedicated button below.
+function clearReview() {
+  agentStart = null; waitingAction = null; actionProposal = null; actionSent = null;
+  for (const field of ['kind','host','descriptor','destination','text']) by('ai-action-'+field).textContent = '';
+  for (const field of ['destination','destination-title','text','text-title']) by('ai-action-'+field).hidden = true;
+}
+function capabilities(value) {
+  agentAvailable = value?.reviewedActions === true;
+  if (!allowedAgent(profileMap.get(profile.value))) {
+    if (preview?.mode === 'agent') clearPreview(true);
+    if (mode.value === 'agent' && pending) pending = false;
+    clearReview();
+  }
+  route(profileMap.get(profile.value)); redraw();
+}
+function receiptString(value, max) {
+  return typeof value === 'string' && value.length > 0 && value.length <= max;
+}
+function proposal(p) {
+  if (!p || !waitingAction || p.id !== waitingAction.id || waitingAction.profileId !== profile.value
+      || !allowedAgent(profileMap.get(profile.value)) || !actionToken(p.token)) return;
+  if (!Object.hasOwn(actionNames,p.kind) || !Number.isInteger(p.number) || p.number < 1 || p.number > 32
+      || !receiptString(p.host,300) || !receiptString(p.descriptor,2000)
+      || (p.destination != null && !receiptString(p.destination,8192))
+      || (p.kind === 'navigate' && !p.destination)
+      || (p.kind === 'type' && !receiptString(p.text,4096))) {
+    clearReview(); status('Предложение не удалось показать. Запросите действие заново.'); redraw(); return;
+  }
+  waitingAction = null;
+  actionProposal = {id:p.id,token:p.token};
+  by('ai-action-kind').textContent = actionNames[p.kind] + ' · №' + p.number;
+  by('ai-action-host').textContent = p.host;
+  by('ai-action-descriptor').textContent = p.descriptor;
+  by('ai-action-destination').textContent = p.destination || '';
+  by('ai-action-destination').hidden = by('ai-action-destination-title').hidden = !p.destination;
+  by('ai-action-text').textContent = p.kind === 'type' ? p.text : '';
+  by('ai-action-text').hidden = by('ai-action-text-title').hidden = p.kind !== 'type';
+  status('Модель предложила одно действие. Оно ещё не выполнено.'); redraw();
+  // Focus the non-activating review region, not the confirmation button.
+  by('ai-action-proposal').focus();
+}
+function proposalCleared(value) {
+  const review = actionProposal || actionSent || waitingAction;
+  if (value?.id != null && value.id !== review?.id) return;
+  if (value?.token != null && value.token !== review?.token) return;
+  if (!value?.id && !value?.token) {
+    if (preview?.mode === 'agent') clearPreview(false);
+    if (mode.value === 'agent' && pending) pending = false;
+  }
+  clearReview();
+  if (typeof value?.text === 'string') status(value.text);
+  redraw();
+}
+by('ai-approve-action').onclick = () => {
+  const review = actionProposal;
+  if (!review || !allowedAgent(profileMap.get(profile.value))) return;
+  clearReview(); actionSent = review;
+  status('Повторно проверяю цель перед выполнением…'); redraw();
+  send('aiApproveAction',{token:review.token});
+};
+by('ai-reject-action').onclick = () => {
+  const review = actionProposal;
+  if (!review) return;
+  clearReview(); status('Предложенное действие отклонено.'); redraw();
+  send('aiRejectAction',{token:review.token}); question.focus();
+};
+by('ai-stop').onclick = () => {
+  if (by('ai-stop').hidden) return;
+  if (preview?.mode === 'agent') clearPreview(false);
+  if (mode.value === 'agent' && pending) pending = false;
+  clearReview();
+  if (active?.reviewed) end({id:active.id,error:'Запрошена остановка.'});
+  status('Остановка запрошена. Уже выполненное действие не отменяется.');
+  redraw(); send('aiStop');
+};
 function reset() {
-  active = null; pending = false; clearPreview(false); question.value = '';
+  active = null; pending = false; clearPreview(false); clearReview(); question.value = '';
+  if (mode.value === 'agent') mode.value = 'chat';
   historyBox.replaceChildren(); status(''); redraw();
 }
-window.rustleAi = Object.freeze({profiles,preview:showPreview,begin,delta,notice,end,reset});
+window.rustleAi = Object.freeze({profiles,preview:showPreview,begin,delta,notice,end,reset,capabilities,proposal,proposalCleared});
 redraw(); send('aiReady');
 </script>
 </body>

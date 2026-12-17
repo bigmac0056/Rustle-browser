@@ -28,7 +28,7 @@ keyring = { version = "=3.6.3", default-features = false, features = ["apple-nat
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSError", "NSArray", "NSFileManager", "NSPathUtilities"] }
-objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKUserScript", "block2"] }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKUserScript", "WKContentWorld", "WKFrameInfo", "block2"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }

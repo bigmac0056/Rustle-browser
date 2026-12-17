@@ -40,6 +40,7 @@ impl App {
         Ok(())
     }
     pub(super) fn ai_close(&mut self) -> AppResult<()> {
+        self.review_clear("Панель закрыта.")?;
         if let Some(ui) = self.ai.cancel() {
             self.ai_event(ui)?;
         }
@@ -59,10 +60,11 @@ impl App {
         }
         Ok(())
     }
-    fn ai_notice(&self, text: &str) -> AppResult<()> {
+    pub(super) fn ai_notice(&self, text: &str) -> AppResult<()> {
         self.ai_event(("notice", json!({"text":text})))
     }
     pub(super) fn ai_invalidate(&mut self, text: &str) {
+        let _ = self.review_clear(text);
         if self.ai.invalidate() {
             let _ = self.ai_notice(text);
         }
@@ -72,7 +74,7 @@ impl App {
         self.tabs[i].navigation = self.tabs[i].navigation.wrapping_add(1);
         self.ai_invalidate("Документ изменился. Сформируйте предпросмотр заново.");
     }
-    fn ai_scope(&self) -> Option<Scope> {
+    pub(super) fn ai_scope(&self) -> Option<Scope> {
         let t = &self.tabs[self.current()];
         let u = t.view.as_ref()?.url().ok()?;
         (self.ai.open && !t.private && !t.busy && backend::is_network(&u) && u == t.url()).then(
@@ -98,6 +100,8 @@ impl App {
         if action == "aiReady" {
             self.ai.ready = true;
             self.ai_event(("profiles", self.ai.profiles()))?;
+            self.review_available = None;
+            self.review_tick()?;
             if let Some(e) = &self.ai.profile_error {
                 self.ai_notice(e)?;
             }
@@ -109,23 +113,40 @@ impl App {
         match action {
             "aiClose" => self.ai_close()?,
             "aiClear" => {
+                self.review_clear("Очищено.")?;
                 self.ai.clear();
                 self.ai_event(("reset", Value::Null))?;
             }
-            "aiCancel" => {
+            "aiStop" | "aiCancel" => {
+                self.review_clear("Остановлено. Уже выполненное действие не отменяется.")?;
                 if let Some(e) = self.ai.cancel() {
                     self.ai_event(e)?;
+                } else if action == "aiStop" {
+                    self.ai_notice("Остановлено. Уже переданное сайту действие не отменяется.")?;
                 } else {
                     self.ai_notice("Отменено.")?;
                 }
             }
             "aiSelectProfile" => {
+                if self.ai.chosen(field("profileId")).is_none() {
+                    self.review_clear("Профиль изменился.")?;
+                }
                 if let Some(e) = self.ai.select(field("profileId")) {
                     self.ai_event(e)?;
                 }
+                self.review_tick()?;
             }
-            "aiDiscardPreview" => self.ai.discard(field("token")),
+            "aiRejectAction" => self.review_reject(field("token"))?,
+            "aiApproveAction" => self.review_approve_action(field("token"))?,
+            "aiDiscardPreview" => {
+                self.review_discard(field("token"))?;
+                self.ai.discard(field("token"));
+            }
             "aiAsk" => {
+                if field("mode") == "agent" {
+                    return self.review_ask(field("profileId"), field("question"));
+                }
+                self.review_clear("Запрошен другой режим.")?;
                 let scope = self.ai_scope();
                 match self.ai.ask(
                     field("profileId"),
@@ -156,6 +177,9 @@ impl App {
                 }
             }
             "aiSendPreview" => {
+                if self.review.is_some() {
+                    return self.review_approve_context(field("token"));
+                }
                 let scope = self.ai_scope();
                 match self.ai.approve(field("token"), scope.as_ref()) {
                     Ok(id) => {

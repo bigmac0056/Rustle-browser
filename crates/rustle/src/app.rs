@@ -35,6 +35,10 @@ pub(crate) mod library;
 pub(crate) mod library_smoke;
 #[path = "tab_replay.rs"]
 pub(crate) mod replay;
+#[path = "reviewed.rs"]
+pub(crate) mod reviewed;
+#[path = "reviewed_smoke.rs"]
+pub(crate) mod reviewed_smoke;
 
 pub struct Launch<'a> {
     pub ephemeral: bool,
@@ -52,6 +56,8 @@ pub struct App {
     menu: NativeUi,
     ai_view: Option<WryView>,
     ai: AiSession,
+    review: Option<reviewed::Review>,
+    review_available: Option<bool>,
     pub shell: WryView,
     tabs: Vec<Tab>,
     pub window: Window,
@@ -237,6 +243,8 @@ impl App {
         let mut app = Self {
             menu,
             ai_view: None,
+            review: None,
+            review_available: None,
             ai: AiSession::new(&dir, normal, ai_mock),
             shell,
             tabs,
@@ -1165,7 +1173,8 @@ impl App {
             return Ok(());
         };
         self.sync_url(i)?;
-        if started && key.id == self.active && event_url != ABOUT {
+        let landing = self.review_landing(key, event_url);
+        if !landing && started && key.id == self.active && event_url != ABOUT {
             self.ai_navigation();
         }
         let t = &mut self.tabs[i];
@@ -1201,6 +1210,9 @@ impl App {
             self.page()?;
             self.status(if started { "Загрузка…" } else { "" })?;
             self.library_rows()?;
+        }
+        if landing && !started {
+            self.review_landed()?;
         }
         self.tabs_ui()
     }
@@ -1335,6 +1347,7 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        self.review_tick()?;
         if self.ai.expire() {
             self.ai_event((
                 "notice",
@@ -1357,7 +1370,9 @@ impl App {
         }
         let current = self.current();
         if self.sync_url(current)? {
-            self.ai_invalidate("Адрес документа изменился. Сформируйте предпросмотр заново.");
+            if !self.review_landing(self.tabs[current].key(), self.tabs[current].url()) {
+                self.ai_invalidate("Адрес документа изменился. Сформируйте предпросмотр заново.");
+            }
             self.tabs_ui()?;
         }
         self.page()?;
@@ -1402,10 +1417,13 @@ impl App {
             Message::LibraryIo(serial, result) => self.library_io(*serial, result)?,
             Message::AiCaptured(id, raw) => self.ai_capture_result(*id, raw)?,
             Message::AiValidate(id, raw) => self.ai_validate_result(*id, raw)?,
+            Message::AgentReply(key, phase, result) => self.review_reply(*key, *phase, result)?,
             Message::AiWorker(id, event) => {
+                let parsed = self.review_completion(*id, event);
                 if let Some(ui) = self.ai.event(*id, event) {
                     self.ai_event(ui)?;
                 }
+                self.review_finished(*id, event, parsed)?;
             }
             Message::BlockerWorker(event) => {
                 if self.blocker.worker(event, &self.proxy) {

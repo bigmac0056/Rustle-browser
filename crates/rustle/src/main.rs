@@ -2,6 +2,11 @@
 mod adblock_engine;
 #[allow(unsafe_code)]
 mod adblock_native;
+#[allow(unsafe_code)]
+mod agent_guard;
+mod agent_protocol;
+#[allow(unsafe_code)]
+mod agent_view;
 mod ai_profiles;
 mod ai_session;
 mod app;
@@ -42,6 +47,7 @@ enum Message {
     LibraryIo(u64, app::library::IoResult),
     AiCaptured(u64, String),
     AiValidate(u64, String),
+    AgentReply(u64, app::reviewed::Phase, Result<serde_json::Value, String>),
     AiWorker(u64, ai_session::WorkerEvent),
     BlockerWorker(adblock_engine::WorkerEvent),
     #[cfg(target_os = "macos")]
@@ -102,6 +108,7 @@ fn run() -> AppResult<()> {
     let mut placement = TabPlacement::Top;
     let mut ai_mock = None;
     let mut ai_probe = None;
+    let mut reviewed_probe = None;
     let mut library_origin = None;
     let mut library_probe = None;
     let mut replay = None;
@@ -131,6 +138,13 @@ fn run() -> AppResult<()> {
             ai_mock=Some(u);
             (false,None)
         }
+        [a, origin] if a=="--agent-smoke" => {
+            if !cfg!(target_os="macos") { return Err("Reviewed-action smoke is macOS-only.".into()); }
+            let u=checked_ai_origin(origin.to_str().ok_or("Invalid origin")?)?;
+            reviewed_probe=Some(app::reviewed_smoke::Probe::new(&u));
+            ai_mock=Some(u);
+            (false,None)
+        }
         [a, origin] if a=="--ai-fixture" => {
             ai_mock=Some(checked_ai_origin(origin.to_str().ok_or("Invalid origin")?)?);
             (false,None)
@@ -149,7 +163,7 @@ fn run() -> AppResult<()> {
             replay=Some(app::replay::Replay::new(origin.to_str().ok_or("Invalid origin")?,phase.to_str().ok_or("Invalid phase")?)?);
             (false,None)
         }
-        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --library-smoke ORIGIN write|restore | --library-fixture ORIGIN | --ai-fixture ORIGIN | --ai-smoke ORIGIN | --ai-key set|delete PROFILE | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
+        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --library-smoke ORIGIN write|restore | --library-fixture ORIGIN | --ai-fixture ORIGIN | --ai-smoke ORIGIN | --agent-smoke ORIGIN | --ai-key set|delete PROFILE | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
     };
     let ephemeral = (smoke_mode && !release_test) || probe_origin.is_some();
     let testing = memory_test
@@ -157,6 +171,7 @@ fn run() -> AppResult<()> {
         || ephemeral
         || library_probe.is_some()
         || ai_probe.is_some()
+        || reviewed_probe.is_some()
         || replay.is_some()
         || ad_probe
             .as_ref()
@@ -214,6 +229,9 @@ fn run() -> AppResult<()> {
                 if let Some(r) = &mut ad_probe {
                     r.pulse(&mut app)?;
                 }
+                if let Some(r) = &reviewed_probe {
+                    r.pulse(&app)?;
+                }
                 if let Some(r) = &ai_probe {
                     r.pulse(&app)?;
                 }
@@ -267,6 +285,11 @@ fn run() -> AppResult<()> {
                         *flow = ControlFlow::Exit;
                     }
                     if let Some(r) = &mut ad_probe
+                        && r.result(&m, &mut app)?
+                    {
+                        *flow = ControlFlow::Exit;
+                    }
+                    if let Some(r) = &mut reviewed_probe
                         && r.result(&m, &mut app)?
                     {
                         *flow = ControlFlow::Exit;

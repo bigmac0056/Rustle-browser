@@ -49,7 +49,28 @@ pub struct WryEngine<'a> {
     #[cfg(target_os = "windows")]
     pub state_dir: &'a std::path::Path,
 }
+// Tied to one native child; never shared across tabs or ordinary browsing.
+#[derive(Default)]
+pub struct ActionBoundary {
+    active: bool,
+    destination: Option<String>,
+}
+impl ActionBoundary {
+    pub fn arm(&mut self, destination: Option<String>) {
+        self.active = true;
+        self.destination = destination;
+    }
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+    pub fn allows(&self, url: &str) -> bool {
+        !self.active || self.destination.as_deref() == Some(url)
+    }
+}
 pub struct WryView {
+    pub(crate) guard: crate::agent_guard::Guard,
+    pub(crate) boundary: Rc<RefCell<ActionBoundary>>,
+
     #[cfg(target_os = "macos")]
     pub(crate) blocker: crate::adblock_native::MacAttachment,
     #[cfg(target_os = "windows")]
@@ -95,6 +116,7 @@ impl BrowserEngine for WryEngine<'_> {
             .with_focused(false)
             .with_visible(false)
             .with_permission_handler(|_| PermissionResponse::Deny);
+        let boundary = Rc::new(RefCell::new(ActionBoundary::default()));
         let builder = match surface {
             Surface::Shell | Surface::Ai => {
                 let p = self.proxy.clone();
@@ -125,6 +147,9 @@ impl BrowserEngine for WryEngine<'_> {
                     .initial
                     .expect("content must carry its native identity");
                 let gate = self.files.clone();
+                let nav_guard = boundary.clone();
+                let popup_guard = boundary.clone();
+                let download_guard = boundary.clone();
                 let start = self.downloads.clone();
                 let end = self.downloads.clone();
                 let private = self.private;
@@ -149,7 +174,7 @@ impl BrowserEngine for WryEngine<'_> {
                 builder
                     .with_navigation_handler(move |url| match &memory_url {
                         Some(pinned) => &url == pinned || url == "about:blank",
-                        None => gate.borrow_mut().accept(&url),
+                        None => nav_guard.borrow().allows(&url) && gate.borrow_mut().accept(&url),
                     })
                     .with_on_page_load_handler(move |event, url| {
                         if url.len() <= 16384 {
@@ -164,13 +189,13 @@ impl BrowserEngine for WryEngine<'_> {
                         let _ = pm.send_event(Message::Title(key));
                     })
                     .with_new_window_req_handler(move |url, _| {
-                        if !memory && is_network(&url) {
+                        if !memory && !popup_guard.borrow().active && is_network(&url) {
                             let _ = pp.send_event(Message::Popup(key, url));
                         }
                         NewWindowResponse::Deny
                     })
                     .with_download_started_handler(move |url, path| {
-                        if private || memory {
+                        if private || memory || download_guard.borrow().active {
                             return false;
                         }
                         let ok = start.borrow_mut().start(key, &url, path);
@@ -208,6 +233,8 @@ impl BrowserEngine for WryEngine<'_> {
         }
         Ok(WryView {
             web: webview,
+            boundary,
+            guard: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             blocker: Default::default(),
         })
@@ -263,6 +290,17 @@ impl TabView for WryView {
     }
 }
 impl WryView {
+    pub fn stop_review_navigation(&self) {
+        #[cfg(target_os = "macos")]
+        #[allow(unsafe_code)]
+        {
+            use wry::WebViewExtMacOS;
+            // SAFETY: WryView belongs to the UI thread and still owns its child.
+            unsafe {
+                self.web.webview().stopLoading();
+            }
+        }
+    }
     pub fn inspect(
         &self,
         surface: Surface,
