@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/rustle-core", "crates/rustle"]
+default-members = ["crates/rustle"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+tao = "=0.38.0"
+wry = "=0.58.2"
+rustle-core = { path = "crates/rustle-core" }

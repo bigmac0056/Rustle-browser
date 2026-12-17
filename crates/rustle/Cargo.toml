@@ -1,0 +1,10 @@
+[package]
+name = "rustle"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustle-core.workspace = true
+tao.workspace = true
+wry.workspace = true
