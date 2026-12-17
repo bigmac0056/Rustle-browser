@@ -1,6 +1,10 @@
 #![deny(unsafe_code)]
+mod adblock_engine;
+#[allow(unsafe_code)]
+mod adblock_native;
 mod app;
 mod backend;
+mod blocker;
 mod downloads;
 #[allow(unsafe_code)]
 mod native_ui;
@@ -26,9 +30,15 @@ use tao::{
 };
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
-#[derive(Debug)]
 enum Message {
     Shell(String),
+    BlockerWorker(adblock_engine::WorkerEvent),
+    #[cfg(target_os = "macos")]
+    BlockerNative(u64, Result<(), String>),
+    #[cfg(target_os = "macos")]
+    BlockerCandidates(blocker::EstimateToken, String),
+    #[cfg(target_os = "macos")]
+    BlockerEstimate(blocker::EstimateToken, usize),
     Native(Action),
     #[cfg(target_os = "windows")]
     NativeFrom(ViewKey, Action),
@@ -50,19 +60,34 @@ fn run() -> AppResult<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let mut placement = TabPlacement::Top;
     let mut replay = None;
+    let mut ad_probe = None;
     let (smoke_mode,probe_origin)=match args.as_slice() {
         [] => (false,None),
         [a] if a=="--smoke" => (true,None),
         [a,p] if a=="--smoke" => { placement=p.to_str().and_then(|s|s.parse().ok()).ok_or("Expected top/left/right/bottom")?; (true,None) },
         [a,u] if a=="--navigation-smoke" => (false,Some(u.to_str().ok_or("Invalid origin")?)),
+        [a, origin] if a=="--adblock-fixture" => {
+            ad_probe=Some(app::ad_replay::Probe::new(origin.to_str().ok_or("Invalid origin")?,app::ad_replay::Mode::Manual)?);
+            (false,None)
+        }
+        [a, origin, phase] if a=="--adblock-smoke" => {
+            if !cfg!(target_os="macos"){return Err("Native adblock smoke is macOS-only".into());}
+            let phase=match phase.to_str(){Some("write")=>app::ad_replay::Mode::Write,Some("restore")=>app::ad_replay::Mode::Restore,_=>return Err("Expected write or restore".into())};
+            ad_probe=Some(app::ad_replay::Probe::new(origin.to_str().ok_or("Invalid origin")?,phase)?);
+            (false,None)
+        }
         [a, origin, phase] if a=="--tabs-smoke" => {
             replay=Some(app::replay::Replay::new(origin.to_str().ok_or("Invalid origin")?,phase.to_str().ok_or("Invalid phase")?)?);
             (false,None)
         }
-        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke http://127.0.0.1:PORT write|restore]".into()),
+        _=>return Err("Use: rustle [--smoke [top|left|right|bottom] | --navigation-smoke http://127.0.0.1:PORT | --tabs-smoke ORIGIN write|restore | --adblock-fixture ORIGIN | --adblock-smoke ORIGIN write|restore]".into()),
     };
     let ephemeral = smoke_mode || probe_origin.is_some();
-    let testing = ephemeral || replay.is_some();
+    let testing = ephemeral
+        || replay.is_some()
+        || ad_probe
+            .as_ref()
+            .is_some_and(|p| p.mode != app::ad_replay::Mode::Manual);
     let mut builder = EventLoopBuilder::<Message>::with_user_event();
     native_ui::configure_event_loop(&mut builder);
     let event_loop = builder.build();
@@ -73,7 +98,15 @@ fn run() -> AppResult<()> {
         .with_min_inner_size(LogicalSize::new(320., 220.))
         .with_focused(!testing)
         .build(&event_loop)?;
-    let mut app = App::new(window, proxy.clone(), ephemeral, placement, replay.as_ref())?;
+    let mut app = App::new(
+        window,
+        proxy.clone(),
+        ephemeral,
+        placement,
+        replay.as_ref(),
+        ad_probe.as_ref().map(app::ad_replay::Probe::fixture),
+        testing,
+    )?;
     let mut probe = probe_origin
         .map(|u| navigation_smoke::Probe::start(u, proxy.clone()))
         .transpose()?;
@@ -89,6 +122,9 @@ fn run() -> AppResult<()> {
                     eprintln!("Rustle: {e}");
                 }
                 if let Some(r) = &mut replay {
+                    r.pulse(&mut app)?;
+                }
+                if let Some(r) = &mut ad_probe {
                     r.pulse(&mut app)?;
                 }
                 wake = Instant::now() + Duration::from_millis(250);
@@ -123,6 +159,11 @@ fn run() -> AppResult<()> {
                         *flow = ControlFlow::Exit;
                     }
                     if let Some(r) = &mut replay
+                        && r.result(&m, &mut app)?
+                    {
+                        *flow = ControlFlow::Exit;
+                    }
+                    if let Some(r) = &mut ad_probe
                         && r.result(&m, &mut app)?
                     {
                         *flow = ControlFlow::Exit;

@@ -1,9 +1,5 @@
 //! Native capability boundary: ONLY the embedded shell registers a command channel.
-use crate::{
-    Message,
-    downloads::Downloads,
-    tabs::{ABOUT, ViewKey},
-};
+use crate::{Message, downloads::Downloads, tabs::ViewKey};
 use rustle_core::{Bounds, BrowserEngine, Surface, TabView};
 use std::{
     cell::RefCell,
@@ -47,9 +43,15 @@ pub struct WryEngine<'a> {
     pub proxy: EventLoopProxy<Message>,
     pub files: Rc<RefCell<FileGate>>,
     pub downloads: Rc<RefCell<Downloads>>,
-    pub initial: Option<(ViewKey, &'a str)>,
+    pub initial: Option<ViewKey>,
 }
-pub struct WryView(WebView);
+pub struct WryView {
+    #[cfg(target_os = "macos")]
+    pub(crate) blocker: crate::adblock_native::MacAttachment,
+    #[cfg(target_os = "windows")]
+    pub(crate) blocker: Option<crate::adblock_native::WindowsRegistration>,
+    pub(crate) web: WebView,
+}
 fn rect(b: Bounds) -> Rect {
     Rect {
         position: LogicalPosition::new(b.x, b.y).into(),
@@ -83,7 +85,7 @@ impl BrowserEngine for WryEngine<'_> {
                     })
             }
             Surface::Content => {
-                let (key, url) = self
+                let key = self
                     .initial
                     .expect("content must carry its native identity");
                 let gate = self.files.clone();
@@ -94,12 +96,8 @@ impl BrowserEngine for WryEngine<'_> {
                 let pm = self.proxy.clone();
                 let pd = self.proxy.clone();
                 let pe = self.proxy.clone();
-                let builder = if url == ABOUT {
-                    builder.with_html(include_str!("../assets/content.html"))
-                } else {
-                    builder.with_url(url)
-                };
                 builder
+                    .with_html(include_str!("../assets/content.html"))
                     .with_devtools(true)
                     .with_navigation_handler(move |url| gate.borrow_mut().accept(&url))
                     .with_on_page_load_handler(move |event, url| {
@@ -135,7 +133,7 @@ impl BrowserEngine for WryEngine<'_> {
         #[cfg(target_os = "windows")]
         {
             let proxy = self.proxy.clone();
-            let key = self.initial.map(|(key, _)| key);
+            let key = self.initial;
             crate::native_ui::wire_webview_accelerators(&webview, move |action| {
                 let _ = proxy.send_event(match key {
                     Some(k) => Message::NativeFrom(k, action),
@@ -144,16 +142,20 @@ impl BrowserEngine for WryEngine<'_> {
             })
             .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
         }
-        Ok(WryView(webview))
+        Ok(WryView {
+            web: webview,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            blocker: Default::default(),
+        })
     }
 }
 impl TabView for WryView {
     type Error = wry::Error;
     fn set_bounds(&self, b: Bounds) -> wry::Result<()> {
-        self.0.set_bounds(rect(b))
+        self.web.set_bounds(rect(b))
     }
     fn set_visible(&self, b: bool) -> wry::Result<()> {
-        self.0.set_visible(b)
+        self.web.set_visible(b)
     }
 }
 impl WryView {
@@ -164,7 +166,7 @@ impl WryView {
         scale: f64,
         reply: impl Fn(bool) + Send + 'static,
     ) -> wry::Result<()> {
-        let real = self.0.bounds()?;
+        let real = self.web.bounds()?;
         let size = real.size.to_logical::<f64>(scale);
         let pos = real.position.to_logical::<f64>(scale);
         let near = |x: f64, y: f64| (x - y).abs() <= 1.;
@@ -176,49 +178,49 @@ impl WryView {
             Surface::Shell => "shell",
             Surface::Content => "content",
         };
-        self.0.evaluate_script_with_callback(&format!("document.body?.dataset.surface === '{role}' && Math.abs(innerWidth - {}) <= 1 && Math.abs(innerHeight - {}) <= 1",b.width,b.height),move|v|reply(ok && v=="true"))
+        self.web.evaluate_script_with_callback(&format!("document.body?.dataset.surface === '{role}' && Math.abs(innerWidth - {}) <= 1 && Math.abs(innerHeight - {}) <= 1",b.width,b.height),move|v|reply(ok && v=="true"))
     }
 }
 impl crate::view::NavigationView for WryView {
     fn url(&self) -> wry::Result<String> {
-        self.0.url()
+        self.web.url()
     }
     fn load_url(&self, u: &str) -> wry::Result<()> {
-        self.0.load_url(u)
+        self.web.load_url(u)
     }
     fn go_back(&self) -> wry::Result<()> {
-        self.0.go_back()
+        self.web.go_back()
     }
     fn go_forward(&self) -> wry::Result<()> {
-        self.0.go_forward()
+        self.web.go_forward()
     }
     fn can_go_back(&self) -> wry::Result<bool> {
-        self.0.can_go_back()
+        self.web.can_go_back()
     }
     fn can_go_forward(&self) -> wry::Result<bool> {
-        self.0.can_go_forward()
+        self.web.can_go_forward()
     }
     fn reload(&self) -> wry::Result<()> {
-        self.0.reload()
+        self.web.reload()
     }
     fn focus(&self) -> wry::Result<()> {
-        self.0.focus()
+        self.web.focus()
     }
     fn open_devtools(&self) {
-        self.0.open_devtools()
+        self.web.open_devtools()
     }
     fn zoom(&self, scale: f64) -> wry::Result<()> {
-        self.0.zoom(scale)
+        self.web.zoom(scale)
     }
     fn evaluate_script(&self, js: &str) -> wry::Result<()> {
-        self.0.evaluate_script(js)
+        self.web.evaluate_script(js)
     }
     fn evaluate_script_with_callback(
         &self,
         js: &str,
         reply: impl Fn(String) + Send + 'static,
     ) -> wry::Result<()> {
-        self.0.evaluate_script_with_callback(js, reply)
+        self.web.evaluate_script_with_callback(js, reply)
     }
 }
 

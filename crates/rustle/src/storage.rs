@@ -2,6 +2,7 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use rustle_core::TabPlacement;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -20,12 +21,36 @@ const MAX_URL_BYTES: usize = 16_384;
 const MAX_TITLE_CHARS: usize = 300;
 const CONFIG_FILE: &str = "config.json";
 const DB_FILE: &str = "browser.sqlite3";
+const SCHEMA_VERSION: i64 = 1;
+const STAGE3_SCHEMA: &str = "
+            CREATE TABLE IF NOT EXISTS site_prefs (
+                host TEXT PRIMARY KEY NOT NULL,
+                zoom INTEGER NOT NULL,
+                keep_loaded INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS session_meta (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                active INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS session_tabs (
+                bucket INTEGER NOT NULL,
+                ordinal INTEGER NOT NULL,
+                url TEXT,
+                title TEXT NOT NULL,
+                x REAL NOT NULL,
+                y REAL NOT NULL,
+                PRIMARY KEY (bucket, ordinal)
+            );
+";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub inactivity_seconds: u64,
     pub placement: TabPlacement,
+    pub adblock_network: bool,
+    pub adblock_cosmetic: bool,
+    pub adblock_scriptlets: bool,
 }
 
 impl Default for Config {
@@ -33,6 +58,9 @@ impl Default for Config {
         Self {
             inactivity_seconds: 300,
             placement: TabPlacement::Top,
+            adblock_network: true,
+            adblock_cosmetic: true,
+            adblock_scriptlets: false,
         }
     }
 }
@@ -71,6 +99,18 @@ impl Config {
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or_default(),
+            adblock_network: value
+                .get("adblock_network")
+                .and_then(Value::as_bool)
+                .unwrap_or(default.adblock_network),
+            adblock_cosmetic: value
+                .get("adblock_cosmetic")
+                .and_then(Value::as_bool)
+                .unwrap_or(default.adblock_cosmetic),
+            adblock_scriptlets: value
+                .get("adblock_scriptlets")
+                .and_then(Value::as_bool)
+                .unwrap_or(default.adblock_scriptlets),
         }
     }
 
@@ -84,6 +124,9 @@ impl Config {
         let value = json!({
             "inactivity_seconds": self.inactivity_seconds.min(MAX_TIMEOUT),
             "placement": self.placement.as_str(),
+            "adblock_network": self.adblock_network,
+            "adblock_cosmetic": self.adblock_cosmetic,
+            "adblock_scriptlets": self.adblock_scriptlets,
         });
         let write = (|| -> io::Result<()> {
             serde_json::to_writer_pretty(&mut temp, &value).map_err(io::Error::other)?;
@@ -144,6 +187,7 @@ pub enum StoreError {
     Io(io::Error),
     Sql(rusqlite::Error),
     InvalidHost,
+    UnsupportedSchema(i64),
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -154,6 +198,10 @@ impl fmt::Display for StoreError {
             Self::Io(error) => write!(f, "Ошибка доступа к профилю: {error}"),
             Self::Sql(error) => write!(f, "Ошибка SQLite: {error}"),
             Self::InvalidHost => f.write_str("Для настроек сайта нужен корректный сетевой адрес."),
+            Self::UnsupportedSchema(version) => write!(
+                f,
+                "Версия схемы профиля {version} не поддерживается (ожидалась {SCHEMA_VERSION} или старее)."
+            ),
         }
     }
 }
@@ -163,7 +211,7 @@ impl Error for StoreError {
         match self {
             Self::Io(error) => Some(error),
             Self::Sql(error) => Some(error),
-            Self::InvalidHost => None,
+            Self::InvalidHost | Self::UnsupportedSchema(_) => None,
         }
     }
 }
@@ -205,32 +253,72 @@ impl BrowserStore {
         Self::with_connection(db)
     }
 
-    fn with_connection(db: Connection) -> StoreResult<Self> {
+    fn with_connection(mut db: Connection) -> StoreResult<Self> {
         db.busy_timeout(Duration::from_millis(350))?;
-        db.execute_batch(
-            "
-            PRAGMA trusted_schema = OFF;
-            CREATE TABLE IF NOT EXISTS site_prefs (
-                host TEXT PRIMARY KEY NOT NULL,
-                zoom INTEGER NOT NULL,
-                keep_loaded INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS session_meta (
-                id INTEGER PRIMARY KEY CHECK(id = 1),
-                active INTEGER
-            );
-            CREATE TABLE IF NOT EXISTS session_tabs (
-                bucket INTEGER NOT NULL,
-                ordinal INTEGER NOT NULL,
-                url TEXT,
-                title TEXT NOT NULL,
-                x REAL NOT NULL,
-                y REAL NOT NULL,
-                PRIMARY KEY (bucket, ordinal)
-            );
-        ",
-        )?;
+        db.execute_batch("PRAGMA trusted_schema = OFF;")?;
+        match schema_version(&db)? {
+            SCHEMA_VERSION => (),
+            0 => {
+                // Stage 3 databases used SQLite's default schema version (0).
+                // Recheck after obtaining the reservation in case another process migrated it.
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                match schema_version(&tx)? {
+                    0 => {
+                        tx.execute_batch(STAGE3_SCHEMA)?;
+                        tx.execute_batch(
+                            "CREATE TABLE adblock_allowlist (
+                            host TEXT PRIMARY KEY NOT NULL
+                        );",
+                        )?;
+                        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                    }
+                    SCHEMA_VERSION => (),
+                    unknown => return Err(StoreError::UnsupportedSchema(unknown)),
+                }
+                tx.commit()?;
+            }
+            unknown => return Err(StoreError::UnsupportedSchema(unknown)),
+        }
         Ok(Self { db })
+    }
+
+    /// Exact top-level host exception, independent of HTTP scheme, path or port.
+    pub fn adblock_disabled(&self, url_or_host: &str) -> StoreResult<bool> {
+        let host = adblock_key(url_or_host).ok_or(StoreError::InvalidHost)?;
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM adblock_allowlist WHERE host = ?1)",
+            [&host],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn set_adblock_disabled(&self, url_or_host: &str, disabled: bool) -> StoreResult<()> {
+        let host = adblock_key(url_or_host).ok_or(StoreError::InvalidHost)?;
+        if disabled {
+            self.db.execute(
+                "INSERT INTO adblock_allowlist (host) VALUES (?1) ON CONFLICT(host) DO NOTHING",
+                [&host],
+            )?;
+        } else {
+            self.db
+                .execute("DELETE FROM adblock_allowlist WHERE host = ?1", [&host])?;
+        }
+        Ok(())
+    }
+
+    /// Immutable snapshot: callers can distribute it without using SQLite on request paths.
+    pub fn adblock_allowlist(&self) -> StoreResult<HashSet<String>> {
+        let mut stmt = self.db.prepare("SELECT host FROM adblock_allowlist")?;
+        let rows = stmt.query_map([], |row| Ok(row.get::<_, String>(0).ok()))?;
+        let mut hosts = HashSet::new();
+        for host in rows {
+            if let Some(host) = host?
+                && adblock_key(&host).as_deref() == Some(host.as_str())
+            {
+                hosts.insert(host);
+            }
+        }
+        Ok(hosts)
     }
 
     pub fn site(&self, url_or_host: &str) -> StoreResult<SitePrefs> {
@@ -403,6 +491,29 @@ pub fn normalized_host(input: &str) -> Option<String> {
         Host::Ipv4(ip) => Some(ip.to_string()),
         Host::Ipv6(ip) => Some(format!("[{ip}]")),
     }
+}
+
+fn schema_version(db: &Connection) -> rusqlite::Result<i64> {
+    db.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+fn adblock_key(input: &str) -> Option<String> {
+    let host = normalized_host(input)?;
+    // URL hosts can be more permissive than DNS (e.g. underscores). Keep local
+    // dev hosts while refusing wildcard syntax and empty/overlong DNS labels.
+    let valid = if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        host.len() <= 253
+            && host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+    };
+    valid.then_some(host)
 }
 
 fn normalize_tab(input: &SessionTab) -> SessionTab {
@@ -697,21 +808,24 @@ mod tests {
             Config::from_bytes(br#"{"inactivity_seconds":0,"placement":"bottom"}"#),
             Config {
                 inactivity_seconds: 0,
-                placement: TabPlacement::Bottom
+                placement: TabPlacement::Bottom,
+                ..Config::default()
             }
         );
         assert_eq!(
             Config::from_bytes(br#"{"inactivity_seconds":999999,"placement":"unsupported"}"#),
             Config {
                 inactivity_seconds: MAX_TIMEOUT,
-                placement: TabPlacement::Top
+                placement: TabPlacement::Top,
+                ..Config::default()
             }
         );
         assert_eq!(
             Config::from_bytes(br#"{"inactivity_seconds":-1,"placement":"left"}"#),
             Config {
                 inactivity_seconds: 300,
-                placement: TabPlacement::Left
+                placement: TabPlacement::Left,
+                ..Config::default()
             }
         );
     }
@@ -741,5 +855,211 @@ mod tests {
         };
         assert!(store.save_session(&next).is_err());
         assert_eq!(store.load_session().unwrap(), old);
+    }
+    struct TestProfile(PathBuf);
+
+    impl TestProfile {
+        fn new() -> Self {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .unwrap();
+            let base = root.join("target").join("rustle-profile-tests");
+            check_directory(&base, true).unwrap();
+            loop {
+                let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let path = base.join(format!("{}-{seq}", std::process::id()));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(error) => {
+                        panic!("could not create the project-local test profile: {error}")
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for TestProfile {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stage_three_profile_migrates_and_allowlist_survives_a_fresh_connection() {
+        let profile = TestProfile::new();
+        let path = profile.0.join(DB_FILE);
+        {
+            let legacy = Connection::open(path).unwrap();
+            legacy.execute_batch(STAGE3_SCHEMA).unwrap();
+            legacy
+                .execute_batch(
+                    "
+                INSERT INTO site_prefs (host, zoom, keep_loaded) VALUES ('example.test', 140, 1);
+                INSERT INTO session_meta (id, active) VALUES (1, 1);
+                INSERT INTO session_tabs (bucket, ordinal, url, title, x, y) VALUES
+                    (0, 0, 'https://example.test/a', 'Page A', 0.25, 2.0),
+                    (0, 1, 'https://example.test/b', 'Page B', 9.0, 88.25),
+                    (1, 0, 'https://other.test/c', 'Closed', 0.0, 1.0);
+            ",
+                )
+                .unwrap();
+            assert_eq!(schema_version(&legacy).unwrap(), 0);
+        }
+        {
+            let upgraded = BrowserStore::open(&profile.0).unwrap();
+            assert_eq!(schema_version(&upgraded.db).unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                upgraded.site("example.test").unwrap(),
+                SitePrefs {
+                    zoom_percent: 140,
+                    keep_loaded: true
+                }
+            );
+            let session = upgraded.load_session().unwrap();
+            assert_eq!(session.active, Some(1));
+            assert_eq!(
+                session
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.url.as_deref().unwrap())
+                    .collect::<Vec<_>>(),
+                ["https://example.test/a", "https://example.test/b"]
+            );
+            assert_eq!(session.tabs[1].scroll_y, 88.25);
+            assert_eq!(session.closed[0].title, "Closed");
+            assert!(upgraded.adblock_allowlist().unwrap().is_empty());
+            assert!(!upgraded.adblock_disabled("example.test").unwrap());
+            upgraded
+                .set_adblock_disabled("https://ExAmPlE.test.:8443/a", true)
+                .unwrap();
+            upgraded.set_adblock_disabled("example.test", true).unwrap();
+        }
+        let reopened = BrowserStore::open(&profile.0).unwrap();
+        assert_eq!(reopened.site("example.test").unwrap().zoom_percent, 140);
+        assert_eq!(reopened.load_session().unwrap().active, Some(1));
+        assert_eq!(
+            reopened.adblock_allowlist().unwrap(),
+            HashSet::from(["example.test".to_owned()])
+        );
+        reopened
+            .set_adblock_disabled("http://example.test:8080/b", false)
+            .unwrap();
+        drop(reopened);
+        let reopened = BrowserStore::open(&profile.0).unwrap();
+        assert!(!reopened.adblock_disabled("example.test").unwrap());
+        assert!(reopened.adblock_allowlist().unwrap().is_empty());
+    }
+
+    #[test]
+    fn allowlist_keys_are_exact_canonical_and_corrupt_keys_fail_closed() {
+        let store = memory();
+        store
+            .set_adblock_disabled("https://ExAmPlE.test.:8443/a", true)
+            .unwrap();
+        assert!(
+            store
+                .adblock_disabled("http://example.test:8080/b?x=other.test")
+                .unwrap()
+        );
+        for s in [
+            "sub.example.test",
+            "example.test.other",
+            "notexample.test",
+            "other.test",
+        ] {
+            assert!(!store.adblock_disabled(s).unwrap(), "{s}");
+        }
+        store.set_adblock_disabled("пример.рф", true).unwrap();
+        store
+            .set_adblock_disabled("http://[0:0:0:0:0:0:0:1]:18080/", true)
+            .unwrap();
+        assert!(
+            store
+                .adblock_disabled("https://xn--e1afmkfd.xn--p1ai/")
+                .unwrap()
+        );
+        assert!(store.adblock_disabled("[::1]").unwrap());
+        for s in [
+            "*.test",
+            "https://*.test/",
+            "other.test/a",
+            "file:///home/secret",
+            "https://me:pass@other.test",
+            "https://@other.test",
+            "http://",
+            "",
+            ".test",
+        ] {
+            assert!(
+                matches!(
+                    store.set_adblock_disabled(s, true),
+                    Err(StoreError::InvalidHost)
+                ),
+                "{s}"
+            );
+        }
+        // Invalid writes to SQLite outside the API should not become active exceptions.
+        store
+            .db
+            .execute_batch(
+                "
+            INSERT INTO adblock_allowlist (host) VALUES ('*.test'), ('OTHER.test'),
+                ('https://evil.test/path'), ('sub..example.test'), (x'FFFFFFFF');
+        ",
+            )
+            .unwrap();
+        assert!(!store.adblock_disabled("other.test").unwrap());
+        assert_eq!(
+            store.adblock_allowlist().unwrap(),
+            HashSet::from([
+                "example.test".to_owned(),
+                "xn--e1afmkfd.xn--p1ai".to_owned(),
+                "[::1]".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn future_schema_is_refused_and_bytes_are_unchanged() {
+        let profile = TestProfile::new();
+        let path = profile.0.join(DB_FILE);
+        {
+            let future = Connection::open(&path).unwrap();
+            future.execute_batch("CREATE TABLE future_only (id INTEGER PRIMARY KEY); INSERT INTO future_only VALUES (42);").unwrap();
+            future.pragma_update(None, "user_version", 99).unwrap();
+        }
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            BrowserStore::open(&profile.0),
+            Err(StoreError::UnsupportedSchema(99))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn config_preserves_old_fields_and_has_three_independent_adblock_toggles() {
+        let profile = TestProfile::new();
+        fs::write(
+            profile.0.join(CONFIG_FILE),
+            br#"{"inactivity_seconds":42,"placement":"right"}"#,
+        )
+        .unwrap();
+        let mut config = Config::load(&profile.0);
+        assert_eq!(config.inactivity_seconds, 42);
+        assert_eq!(config.placement, TabPlacement::Right);
+        assert!(config.adblock_network);
+        assert!(config.adblock_cosmetic);
+        assert!(!config.adblock_scriptlets);
+        config.adblock_network = false;
+        config.adblock_cosmetic = false;
+        config.adblock_scriptlets = true;
+        config.save(&profile.0).unwrap();
+        assert_eq!(Config::load(&profile.0), config);
+        let malformed = Config::from_bytes(
+            br#"{"adblock_network":"false","adblock_cosmetic":null,"adblock_scriptlets":1}"#,
+        );
+        assert_eq!(malformed, Config::default());
     }
 }

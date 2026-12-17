@@ -38,6 +38,8 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
 .unloaded { flex: 0 0 auto; font-size: 10px; color: #bcddbe }
 .tab .tabclose { flex: 0 0 auto; padding: 2px 6px; color: #f3faeb }
 #tabactions, #site { flex: 0 0 auto }
+#shield { max-width: 105px; font-size: 12px }
+#shield[data-disabled="true"] { opacity: .72 }
 #placement, #zoom { padding-inline: 4px }
 #keepLoaded[aria-pressed="true"] { color: #152e23; background: #b8f88c }
 [data-placement="bottom"] #tabsrow { order: -1 }
@@ -87,6 +89,14 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
         <option value="right">Справа</option>
         <option value="bottom">Снизу</option>
       </select>
+      <select id="shield" aria-label="Блокировщик рекламы и трекеров" title="Блокировка рекламы и трекеров">
+        <option id="shieldStatus" value="" selected disabled>Щит</option>
+        <option id="shieldSite" value="site" disabled>Отключить на этом сайте</option>
+        <option id="shieldNetwork" value="network">Сетевые фильтры</option>
+        <option id="shieldCosmetic" value="cosmetic">Косметические фильтры</option>
+        <option id="shieldScriptlets" value="scriptlets">Скриптлеты</option>
+        <option value="refresh">Обновить списки</option>
+      </select>
       <div id="site" role="group" aria-label="Настройки сайта" hidden>
         <select id="zoom" aria-label="Масштаб сайта" title="Масштаб сайта">
           <option value="0.5">50%</option>
@@ -126,6 +136,7 @@ const make = (tag, kind, value) => {
 let current = '';
 let activeId = null;
 let site = null;
+let blocker = null;
 
 for (const action of ['back', 'forward', 'reload', 'downloads', 'newTab', 'reopenTab']) {
   el(action).onclick = () => send(action);
@@ -168,6 +179,49 @@ el('zoom').onchange = () => {
 el('keepLoaded').onclick = () => {
   if (site) send('siteSettings', {host: site.host, keepLoaded: !site.keepLoaded});
 };
+
+el('shield').onchange = () => {
+  const select = el('shield');
+  const value = select.value;
+  select.value = '';
+  if (!blocker) return;
+  if (value === 'refresh') send('adblockRefresh');
+  else if (value === 'site' && blocker.host) {
+    send('adblockSite', {host: blocker.host, disabled: !blocker.siteDisabled});
+  } else if (['network', 'cosmetic', 'scriptlets'].includes(value)) {
+    send('adblockToggle', {layer: value, enabled: !blocker[value]});
+  }
+};
+function renderBlocker(state) {
+  const modes = ['ready','pending','cached','failed','off'];
+  if (!state || !modes.includes(state.state)) return;
+  const host = typeof state.host === 'string' && state.host.length <= 253 ? state.host : null;
+  blocker = {...state, host};
+  const switches = [['network','shieldNetwork','Сетевые фильтры'],
+    ['cosmetic','shieldCosmetic','Косметические фильтры'], ['scriptlets','shieldScriptlets','Скриптлеты']];
+  for (const [layer,id,name] of switches) {
+    el(id).textContent = (state[layer] === true ? '✓ ' : '○ ') + name;
+    el(id).disabled = state.state === 'off' || (state.platform === 'preview' && layer !== 'network');
+  }
+  const site = el('shieldSite');
+  site.textContent = state.siteDisabled ? 'Включить на этом сайте' : 'Отключить на этом сайте';
+  site.disabled = !host || state.state === 'off';
+  const n = state.platform === 'macos' && Number.isInteger(state.estimate)
+    && state.estimate >= 0 && state.estimate <= 64 ? state.estimate : null;
+  const short = state.state === 'pending' ? 'Щит · …' : state.state === 'failed' ? 'Щит · !'
+    : state.siteDisabled ? 'Щит · выкл' : n === null ? 'Щит' : 'Щит · ≈' + n;
+  const message = state.state === 'pending' ? 'Правила подготавливаются; до готовности фильтрация может быть недоступна.'
+    : state.state === 'failed' ? 'Фильтры недоступны.' : state.state === 'cached' ? 'Обновление не удалось; действуют последние правила.'
+    : state.state === 'off' ? 'Фильтры не используются в этой проверке.' : 'Правила готовы.';
+  const estimate = n === null ? '' : ' Оценка: ' + n + ' совпадений в выборке ресурсов. Это не счётчик фактических блокировок.';
+  const bypass = state.siteDisabled ? ' Все слои отключены для ' + host + '.' : '';
+  const preview = state.platform === 'preview' ? ' WebView2: проверка запуском не проводилась.' : '';
+  el('shield').disabled = state.state === 'off';
+  el('shield').dataset.disabled = String(state.siteDisabled === true);
+  el('shield').title = message + bypass + estimate + preview;
+  el('shield').setAttribute('aria-label', 'Блокировщик. ' + el('shield').title);
+  el('shieldStatus').textContent = short;
+}
 
 function renderSite(value) {
   const valid = value && typeof value.host === 'string' && value.host.length <= 253
@@ -294,6 +348,7 @@ function renderTabs(state) {
     nodes.get(activeId)?.row.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
   renderSite(state.site);
+  renderBlocker(state.adblock);
 }
 
 window.rustleUi = {

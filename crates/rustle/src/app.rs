@@ -1,7 +1,9 @@
 //! App-owned tab lifecycle. Web content cannot issue any of these commands.
 use crate::{
     AppResult, Message,
+    adblock_engine::Source,
     backend::{self, WryEngine, WryView},
+    blocker::Blocker,
     downloads::{Downloads, project_root},
     native_ui::{Action, NativeUi},
     storage::{BrowserStore, Config, Session, SessionTab, SitePrefs},
@@ -20,6 +22,8 @@ use std::{
 use tao::{event_loop::EventLoopProxy, window::Window};
 use url::Url;
 
+#[path = "adblock_replay.rs"]
+pub(crate) mod ad_replay;
 #[path = "tab_replay.rs"]
 pub(crate) mod replay;
 
@@ -43,6 +47,12 @@ pub struct App {
     dirty: bool,
     last_save: Instant,
     accept_focus: bool,
+    blocker: Blocker,
+    pending_blocker_reload: Option<(ViewKey, String)>,
+    #[cfg(target_os = "macos")]
+    estimate: Option<(crate::blocker::EstimateToken, Option<usize>, Instant)>,
+    #[cfg(target_os = "macos")]
+    estimate_serial: u64,
 }
 #[derive(PartialEq, Eq)]
 struct PageUi {
@@ -91,6 +101,8 @@ impl App {
         testing: bool,
         test_placement: TabPlacement,
         replay: Option<&replay::Replay>,
+        ad_fixture: Option<Url>,
+        avoid_focus: bool,
     ) -> AppResult<Self> {
         let dir = local_dir()?;
         let (store, config, saved) = if testing {
@@ -99,6 +111,7 @@ impl App {
                 Config {
                     placement: test_placement,
                     inactivity_seconds: 0,
+                    ..Config::default()
                 },
                 Session::default(),
             )
@@ -110,6 +123,33 @@ impl App {
         if let Some(r) = replay {
             r.check(&saved)?;
         }
+        if let Some(source) = &ad_fixture {
+            for raw in saved
+                .tabs
+                .iter()
+                .chain(saved.closed.iter())
+                .filter_map(|t| t.url.as_deref())
+            {
+                let u = Url::parse(raw)?;
+                if !matches!(u.host_str(), Some("127.0.0.1" | "localhost"))
+                    || u.port() != source.port()
+                    || u.scheme() != "http"
+                {
+                    return Err("Adblock test profile contains a non-fixture URL".into());
+                }
+            }
+        }
+        let normal = !testing && replay.is_none() && ad_fixture.is_none();
+        let allow = store
+            .as_ref()
+            .map(BrowserStore::adblock_allowlist)
+            .transpose()?
+            .unwrap_or_default();
+        let source = ad_fixture
+            .clone()
+            .map(Source::Fixture)
+            .or_else(|| normal.then_some(Source::Public));
+        let blocker = Blocker::new(&dir, allow, source, proxy.clone());
         let downloads = Rc::new(RefCell::new(Downloads::new()));
         let p = proxy.clone();
         let menu = NativeUi::install(&window, move |a| {
@@ -155,7 +195,13 @@ impl App {
             dir,
             dirty: true,
             last_save: Instant::now(),
-            accept_focus: replay.is_none(),
+            accept_focus: !avoid_focus,
+            blocker,
+            pending_blocker_reload: None,
+            #[cfg(target_os = "macos")]
+            estimate: None,
+            #[cfg(target_os = "macos")]
+            estimate_serial: 0,
         };
         app.load(active)?;
         app.resize()?;
@@ -271,8 +317,30 @@ impl App {
                 entry
             })
             .collect::<Vec<_>>();
+        #[cfg(target_os = "macos")]
+        let estimate = self
+            .estimate
+            .as_ref()
+            .filter(|(token, _, _)| {
+                token.key == current.key()
+                    && token.revision == self.blocker.revision()
+                    && token.url == current.url()
+            })
+            .and_then(|(_, n, _)| *n);
+        #[cfg(not(target_os = "macos"))]
+        let estimate: Option<usize> = None;
+        let bh = host(current.url());
+        let bypass = bh.as_deref().is_some_and(|h| self.blocker.excluded(h));
+        let phase = if self.blocker.usable() && !current.blocker_applied {
+            "failed"
+        } else {
+            self.blocker.phase()
+        };
+        let adblock = json!({"host":bh,"siteDisabled":bypass,"network":self.config.adblock_network,
+            "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
+            "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
         let msg = json!({"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
-                       "canReopen":!self.closed.is_empty(),"tabs":entries,"site":site});
+                       "canReopen":!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock});
         self.shell_js(&format!("window.rustleUi?.tabs({msg})"))
     }
     fn load(&mut self, id: u64) -> AppResult<()> {
@@ -287,20 +355,20 @@ impl App {
             .checked_add(1)
             .ok_or("Too many renderer generations")?;
         t.files = Default::default();
-        let url = if backend::is_network(t.url()) {
-            t.url()
-        } else {
-            ABOUT
-        };
-        let view = WryEngine {
+        let url = backend::is_network(t.url()).then(|| t.url().to_owned());
+        let mut view = WryEngine {
             parent: &self.window,
             proxy: self.proxy.clone(),
             files: t.files.clone(),
             downloads: self.downloads.clone(),
-            initial: Some((t.key(), url)),
+            initial: Some(t.key()),
         }
         .create_view(Surface::Content, bounds)?;
-        let starting_network = url != ABOUT;
+        t.blocker_applied = apply_blocker(&self.blocker, &self.config, &mut view);
+        let starting_network = url.is_some();
+        if let Some(url) = url {
+            view.load_url(&url)?;
+        }
         t.view = Some(view);
         t.prefs_host = None;
         t.pending_scroll =
@@ -610,8 +678,170 @@ impl App {
             }
             "placement" => self.set_placement(value)?,
             "siteSettings" => self.set_site(&obj)?,
+            "adblockSite" => self.set_adblock_site(&obj)?,
+            "adblockToggle" => self.set_adblock_layer(&obj)?,
+            "adblockRefresh" => {
+                self.blocker.refresh();
+                self.tabs_ui()?;
+            }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn set_adblock_site(&mut self, obj: &Value) -> AppResult<()> {
+        let i = self.current();
+        self.sync_url(i)?;
+        let Some(host) =
+            host(self.tabs[i].url()).filter(|h| obj["host"].as_str() == Some(h.as_str()))
+        else {
+            return Ok(());
+        };
+        let Some(disabled) = obj["disabled"].as_bool() else {
+            return Ok(());
+        };
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        if store.adblock_disabled(&host)? == disabled {
+            return Ok(());
+        }
+        store.set_adblock_disabled(&host, disabled)?;
+        self.blocker.set_allow(store.adblock_allowlist()?);
+        self.request_blocker_reload();
+        self.blocker_updated()
+    }
+    fn set_adblock_layer(&mut self, obj: &Value) -> AppResult<()> {
+        let Some(enabled) = obj["enabled"].as_bool() else {
+            return Ok(());
+        };
+        let mut cfg = self.config.clone();
+        let slot = match obj["layer"].as_str() {
+            Some("network") => &mut cfg.adblock_network,
+            Some("cosmetic") => &mut cfg.adblock_cosmetic,
+            Some("scriptlets") => &mut cfg.adblock_scriptlets,
+            _ => return Ok(()),
+        };
+        if *slot == enabled {
+            return Ok(());
+        }
+        *slot = enabled;
+        if self.store.is_some() {
+            cfg.save(&self.dir)?;
+        }
+        self.config = cfg;
+        self.request_blocker_reload();
+        self.blocker_updated()
+    }
+    fn request_blocker_reload(&mut self) {
+        let t = &self.tabs[self.current()];
+        self.pending_blocker_reload =
+            backend::is_network(t.url()).then(|| (t.key(), t.url().to_owned()));
+    }
+    fn blocker_updated(&mut self) -> AppResult<()> {
+        #[cfg(target_os = "macos")]
+        {
+            self.estimate = None;
+        }
+        for t in &mut self.tabs {
+            if let Some(v) = &mut t.view {
+                t.blocker_applied = apply_blocker(&self.blocker, &self.config, v);
+            }
+        }
+        self.tabs_ui()?;
+        if self.blocker.usable()
+            && let Some((key, url)) = self.pending_blocker_reload.take()
+        {
+            let t = &self.tabs[self.current()];
+            if t.key() == key && t.url() == url && t.blocker_applied {
+                self.native(Action::Reload)?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn sample_blocker(&mut self) -> AppResult<()> {
+        let t = &self.tabs[self.current()];
+        if !self.config.adblock_network
+            || !self.blocker.usable()
+            || !t.blocker_applied
+            || t.busy
+            || host(t.url()).is_none_or(|h| self.blocker.excluded(&h))
+        {
+            return Ok(());
+        }
+        let rev = self.blocker.revision();
+        if self.estimate.as_ref().is_some_and(|(old, result, last)| {
+            old.key == t.key()
+                && old.revision == rev
+                && old.url == t.url()
+                && (result.is_some() || last.elapsed() < Duration::from_secs(2))
+        }) {
+            return Ok(());
+        }
+        self.estimate_serial = self.estimate_serial.wrapping_add(1);
+        let token = crate::blocker::EstimateToken {
+            key: t.key(),
+            revision: rev,
+            serial: self.estimate_serial,
+            url: t.url().to_owned(),
+        };
+        self.estimate = Some((token.clone(), None, Instant::now()));
+        let p = self.proxy.clone();
+        self.content().evaluate_script_with_callback(
+            crate::blocker::CANDIDATE_SCRIPT,
+            move |raw| {
+                // Results from remote content are display-only. Bound before allocation/parsing.
+                let raw = if raw.len() <= 69_632 {
+                    raw
+                } else {
+                    String::new()
+                };
+                let _ = p.send_event(Message::BlockerCandidates(token.clone(), raw));
+            },
+        )?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn accept_estimate(&self, token: &crate::blocker::EstimateToken) -> bool {
+        let t = &self.tabs[self.current()];
+        self.estimate
+            .as_ref()
+            .is_some_and(|(current, _, _)| token == current)
+            && t.key() == token.key
+            && t.url() == token.url
+            && t.blocker_applied
+            && self.config.adblock_network
+            && self.blocker.usable()
+            && self.blocker.revision() == token.revision
+    }
+    #[cfg(target_os = "macos")]
+    fn estimate_candidates(
+        &mut self,
+        token: &crate::blocker::EstimateToken,
+        raw: &str,
+    ) -> AppResult<()> {
+        use crate::adblock_engine::Candidate;
+        if !self.accept_estimate(token) {
+            return Ok(());
+        }
+        let Ok(items) = serde_json::from_str::<Vec<(String, String)>>(raw) else {
+            return Ok(());
+        };
+        let candidates = items
+            .into_iter()
+            .take(64)
+            .filter(|(url, kind)| {
+                url.len() <= 1024
+                    && backend::is_network(url)
+                    && matches!(
+                        kind.as_str(),
+                        "script" | "image" | "subdocument" | "stylesheet"
+                    )
+            })
+            .map(|(url, resource_type)| Candidate { url, resource_type })
+            .collect();
+        let _ = self.blocker.estimate(token.clone(), candidates);
         Ok(())
     }
 
@@ -656,7 +886,7 @@ impl App {
         };
         // A queued notification for a previous document cannot mark the new
         // address complete or overwrite scroll. An initial empty load is harmless.
-        if v.url()?.as_str() != event_url {
+        if v.url()?.as_str() != event_url || (event_url == ABOUT && t.busy && t.url() != ABOUT) {
             return Ok(());
         }
         t.busy = started;
@@ -664,6 +894,10 @@ impl App {
         t.pending = None;
         t.repaint = true;
         if key.id == self.active {
+            #[cfg(target_os = "macos")]
+            if started {
+                self.estimate = None;
+            }
             self.page()?;
             self.status(if started { "Загрузка…" } else { "" })?;
         }
@@ -807,6 +1041,8 @@ impl App {
         }
         self.page()?;
         self.request_metadata(current, false)?;
+        #[cfg(target_os = "macos")]
+        self.sample_blocker()?;
         if let Some(i) = self.tabs.iter().position(|t| {
             t.id != self.active
                 && t.pending.is_none()
@@ -833,6 +1069,28 @@ impl App {
     pub fn message(&mut self, m: &Message) -> AppResult<()> {
         match m {
             Message::Shell(body) => self.shell_command(body)?,
+            Message::BlockerWorker(event) => {
+                if self.blocker.worker(event, &self.proxy) {
+                    self.blocker_updated()?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Message::BlockerNative(seq, result) => {
+                if self.blocker.native_result(*seq, result) {
+                    self.blocker_updated()?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Message::BlockerCandidates(token, data) => self.estimate_candidates(token, data)?,
+            #[cfg(target_os = "macos")]
+            Message::BlockerEstimate(token, count) => {
+                if self.accept_estimate(token) {
+                    if let Some((_, slot, _)) = &mut self.estimate {
+                        *slot = Some(*count);
+                    }
+                    self.tabs_ui()?;
+                }
+            }
             Message::Native(a) => self.native(*a)?,
             #[cfg(target_os = "windows")]
             Message::NativeFrom(k, a) if k.id == self.active && self.key_index(*k).is_some() => {
@@ -874,6 +1132,16 @@ impl App {
             _ => {}
         }
         Ok(())
+    }
+}
+
+fn apply_blocker(blocker: &Blocker, cfg: &Config, view: &mut WryView) -> bool {
+    match blocker.apply(view, cfg) {
+        Ok(ready) => ready,
+        Err(e) => {
+            eprintln!("Rustle adblock view: {e}");
+            false
+        }
     }
 }
 

@@ -29,6 +29,7 @@ pub struct Tab {
     pub id: u64,
     pub generation: u64,
     pub view: Option<WryView>,
+    pub blocker_applied: bool,
     pub files: Rc<RefCell<FileGate>>,
     pub state: SessionTab,
     pub icon: Option<String>,
@@ -47,6 +48,7 @@ impl Tab {
             id,
             generation: 0,
             view: None,
+            blocker_applied: false,
             files: Default::default(),
             state,
             icon: None,
@@ -99,6 +101,7 @@ impl Tab {
     }
     pub fn release(&mut self) {
         self.view = None;
+        self.blocker_applied = false;
         self.pending = None;
         self.files = Default::default();
     }
