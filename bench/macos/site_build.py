@@ -61,6 +61,8 @@ def driver(src, timed):
             for name in names:
                 data = path.read_text()
                 marker = f"fn {name}("
+                if name == "save" and "fn save_changes(" in data:
+                    marker = "fn save_changes("
                 if data.count(marker) != 1:
                     raise ValueError(marker)
                 pos = data.index("{", data.index(marker)) + 1

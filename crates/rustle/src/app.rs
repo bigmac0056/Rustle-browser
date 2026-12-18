@@ -622,22 +622,32 @@ impl App {
             .expect("active view exists")
     }
     pub fn save(&mut self) -> AppResult<()> {
-        if self.dirty && self.store.is_some() {
-            let session = Session {
-                tabs: self
-                    .tabs
-                    .iter()
-                    .filter(|t| !t.private)
-                    .map(|t| t.state.clone())
-                    .collect(),
-                active: self
-                    .tabs
-                    .iter()
-                    .filter(|t| !t.private)
-                    .position(|t| t.id == self.active_normal),
-                closed: self.closed.clone(),
+        self.save_changes(false)
+    }
+    fn save_changes(&mut self, selection_only: bool) -> AppResult<()> {
+        if self.dirty
+            && let Some(db) = &mut self.store
+        {
+            let active = self
+                .tabs
+                .iter()
+                .filter(|t| !t.private)
+                .position(|t| t.id == self.active_normal);
+            let saved = match active {
+                Some(index) if selection_only => db.save_selection(index)?,
+                _ => false,
             };
-            if let Some(db) = &mut self.store {
+            if !saved {
+                let session = Session {
+                    tabs: self
+                        .tabs
+                        .iter()
+                        .filter(|t| !t.private)
+                        .map(|t| t.state.clone())
+                        .collect(),
+                    active,
+                    closed: self.closed.clone(),
+                };
                 db.save_session(&session)?;
             }
         }
@@ -1142,6 +1152,9 @@ impl App {
         let Some(index) = self.idx(id) else {
             return Ok(());
         };
+        // Creation, reopen, restore and pending scroll/title changes still
+        // require the full snapshot. Selecting a live tab only changes active.
+        let selection_only = !self.dirty && self.active != id && self.tabs[index].view.is_some();
         let needs_start_frame =
             self.tabs[index].view.is_none() && (focus_address || self.tabs[index].generation > 0);
         let reused = if let Some(i) = source {
@@ -1230,7 +1243,7 @@ impl App {
         if self.in_private() {
             Ok(())
         } else {
-            self.save()
+            self.save_changes(selection_only)
         }
     }
     fn close(&mut self, id: u64) -> AppResult<()> {

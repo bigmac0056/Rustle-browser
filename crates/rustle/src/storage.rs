@@ -631,6 +631,7 @@ impl From<rusqlite::Error> for StoreError {
 
 pub struct BrowserStore {
     db: Connection,
+    session_version: Option<i64>,
 }
 
 impl BrowserStore {
@@ -681,7 +682,10 @@ impl BrowserStore {
             }
             unknown => return Err(StoreError::UnsupportedSchema(unknown)),
         }
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            session_version: None,
+        })
     }
 
     /// Exact top-level host exception, independent of HTTP scheme, path or port.
@@ -971,10 +975,32 @@ impl BrowserStore {
         })
     }
 
+    // Only valid after a complete snapshot on this connection. A second
+    // instance can replace both buckets, so check under the write lock.
+    pub fn save_selection(&mut self, active: usize) -> StoreResult<bool> {
+        let Some(version) = self.session_version else {
+            return Ok(false);
+        };
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: i64 = tx.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        if current != version {
+            return Ok(false);
+        }
+        let updated = tx.execute(
+            "UPDATE session_meta SET active = ?1 WHERE id = 1",
+            [active as i64],
+        )?;
+        tx.commit()?;
+        Ok(updated == 1)
+    }
+
     pub fn save_session(&mut self, session: &Session) -> StoreResult<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = tx.query_row("PRAGMA data_version", [], |row| row.get(0))?;
         tx.execute("DELETE FROM session_tabs", [])?;
         let tab_count = session.tabs.len().min(MAX_OPEN_TABS);
         let active = session
@@ -1016,6 +1042,7 @@ impl BrowserStore {
             )?;
         }
         tx.commit()?;
+        self.session_version = Some(version);
         Ok(())
     }
 }
@@ -1469,6 +1496,30 @@ mod tests {
                 ..Config::default()
             }
         );
+    }
+
+    #[test]
+    fn selection_only_updates_metadata_until_another_connection_writes() {
+        let profile = TestProfile::new();
+        let mut store = BrowserStore::open(&profile.0).unwrap();
+        assert!(!store.save_selection(0).unwrap());
+        let mut state = Session {
+            tabs: vec![tab(1), tab(2)],
+            active: Some(0),
+            closed: vec![tab(3)],
+        };
+        store.save_session(&state).unwrap();
+        let before = store.db.total_changes();
+        assert!(store.save_selection(1).unwrap());
+        assert_eq!(store.db.total_changes() - before, 1);
+        state.active = Some(1);
+        assert_eq!(store.load_session().unwrap(), state);
+        let mut other = BrowserStore::open(&profile.0).unwrap();
+        other.save_session(&Session::default()).unwrap();
+        assert!(!store.save_selection(0).unwrap());
+        assert_eq!(store.load_session().unwrap(), Session::default());
+        store.save_session(&state).unwrap();
+        assert!(store.save_selection(0).unwrap());
     }
 
     #[test]
