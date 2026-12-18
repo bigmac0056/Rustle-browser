@@ -1407,6 +1407,21 @@ body:is([data-placement="left"],[data-placement="right"]) #pins {
 #tab-menu button:is(:hover,:focus-visible) { background:var(--accent-soft); }
 #tab-menu .ico { width:15px; height:15px; }
 #tab-menu-pin .ico { color:var(--accent); }
+#tab-menu button:disabled { opacity:.48; }
+#tab-drop-marker {
+  position:fixed; z-index:90; pointer-events:none; border-radius:2px;
+  background:var(--accent); box-shadow:0 0 0 1px var(--bg-chrome);
+}
+body[data-dragging-tab="true"] :is(#pins,#tabstrip,.tabname) {
+  cursor:grabbing; user-select:none;
+}
+#tab-move-status {
+  position:absolute; width:1px; height:1px; overflow:hidden;
+  clip-path:inset(50%); white-space:nowrap;
+}
+@media (forced-colors: active) {
+  #tab-drop-marker { background:Highlight; forced-color-adjust:none; }
+}
 </style>
 <style id="glass-style"></style>
 </head>
@@ -1715,11 +1730,15 @@ body:is([data-placement="left"],[data-placement="right"]) #pins {
   <p id="library-status" role="status" aria-live="polite"></p>
 </section>
 
+<span id="tab-drop-marker" aria-hidden="true" hidden></span>
+<span id="tab-move-status" role="status" aria-live="polite"></span>
 <div id="tab-menu" role="menu" aria-label="Действия с вкладкой" hidden>
   <button id="tab-menu-pin" role="menuitem" type="button">
     <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="m11 2 7 7m-6-6L7 8l-3 .5 7.5 7.5.5-3 5-5M8 12l-6 6"/></svg>
     <span id="tab-menu-label"></span>
   </button>
+  <button id="tab-menu-earlier" role="menuitem" type="button">Переместить раньше</button>
+  <button id="tab-menu-later" role="menuitem" type="button">Переместить позже</button>
   <button id="tab-menu-close" role="menuitem" type="button">
     <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M3 13 13 3"/></svg>
     Закрыть вкладку
@@ -2098,6 +2117,12 @@ el('pal-place-right').onclick = () => { closeOverlays(false); sendValue('placeme
 el('pal-place-bottom').onclick = () => { closeOverlays(false); sendValue('placement', 'bottom'); };
 
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && tabGesture) {
+    e.preventDefault();
+    e.stopPropagation();
+    stopTabGesture();
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault();
     togglePalette();
@@ -2353,7 +2378,209 @@ el('bookmark-export').onclick = () => send('bookmarkExport');
 const tabMenu = el('tab-menu');
 const pinCommand = el('tab-menu-pin');
 const closeCommand = el('tab-menu-close');
+const earlierCommand = el('tab-menu-earlier'), laterCommand = el('tab-menu-later');
+const moveMarker = el('tab-drop-marker');
 let menuTarget = null;
+let tabOrder = [], orderKey = '', pendingTabMove = null;
+let tabGesture = null, swallowDragClick = false;
+
+const tabAxis = () => ['left','right'].includes(document.body.dataset.placement) ? 'y' : 'x';
+function orderItem(tab) {
+  return {id:tab.id, lane:tab.private === true ? 'private' :
+    tab.canPin === true && tab.pinned === true ? 'pinned' : 'regular'};
+}
+const tabOrderKey = order => order.map(t => t.id + ':' + t.lane).join(',');
+function tabSegment(id) {
+  const index = tabOrder.findIndex(t => t.id === id);
+  if (index < 0) return null;
+  let first = index, last = index;
+  const lane = tabOrder[index].lane;
+  while (first > 0 && tabOrder[first - 1].lane === lane) first--;
+  while (last + 1 < tabOrder.length && tabOrder[last + 1].lane === lane) last++;
+  return {index, first, last};
+}
+function tabNeighbor(id, step) {
+  const segment = tabSegment(id);
+  const to = segment ? segment.index + step : -1;
+  return segment && to >= segment.first && to <= segment.last ? tabOrder[to].id : null;
+}
+function planTabMove(id, targetId, position) {
+  const segment = tabSegment(id);
+  const index = tabOrder.findIndex(t => t.id === targetId);
+  if (!segment || id === targetId || index < segment.first || index > segment.last) return null;
+  const slot = index + (position === 'after' ? 1 : 0);
+  const to = slot - (segment.index < slot ? 1 : 0);
+  return to === segment.index ? null : to;
+}
+function sendTabMove(id, targetId, position, reveal = false) {
+  const to = planTabMove(id, targetId, position);
+  if (to === null) return;
+  const next = tabOrder.slice();
+  const [item] = next.splice(tabSegment(id).index,1);
+  next.splice(to,0,item);
+  pendingTabMove = {id, expected:tabOrderKey(next), reveal};
+  send('moveTab', {id, targetId, position});
+}
+function moveNeighbor(id, step) {
+  const target = tabNeighbor(id, step);
+  if (target) sendTabMove(id, target, step < 0 ? 'before' : 'after', true);
+}
+
+function rectFor(elm) {
+  const r = elm.getBoundingClientRect();
+  return {left:Math.max(0, r.left),top:Math.max(0, r.top),
+    right:Math.min(window.innerWidth || Infinity,r.right),
+    bottom:Math.min(window.innerHeight || Infinity,r.bottom)};
+}
+const inRect = (x,y,r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+const axisStart = (r,axis) => axis === 'x' ? r.left : r.top;
+const axisEnd = (r,axis) => axis === 'x' ? r.right : r.bottom;
+const clamp = (n,lo,hi) => Math.max(lo,Math.min(n,hi));
+function locateTabLane(g) {
+  const {x,y,axis,scroller,id} = g;
+  const bounds = rectFor(scroller);
+  if (!inRect(x,y,bounds)) return null;
+  const hit = document.elementFromPoint(x,y);
+  if (!hit || !scroller.contains(hit)) return null;
+  const segment = tabSegment(id);
+  if (!segment || segment.first === segment.last) return null;
+  const pos = axis === 'x' ? x : y;
+  const lane = tabOrder[segment.index].lane;
+  const prev = tabOrder[segment.first - 1], next = tabOrder[segment.last + 1];
+  // Regular and private runs share one scroller, but cannot cross one another.
+  if (lane !== 'pinned') {
+    const first = nodes.get(tabOrder[segment.first].id).row.getBoundingClientRect();
+    const last = nodes.get(tabOrder[segment.last].id).row.getBoundingClientRect();
+    if ((prev && prev.lane !== 'pinned' && pos < axisStart(first,axis)) ||
+        (next && next.lane !== 'pinned' && pos >= axisEnd(last,axis))) return null;
+  }
+  return {bounds,segment,pos};
+}
+function tabDropSlot(g) {
+  const lane = locateTabLane(g);
+  if (!lane) return null;
+  const {bounds,segment,pos} = lane;
+  const {id,axis} = g;
+  let drop = null;
+  for (let i = segment.first; i <= segment.last; i++) {
+    const peer = tabOrder[i].id;
+    if (peer === id) continue;
+    const rect = nodes.get(peer).row.getBoundingClientRect();
+    if (pos < (axisStart(rect,axis) + axisEnd(rect,axis)) / 2) {
+      drop = {targetId:peer,position:'before',rect};
+      break;
+    }
+    drop = {targetId:peer,position:'after',rect};
+  }
+  if (!drop || planTabMove(id,drop.targetId,drop.position) === null) return null;
+  return {...drop,bounds};
+}
+function updateTabMarker(g) {
+  const slot = tabDropSlot(g);
+  moveMarker.hidden = !slot;
+  if (!slot) return;
+  const {bounds, rect, position} = slot;
+  const vertical = g.axis === 'y';
+  const loc = position === 'before' ? axisStart(rect,g.axis) : axisEnd(rect,g.axis);
+  const line = clamp(loc - 1.5,axisStart(bounds,g.axis),axisEnd(bounds,g.axis) - 3);
+  const left = vertical ? Math.max(bounds.left,rect.left) : line;
+  const top = vertical ? line : Math.max(bounds.top,rect.top);
+  const width = vertical ? Math.min(bounds.right,rect.right) - left : 3;
+  const height = vertical ? 3 : Math.min(bounds.bottom,rect.bottom) - top;
+  if (width <= 0 || height <= 0) { moveMarker.hidden = true; return; }
+  moveMarker.setAttribute('style',
+    'left:'+left+'px;top:'+top+'px;width:'+width+'px;height:'+height+'px');
+}
+function stopTabGesture() {
+  const g = tabGesture;
+  if (!g) return;
+  tabGesture = null;
+  moveMarker.hidden = true;
+  delete document.body.dataset.draggingTab;
+  if (g.frame !== null) window.cancelAnimationFrame(g.frame);
+  if (g.dragging && g.button.hasPointerCapture(g.pointer)) g.button.releasePointerCapture(g.pointer);
+}
+function edgeScroll(g) {
+  const lane = locateTabLane(g);
+  if (!lane) return null;
+  const horizontal = g.axis === 'x';
+  const offset = horizontal ? 'scrollLeft' : 'scrollTop';
+  const size = horizontal ? 'scrollWidth' : 'scrollHeight';
+  const extent = horizontal ? 'clientWidth' : 'clientHeight';
+  const limit = g.scroller[size] - g.scroller[extent];
+  if (limit <= 0) return null;
+  const {bounds,pos} = lane;
+  const start = axisStart(bounds,g.axis), end = axisEnd(bounds,g.axis);
+  const edge = Math.min(24,(end-start)/2);
+  if (edge <= 0) return null;
+  const sign = pos < start + edge ? -1 : pos > end - edge ? 1 : 0;
+  const current = g.scroller[offset];
+  if (!sign || (sign < 0 && current <= 0) || (sign > 0 && current >= limit)) return null;
+  const distance = sign < 0 ? pos - start : end - pos;
+  return {offset,limit,velocity:sign * (2 + 10 * (1-distance/edge))};
+}
+function scheduleTabScroll(g) {
+  if (g.frame !== null || !edgeScroll(g)) return;
+  g.frame = window.requestAnimationFrame(now => {
+    g.frame = null;
+    if (tabGesture !== g) return;
+    // Use the latest pointer, even when it moved between scheduled frames.
+    const scrolling = edgeScroll(g);
+    if (!scrolling) { g.lastFrame = null; return; }
+    const {offset,limit,velocity} = scrolling;
+    const elapsed = g.lastFrame === null ? 16.67 : clamp(now-g.lastFrame,0,32);
+    g.lastFrame = now;
+    const before = g.scroller[offset];
+    g.scroller[offset] = clamp(before + velocity * elapsed/16.67,0,limit);
+    updateTabMarker(g);
+    if (g.scroller[offset] !== before) scheduleTabScroll(g);
+  });
+}
+function beginTabGesture(id, e) {
+  if (tabGesture || e.button !== 0 || e.ctrlKey || e.isPrimary === false ||
+      e.pointerType !== 'mouse') return;
+  const node = nodes.get(id);
+  if (!tabSegment(id) || !node?.select.setPointerCapture) return;
+  tabGesture = {id, pointer:e.pointerId, x:e.clientX, y:e.clientY,
+    startX:e.clientX, startY:e.clientY, axis:tabAxis(), button:node.select,
+    scroller:el(node.pinned ? 'pins' : 'tabstrip'), dragging:false, frame:null,lastFrame:null};
+}
+document.addEventListener('pointermove', e => {
+  const g = tabGesture;
+  if (!g || g.pointer !== e.pointerId) return;
+  if (!(e.buttons & 1)) { stopTabGesture(); return; }
+  g.x = e.clientX; g.y = e.clientY;
+  if (!g.dragging) {
+    if (Math.hypot(g.x-g.startX,g.y-g.startY) < 6) return;
+    g.dragging = true;
+    swallowDragClick = true;
+    try { g.button.setPointerCapture(g.pointer); } catch { stopTabGesture(); return; }
+    document.body.dataset.draggingTab = 'true';
+  }
+  e.preventDefault();
+  updateTabMarker(g);
+  scheduleTabScroll(g);
+}, {passive:false});
+document.addEventListener('pointerup', e => {
+  const g = tabGesture;
+  if (!g || g.pointer !== e.pointerId) return;
+  g.x = e.clientX; g.y = e.clientY;
+  const slot = g.dragging && e.button === 0 ? tabDropSlot(g) : null;
+  stopTabGesture();
+  if (slot) sendTabMove(g.id,slot.targetId,slot.position);
+});
+for (const type of ['pointercancel','lostpointercapture']) {
+  document.addEventListener(type, e => {
+    if (tabGesture?.pointer === e.pointerId) stopTabGesture();
+  });
+}
+document.addEventListener('click', e => {
+  // Only suppress the mouse click synthesized after a drag, never keyboard activation.
+  if (!swallowDragClick || e.detail === 0) return;
+  swallowDragClick = false;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 function dismissTabMenu(restore = false) {
   if (!menuTarget) return;
   const node = nodes.get(menuTarget.id);
@@ -2368,6 +2595,10 @@ function showTabMenu(id, event) {
   if (!node) return;
   dismissTabMenu();
   menuTarget = {id, pinned:node.pinned, canPin:node.canPin};
+  const canEarlier = tabNeighbor(id,-1) !== null, canLater = tabNeighbor(id,1) !== null;
+  earlierCommand.hidden = laterCommand.hidden = !canEarlier && !canLater;
+  earlierCommand.disabled = !canEarlier;
+  laterCommand.disabled = !canLater;
   node.select.setAttribute('aria-expanded','true');
   pinCommand.hidden = !node.canPin;
   el('tab-menu-label').textContent = node.pinned ? 'Открепить вкладку' : 'Закрепить вкладку';
@@ -2393,11 +2624,24 @@ closeCommand.onclick = () => {
   dismissTabMenu();
   send('closeTab',{id});
 };
+for (const [button,step] of [[earlierCommand,-1],[laterCommand,1]]) {
+  button.onclick = () => {
+    if (!menuTarget || button.disabled || button.hidden) return;
+    const {id} = menuTarget;
+    dismissTabMenu(true);
+    moveNeighbor(id,step);
+  };
+}
 tabMenu.onkeydown = e => {
   if (['ArrowDown','ArrowUp','Home','End'].includes(e.key)) {
     e.preventDefault();
-    const pin = e.key === 'Home' || (e.key !== 'End' && document.activeElement === closeCommand);
-    (pin && !pinCommand.hidden ? pinCommand : closeCommand).focus();
+    const options = [pinCommand,earlierCommand,laterCommand,closeCommand]
+      .filter(button => !button.hidden && !button.disabled);
+    const i = options.indexOf(document.activeElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? options.length-1 :
+      i < 0 ? (e.key === 'ArrowUp' ? options.length-1 : 0) :
+      (i + (e.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
+    options[next]?.focus();
   } else if (e.key === 'Escape' || e.key === 'Tab') {
     e.preventDefault();
     e.stopPropagation();
@@ -2405,6 +2649,7 @@ tabMenu.onkeydown = e => {
   }
 };
 document.addEventListener('pointerdown', e => {
+  if (e.isPrimary !== false && !tabGesture) swallowDragClick = false;
   if (menuTarget && !tabMenu.contains(e.target)) dismissTabMenu();
 }, true);
 // WebKit can blur a focused button before dispatching a click on its sibling.
@@ -2412,8 +2657,9 @@ tabMenu.onmousedown = e => e.preventDefault();
 tabMenu.onfocusout = e => {
   if (!tabMenu.contains(e.relatedTarget)) dismissTabMenu();
 };
-window.addEventListener?.('blur', () => dismissTabMenu());
-window.addEventListener?.('resize', () => dismissTabMenu());
+for (const type of ['blur','resize']) {
+  window.addEventListener?.(type, () => { dismissTabMenu(); stopTabGesture(); });
+}
 function makeTab(id) {
   const row = make('div', 'tab');
   const select = make('button', 'tabname');
@@ -2437,14 +2683,25 @@ function makeTab(id) {
   sleep.setAttribute('aria-hidden', 'true');
   select.append(icon, privateMark, text, sleep);
   select.onclick = () => send('selectTab', {id});
+  select.onpointerdown = e => beginTabGesture(id,e);
+  select.ondragstart = e => e.preventDefault();
   const close = make('button', 'tabclose');
   close.type = 'button';
   close.onclick = () => send('closeTab', {id});
   select.setAttribute('aria-haspopup','menu');
-  select.setAttribute('aria-keyshortcuts','Shift+F10');
   row.oncontextmenu = e => showTabMenu(id,e);
   select.onkeydown = e => {
-    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showTabMenu(id,e);
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      showTabMenu(id,e);
+      return;
+    }
+    if (!e.altKey || !e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing ||
+        document.activeElement !== select || tabGesture) return;
+    const keys = tabAxis() === 'x' ? ['ArrowLeft','ArrowRight'] : ['ArrowUp','ArrowDown'];
+    const index = keys.indexOf(e.key);
+    if (index < 0) return;
+    e.preventDefault();
+    if (!e.repeat) moveNeighbor(id,index === 0 ? -1 : 1);
   };
   row.append(select, close);
   return {row, select, close, image, glyph, text, sleep, privateMark, icon: null, iconInput: null};
@@ -2465,6 +2722,8 @@ function updateTab(node, tab) {
   node.select.title = (node.pinned ? 'Закреплённая вкладка: ' : privateTab ? 'Приватная вкладка: ' : '') + name + (sleeping ? ' (выгружена)' : '');
   node.select.setAttribute('aria-label', node.select.title);
   node.select.setAttribute('aria-pressed', String(selected));
+  const arrows = tabAxis() === 'x' ? ['ArrowLeft','ArrowRight'] : ['ArrowUp','ArrowDown'];
+  node.select.setAttribute('aria-keyshortcuts','Shift+F10 Alt+Shift+'+arrows.join(' Alt+Shift+'));
   node.close.title = 'Закрыть вкладку: ' + name;
   node.close.setAttribute('aria-label', node.close.title);
   node.sleep.hidden = !sleeping;
@@ -2512,6 +2771,21 @@ function renderTabs(state) {
   if (!state || state.v !== 1 || !Array.isArray(state.tabs) || !placements.has(state.placement)) return;
   const oldActive = activeId;
   const reoriented = document.body.dataset.placement !== state.placement;
+  const ids = new Set();
+  const visible = state.tabs.slice(0,128).filter(tab => {
+    if (!tab || !tabId(tab.id) || ids.has(tab.id)) return false;
+    ids.add(tab.id);
+    return true;
+  });
+  const newOrder = visible.map(orderItem);
+  const newKey = tabOrderKey(newOrder), structureChanged = newKey !== orderKey;
+  if (structureChanged || reoriented) {
+    stopTabGesture();
+    dismissTabMenu();
+  }
+  const performedMove = structureChanged && pendingTabMove?.expected === newKey && !reoriented ? pendingTabMove : null;
+  if (structureChanged || reoriented) pendingTabMove = null;
+  tabOrder = newOrder; orderKey = newKey;
   activeId = tabId(state.activeId) ? state.activeId : null;
   document.body.dataset.placement = state.placement;
   document.body.dataset.windowControls = String(state.placement === 'top' && state.windowControls === true);
@@ -2520,14 +2794,13 @@ function renderTabs(state) {
   if (state.startPage) applyStartPageUi(state.startPage);
   el('reopenTab').disabled = state.canReopen !== true;
   const list = el('tabstrip');
-  const ids = new Set();
   const pins = el('pins');
-  const focused = document.activeElement;
+  // A sibling content WebView can own native focus while this document
+  // still reports its last active element.
+  const focused = document.hasFocus() ? document.activeElement : null;
   let moved = false;
   let pinCount = 0, regularCount = 0;
-  for (const tab of state.tabs.slice(0, 128)) {
-    if (!tab || !tabId(tab.id) || ids.has(tab.id)) continue;
-    ids.add(tab.id);
+  for (const tab of visible) {
     let node = nodes.get(tab.id);
     if (!node) {
       node = makeTab(tab.id);
@@ -2553,9 +2826,24 @@ function renderTabs(state) {
     if (reoriented || oldActive !== activeId || !target ||
         target.pinned !== menuTarget.pinned || target.canPin !== menuTarget.canPin) dismissTabMenu();
   }
-  if (moved && focused?.isConnected && document.activeElement !== focused && !tabMenu.contains(focused)) focused.focus();
-  if (oldActive !== activeId || reoriented || moved) {
-    nodes.get(activeId)?.row.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  if (moved && focused?.isConnected && document.hasFocus() &&
+      document.activeElement !== focused && !tabMenu.contains(focused)) {
+    focused.focus({preventScroll:true});
+  }
+  if (performedMove && oldActive === activeId) {
+    const movedTab = nodes.get(performedMove.id);
+    if (performedMove.reveal && document.hasFocus() && document.activeElement === movedTab?.select) {
+      movedTab.row.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+    const segment = tabSegment(performedMove.id);
+    el('tab-move-status').textContent = 'Вкладка перемещена: позиция '+
+      (segment.index-segment.first+1)+' из '+(segment.last-segment.first+1)+'.';
+  } else if (oldActive !== activeId || reoriented || moved) {
+    nodes.get(activeId)?.row.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+  if (tabGesture?.dragging) {
+    updateTabMarker(tabGesture);
+    scheduleTabScroll(tabGesture);
   }
   activePrivate = state.activePrivate === true || state.tabs.some(tab => tab && tab.id === activeId && tab.private === true);
   el('private-state').hidden = !activePrivate;

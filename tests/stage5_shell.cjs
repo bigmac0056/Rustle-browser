@@ -9,7 +9,16 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname,'../crates/rustle/assets/shell.html'),'utf8');
 const script = /<script nonce="rustle-shell">([\s\S]*?)<\/script>/.exec(html)[1];
 class Element {
-  constructor(tag) { this.tag=tag; this.children=[]; this.attrs=new Map(); this.dataset={}; this.value=''; this.raw=''; }
+  constructor(tag) {
+    this.tag=tag; this.children=[]; this.attrs=new Map(); this.dataset={}; this.value=''; this.raw='';
+    this.captured=new Set(); this.scrollLeft=this.scrollTop=0; this.clientWidth=this.clientHeight=0;
+    this.scrollWidth=this.scrollHeight=0; this.reveals=0;
+  }
+  get isConnected() { return Boolean(this.staticNode || this.parent?.isConnected); }
+  contains(n) { return n === this || this.children.some(child => child.contains(n)); }
+  setPointerCapture(id) { this.captured.add(id); }
+  hasPointerCapture(id) { return this.captured.has(id); }
+  releasePointerCapture(id) { this.captured.delete(id); }
   get firstElementChild() { return this.children[0]; }
   get options() { return this.children; }
   setAttribute(k,v) { this.attrs.set(k,String(v)); }
@@ -28,26 +37,33 @@ class Element {
   set innerHTML(_) { assert.fail('No HTML insertion allowed'); }
   set href(_) { assert.fail('Stored data must not become a link'); }
   click() { if (!this.disabled && this.onclick) this.onclick(); }
-  scrollIntoView() {}
-  focus() {}
+  scrollIntoView() { this.reveals++; }
+  focus() { if (this.document) this.document.activeElement=this; }
 }
 function setup() {
   const elements = new Map(), messages = [];
   for (const m of html.matchAll(/<(\w+)\b[^>]*?\bid="([^"]+)"([^>]*)>/g)) {
-    const n=new Element(m[1]); n.id=m[2];
+    const n=new Element(m[1]); n.id=m[2]; n.staticNode=true;
     n.hidden=/\bhidden\b/.test(m[3]); n.disabled=/\bdisabled\b/.test(m[3]); elements.set(m[2],n);
   }
   const by=id=>elements.get(id);
   const allowed = new Set('button div p span option img'.split(' '));
   const events = new Map();
-  const document = {body:new Element('body'),getElementById:by,addEventListener:(evt,fn)=>events.set(evt,fn),
-    createElement(tag) { assert.ok(allowed.has(tag),'unexpected element: '+tag); return new Element(tag); },
+  const document = {body:new Element('body'),hasFocus:()=>true,getElementById:by,addEventListener:(evt,fn)=>events.set(evt,fn),
+    createElement(tag) { assert.ok(allowed.has(tag),'unexpected element: '+tag); const n=new Element(tag); n.document=document; return n; },
     createDocumentFragment:()=>new Element('fragment')};
-  const window={ipc:{postMessage:raw=>messages.push(JSON.parse(raw))}};
+  for (const n of elements.values()) n.document=document;
+  const windowEvents=new Map(), frames=new Map();
+  let frame=0;
+  const window={ipc:{postMessage:raw=>messages.push(JSON.parse(raw))},innerWidth:680,innerHeight:480,
+    addEventListener:(evt,fn)=>windowEvents.set(evt,fn),
+    requestAnimationFrame(fn) { frames.set(++frame,fn); return frame; },
+    cancelAnimationFrame(id) { frames.delete(id); }
+  };
   vm.runInNewContext(script,{window,document,URL,atob},{filename:'shell.html',timeout:1500});
   assert.deepEqual(messages.pop(),{v:1,action:'ready'});
   const ui=window.rustleUi, click=id=>by(id).click();
-  return {document,ui,by,click,messages,events,last:()=>messages.at(-1)};
+  return {document,ui,by,click,messages,events,windowEvents,frames,last:()=>messages.at(-1)};
 }
 test('content navigation updates the stale focused address but preserves active typing',()=>{
   const {ui,by,document}=setup();
@@ -381,5 +397,279 @@ test('private and ineligible tabs can only close, and Escape cancels the menu',(
     row.oncontextmenu(event);
     click('tab-menu-close');
     assert.deepEqual(last(),{v:1,action:'closeTab',id:'1'});
+  }
+});
+
+function reorderFixture(placement, tabs) {
+  const context=setup();
+  const {ui,by,document,events,frames}=context;
+  const vertical=placement==='left'||placement==='right';
+  const box=(x,y,w,h)=>({left:x,right:x+w,top:y,bottom:y+h});
+  const pins=by('pins'), regular=by('tabstrip');
+  const draw=(container,area) => {
+    container.getBoundingClientRect=()=>area;
+    container.clientWidth=area.right-area.left;container.clientHeight=area.bottom-area.top;
+    container.children.forEach((row,i) => {
+      row.getBoundingClientRect=()=>vertical
+        ? box(area.left,area.top+i*28-container.scrollTop,110,26)
+        : box(area.left+i*64-container.scrollLeft,area.top,60,26);
+    });
+    container.scrollWidth=vertical ? container.clientWidth : container.children.length*64;
+    container.scrollHeight=vertical ? container.children.length*28 : container.clientHeight;
+  };
+  function show(order=tabs, nextPlacement=placement) {
+    ui.tabs(snapshot(tabs[0].id,order,{placement:nextPlacement}));
+    draw(pins,vertical ? box(8,25,110,65) : box(8,25,120,26));
+    draw(regular,vertical ? box(8,102,110,110) : box(135,25,180,26));
+    document.elementFromPoint=(x,y)=>[pins,regular].find(lane=>{
+      const r=lane.getBoundingClientRect();
+      return !lane.hidden && x>=r.left && x<r.right && y>=r.top && y<r.bottom;
+    }) || by('newTab');
+  }
+  function evt(x,y,props={}) {
+    return {clientX:x,clientY:y,button:0,buttons:1,pointerId:5,pointerType:'mouse',isPrimary:true,
+      preventDefault(){this.prevented=true;},stopPropagation(){},stopImmediatePropagation(){this.stopped=true;},
+      ...props};
+  }
+  const point=(el,pos=.5)=>{
+    const r=el.getBoundingClientRect();
+    return [r.left+(r.right-r.left)*(vertical?.5:pos),r.top+(r.bottom-r.top)*(vertical?pos:.5)];
+  };
+  function start(row,props) {
+    const e=evt(...point(row),{target:row.children[0],...props});
+    events.get('pointerdown')(e);
+    row.children[0].onpointerdown(e);
+    by('tabsrow').onpointerdown(e);
+  }
+  function pointer(type,at,props) { events.get(type)(evt(...at,props)); }
+  function mouseClick(row) {
+    const e=evt(...point(row),{detail:1});
+    events.get('click')(e);
+    if (!e.stopped) row.children[0].click();
+    return e;
+  }
+  let frameTime=0;
+  function runFrames(count) {
+    for (let i=0;i<count && frames.size;i++) {
+      const [id,cb]=frames.entries().next().value;
+      frames.delete(id);
+      frameTime+=16.67;
+      cb(frameTime);
+    }
+  }
+  show();
+  return {...context,pins,regular,show,start,pointer,point,mouseClick,runFrames,evt};
+}
+const normalTabs = ['1','2','3'].map(id=>({id,title:'Tab '+id,canPin:true}));
+const moved=(id,targetId,position)=>({v:1,action:'moveTab',id,targetId,position});
+
+test('drag uses each orientation, shows one slot, commits one move, and preserves original selection',()=>{
+  for (const placement of ['top','bottom','left','right']) {
+    const {show,regular,by,start,pointer,point,mouseClick,messages,last}=reorderFixture(placement,normalTabs);
+    const [one,two,three]=regular.children;
+    start(one);
+    pointer('pointermove',point(three,.67));
+    assert.equal(by('tab-drop-marker').hidden,false,placement);
+    assert.match(by('tab-drop-marker').attrs.get('style'),
+      placement==='left'||placement==='right' ? /height:3px/ : /width:3px/);
+    assert.equal(one.children[0].hasPointerCapture(5),true);
+    assert.deepEqual(regular.children,[one,two,three]);
+    assert.equal(messages.length,0,placement);
+    pointer('pointerup',point(three,.67));
+    assert.deepEqual(last(),moved('1','3','after'),placement);
+    assert.equal(by('tab-drop-marker').hidden,true);
+    assert.equal(mouseClick(one).stopped,true);
+    assert.equal(messages.length,1);
+    assert.equal(one.children[0].hasPointerCapture(5),false);
+    show([normalTabs[1],normalTabs[2],normalTabs[0]]);
+    assert.deepEqual(regular.children,[two,three,one]);
+    assert.equal(one.children[0].attrs.get('aria-pressed'),'true');
+    assert.match(by('tab-move-status').textContent,/позиция 3 из 3/);
+  }
+});
+
+test('short press stays selection, no-op and outside release never select or move after a drag',()=>{
+  const {regular,by,start,pointer,point,mouseClick,messages,last}=reorderFixture('top',normalTabs);
+  const [one,two]=regular.children;
+  start(two);
+  const [x,y]=point(two);
+  pointer('pointermove',[x+3,y]);
+  pointer('pointerup',[x+3,y]);
+  mouseClick(two);
+  assert.deepEqual(last(),{v:1,action:'selectTab',id:'2'});
+  start(one);
+  pointer('pointermove',point(two,.25));
+  assert.equal(by('tab-drop-marker').hidden,true);
+  pointer('pointerup',point(two,.25));
+  assert.equal(mouseClick(one).stopped,true);
+  for (const p of [[400,38],[30,15]]) {
+    start(one);
+    pointer('pointermove',point(two,.8));
+    pointer('pointerup',p);
+    assert.equal(mouseClick(one).stopped,true);
+  }
+  assert.equal(messages.length,1);
+  by('newTab').click(); assert.deepEqual(last(),{v:1,action:'newTab'});
+  two.children[1].click(); assert.deepEqual(last(),{v:1,action:'closeTab',id:'2'});
+});
+
+test('drag and keyboard respect pinned, private and contiguous regular ranges',()=>{
+  const pin={id:'8',title:'Pin',canPin:true,pinned:true};
+  const privacy={id:'2',title:'Private',private:true};
+  const {regular,pins,by,start,pointer,point,mouseClick,messages}=reorderFixture('top',
+    [pin, normalTabs[0],privacy,normalTabs[2]]);
+  const [one,guard,three]=regular.children;
+  for (const [origin,destination] of [[one,three],[one,guard],[three,pins.children[0]],[pins.children[0],one]]) {
+    start(origin);
+    pointer('pointermove',point(destination,.6));
+    assert.equal(by('tab-drop-marker').hidden,true);
+    pointer('pointerup',point(destination,.6));
+    assert.equal(mouseClick(origin).stopped,true);
+  }
+  one.children[0].focus();
+  one.children[0].onkeydown({key:'ArrowRight',altKey:true,shiftKey:true,preventDefault(){}});
+  assert.equal(messages.length,0);
+});
+
+test('cosmetic updates do not cancel; target updates, resize, blur, Escape and loss of capture do',()=>{
+  const {show,regular,by,start,pointer,point,mouseClick,messages,last,events,windowEvents,evt}=reorderFixture('top',normalTabs);
+  let [one,,three]=regular.children;
+  start(one);
+  pointer('pointermove',point(three,.67));
+  show(normalTabs.map(t=>({...t,title:t.title+' loading',unloaded:true})));
+  assert.equal(by('tab-drop-marker').hidden,false);
+  pointer('pointerup',point(three,.67));
+  assert.deepEqual(last(),moved('1','3','after'));
+  mouseClick(one);
+  for (const cancel of [
+    ()=>show([normalTabs[0],normalTabs[2]]),
+    ()=>show([normalTabs[0],normalTabs[1]]),
+    ()=>show([normalTabs[0],normalTabs[2],normalTabs[1]]),
+    ()=>show(normalTabs,'left'),
+    ()=>windowEvents.get('resize')(),
+    ()=>windowEvents.get('blur')(),
+    ()=>pointer('pointercancel',point(three)),
+    ()=>pointer('lostpointercapture',point(three)),
+    ()=>events.get('keydown')(evt(0,0,{key:'Escape'}))
+  ]) {
+    show(); [one,,three]=regular.children;
+    const dest=point(three,.67);
+    start(one);
+    pointer('pointermove',dest);
+    cancel();
+    assert.equal(by('tab-drop-marker').hidden,true);
+    pointer('pointerup',dest);
+    assert.equal(mouseClick(one).stopped,true);
+  }
+  assert.equal(messages.length,1);
+});
+
+test('edge autoscroll updates the insertion slot without new pointer moves, and stops on escape',()=>{
+  for (const [placement,pinned] of [['top',false],['left',true]]) {
+    const tabs=Array.from({length:8},(_,i)=>({id:String(i+1),title:'Tab '+i,canPin:true,pinned}));
+    const {regular,pins,by,start,pointer,runFrames,frames,events,evt,messages}=reorderFixture(placement,tabs);
+    const lane=pinned?pins:regular, other=pinned?regular:pins;
+    start(lane.children[0]);
+    const dropAt=pinned?[50,87]:[311,38];
+    pointer('pointermove',dropAt);
+    const marker=by('tab-drop-marker');
+    assert.equal(marker.hidden,false);
+    for (let i=0;i<10;i++) {
+      pointer('pointermove',dropAt);
+      runFrames(1);
+    }
+    assert.ok((pinned?lane.scrollTop:lane.scrollLeft)>10);
+    const still=pinned?lane.scrollTop:lane.scrollLeft;
+    runFrames(3);
+    assert.ok((pinned?lane.scrollTop:lane.scrollLeft)>still);
+    assert.equal(other.scrollLeft+other.scrollTop,0);
+    pointer('pointerup',dropAt);
+    assert.equal(messages.length,1);
+    assert.ok(Number(messages[0].targetId)>(pinned?3:4));
+    lane.scrollLeft=lane.scrollTop=0;
+    start(lane.children[0]);
+    pointer('pointermove',dropAt);
+    assert.equal(frames.size,1);
+    events.get('keydown')(evt(0,0,{key:'Escape'}));
+    assert.equal(frames.size,0);
+    assert.equal(marker.hidden,true);
+    assert.equal(messages.length,1);
+  }
+});
+
+test('focused tab keyboard moves once on the layout axis and context menu exposes both directions',()=>{
+  const {regular,by,show,last,messages,evt}=reorderFixture('left',normalTabs);
+  const [one,two,three]=regular.children;
+  two.children[0].focus();
+  const key=(k,extra={})=>two.children[0].onkeydown(evt(0,0,{key:k,altKey:true,shiftKey:true,...extra}));
+  key('ArrowLeft'); key('ArrowDown',{repeat:true});
+  assert.equal(messages.length,0);
+  key('ArrowDown');
+  assert.deepEqual(last(),moved('2','3','after'));
+  show([normalTabs[0],normalTabs[2],normalTabs[1]]);
+  assert.deepEqual(regular.children,[one,three,two]);
+  assert.equal(two.children[0].attrs.get('aria-pressed'),'false');
+  assert.match(two.children[0].attrs.get('aria-keyshortcuts'),/Alt\+Shift\+ArrowDown/);
+  assert.equal(two.reveals,1);
+  two.children[0].onkeydown(evt(0,0,{key:'F10',shiftKey:true}));
+  assert.equal(by('tab-menu').hidden,false);
+  assert.equal(by('tab-menu-earlier').disabled,false);
+  assert.equal(by('tab-menu-later').disabled,true);
+  by('tab-menu').onkeydown(evt(0,0,{key:'ArrowDown'}));
+  by('tab-menu-earlier').click();
+  assert.deepEqual(last(),moved('2','3','before'));
+  assert.equal(by('tab-menu').hidden,true);
+});
+
+test('two pinned or two adjacent private tabs can move; non-primary and contextual gestures do not start',()=>{
+  const pins=[8,9].map(id=>({id:String(id),title:'Pinned',pinned:true,canPin:true}));
+  const privateTabs=[5,6].map(id=>({id:String(id),title:'Private',private:true}));
+  const {pins:shelf,regular,show,by,start,pointer,point,mouseClick,messages,last}=reorderFixture('top',
+    [...pins,normalTabs[0],...privateTabs,normalTabs[2]]);
+  const [first,second]=shelf.children;
+  for (const props of [{button:1},{ctrlKey:true},{pointerType:'touch'},{isPrimary:false}]) {
+    start(first,props);
+    pointer('pointermove',point(second,.67));
+    pointer('pointerup',point(second,.67));
+    assert.equal(by('tab-drop-marker').hidden,true);
+  }
+  assert.equal(messages.length,0);
+  for (const [source,target,expected] of [
+    [first,second,moved('8','9','after')],[regular.children[1],regular.children[2],moved('5','6','after')]
+  ]) {
+    start(source);
+    pointer('pointermove',point(target,.67));
+    pointer('pointerup',point(target,.67));
+    assert.deepEqual(last(),expected);
+    assert.equal(mouseClick(source).stopped,true);
+  }
+  assert.equal(messages.length,2);
+  show([pins[1],pins[0],normalTabs[0],privateTabs[1],privateTabs[0],normalTabs[2]]);
+  assert.deepEqual(shelf.children,[second,first]);
+  assert.equal(first.children[0].attrs.get('aria-pressed'),'true');
+});
+
+test('authoritative order preserves legitimate shell focus and never restores stale focus from content',()=>{
+  for (const hasFocus of [true,false]) {
+    const {document,regular,show,by}=reorderFixture('top',normalTabs);
+    const [, , three]=regular.children, button=three.children[0];
+    const address=by('address');
+    address.value='do not touch the address draft';
+    document.activeElement=button;
+    document.hasFocus=()=>hasFocus;
+    const calls=[];
+    button.focus=(opts)=>{ calls.push(opts?.preventScroll); document.activeElement=button; };
+    const insert=regular.insertBefore.bind(regular);
+    regular.insertBefore=(node,before)=>{
+      // Simulate WebKit dropping the moved element's DOM focus. If another
+      // native child owns focus, the previous activeElement is only stale.
+      if (node===three) document.activeElement=document.body;
+      insert(node,before);
+    };
+    show([normalTabs[2],normalTabs[0],normalTabs[1]]);
+    assert.deepEqual(calls,hasFocus?[true]:[]);
+    assert.equal(document.activeElement,hasFocus?button:document.body);
+    assert.equal(address.value,'do not touch the address draft');
+    assert.equal(regular.children[1].children[0].attrs.get('aria-pressed'),'true');
   }
 });
