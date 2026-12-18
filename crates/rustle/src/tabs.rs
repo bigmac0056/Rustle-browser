@@ -159,6 +159,43 @@ fn canonical_tab_id(s: &str) -> Option<u64> {
         .flatten()
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SelectAction {
+    SelectTab,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SelectSource {
+    Palette,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaletteSelectWire {
+    v: u8,
+    action: SelectAction,
+    id: String,
+    source: SelectSource,
+}
+
+pub(crate) fn palette_selection(body: &str, tabs: &[Tab], active_private: bool) -> Option<u64> {
+    let PaletteSelectWire {
+        v: 1,
+        action: SelectAction::SelectTab,
+        id,
+        source: SelectSource::Palette,
+    } = serde_json::from_str(body).ok()?
+    else {
+        return None;
+    };
+    let id = canonical_tab_id(&id)?;
+    tabs.iter()
+        .any(|tab| tab.id == id && tab.private == active_private)
+        .then_some(id)
+}
+
 impl TabMove {
     pub(crate) fn parse(body: &str) -> Option<Self> {
         // Parse from the original JSON so duplicate fields are rejected too.
@@ -268,6 +305,65 @@ mod tests {
 
     fn order(tabs: &[super::Tab]) -> Vec<u64> {
         tabs.iter().map(|tab| tab.id).collect()
+    }
+
+    #[test]
+    fn palette_select_accepts_only_live_canonical_ids_in_the_current_privacy_mode() {
+        use super::palette_selection;
+        use serde_json::{Value, json};
+
+        let mut rows = vec![tab(2, false, false), tab(3, true, false)];
+        let packet = |id: Value| json!({"v":1,"action":"selectTab","id":id,"source":"palette"});
+        let normal = packet(json!("2"));
+        let private = packet(json!("3"));
+        assert_eq!(
+            palette_selection(&normal.to_string(), &rows, false),
+            Some(2)
+        );
+        assert_eq!(palette_selection(&normal.to_string(), &rows, true), None);
+        assert_eq!(palette_selection(&private.to_string(), &rows, false), None);
+        assert_eq!(
+            palette_selection(&private.to_string(), &rows, true),
+            Some(3)
+        );
+
+        for id in [
+            json!(2),
+            json!(""),
+            json!("0"),
+            json!("02"),
+            json!("+2"),
+            json!("٢"),
+            json!("18446744073709551616"),
+            json!("999"),
+            Value::Null,
+        ] {
+            assert_eq!(
+                palette_selection(&packet(id).to_string(), &rows, false),
+                None
+            );
+        }
+        for (key, value) in [
+            ("source", json!("test")),
+            ("source", Value::Null),
+            ("source", json!(1)),
+            ("query", json!("secret text")),
+            ("v", json!(2)),
+            ("action", json!("closeTab")),
+        ] {
+            let mut bad = normal.clone();
+            bad[key] = value;
+            assert_eq!(palette_selection(&bad.to_string(), &rows, false), None);
+        }
+        for malformed in [
+            r#"{"v":1,"action":"selectTab","id":"2"}"#,
+            r#"{"v":1,"action":"selectTab","id":"3","id":"2","source":"palette"}"#,
+            r#"{"v":1,"action":"selectTab","id":"2","source":"test","source":"palette"}"#,
+        ] {
+            assert_eq!(palette_selection(malformed, &rows, false), None);
+        }
+        rows.remove(0);
+        assert_eq!(palette_selection(&normal.to_string(), &rows, false), None);
     }
 
     #[test]

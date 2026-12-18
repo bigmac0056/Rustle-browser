@@ -10,6 +10,7 @@ use tao::{event_loop::EventLoopBuilder, window::Window};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     FocusAddress,
+    TabPalette,
     Find,
     Reload,
     Back,
@@ -58,6 +59,23 @@ pub fn configure_event_loop<T: 'static>(_builder: &mut EventLoopBuilder<T>) {
     }
 }
 
+pub fn palette_window_active(window: &Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        // Tao's is_focused requires the parent HWND to have keyboard focus.
+        // A WebView2 child can own that focus while our top-level window still
+        // owns the foreground. Do not redirect input to any other window.
+        // SAFETY: this only compares a live HWND to a synchronous OS result.
+        unsafe { GetForegroundWindow() == window.hwnd() as *mut _ }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.is_focused()
+    }
+}
+
 pub struct NativeUi {
     // Retain menu backend/HACCEL throughout the event loop.
     _menu: Menu,
@@ -80,6 +98,12 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
             Code::KeyT,
         ),
         Action::FocusAddress => ("address", "Адресная строка", CMD_OR_CTRL, Code::KeyL),
+        Action::TabPalette => (
+            "tabPalette",
+            "Поиск открытых вкладок…",
+            CMD_OR_CTRL,
+            Code::KeyK,
+        ),
         Action::Find => ("find", "Найти на странице…", CMD_OR_CTRL, Code::KeyF),
         Action::Reload => ("reload", "Обновить страницу", CMD_OR_CTRL, Code::KeyR),
         #[cfg(target_os = "macos")]
@@ -122,6 +146,7 @@ const ACTIONS: &[Action] = &[
     Action::CloseTab,
     Action::ReopenTab,
     Action::FocusAddress,
+    Action::TabPalette,
     Action::Back,
     Action::Forward,
     Action::Reload,
@@ -296,6 +321,7 @@ pub fn wire_webview_accelerators(
             return Ok(());
         }
         let Some(code) = (match key {
+            0x4b => Some(Code::KeyK),
             0x4c => Some(Code::KeyL),
             0x46 => Some(Code::KeyF),
             0x52 => Some(Code::KeyR),

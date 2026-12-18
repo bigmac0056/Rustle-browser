@@ -61,6 +61,7 @@ enum Message {
     #[cfg(target_os = "macos")]
     BlockerEstimate(blocker::EstimateToken, usize),
     Native(Action),
+    PaletteOpened(u64, bool),
     #[cfg(target_os = "windows")]
     NativeFrom(ViewKey, Action),
     Popup(ViewKey, String),
@@ -279,6 +280,10 @@ fn run() -> AppResult<()> {
                     event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                     ..
                 } => app.window_resized()?,
+                Event::WindowEvent {
+                    event: WindowEvent::Focused(false),
+                    ..
+                } => app.palette_window_lost_focus(),
                 Event::UserEvent(m) => {
                     if let Err(e) = app.message(&m) {
                         if testing {

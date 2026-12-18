@@ -6,9 +6,12 @@ use crate::{
     backend::{self, WryEngine, WryView},
     blocker::Blocker,
     downloads::Downloads,
-    native_ui::{Action, NativeUi},
+    native_ui::{Action, NativeUi, palette_window_active},
     storage::{self, BrowserStore, Config, Session, SessionTab, SitePrefs, Skin},
-    tabs::{ABOUT, CALLBACK_TIMEOUT, Pending, Tab, TabMove, ViewKey, clip_title, safe_scroll},
+    tabs::{
+        ABOUT, CALLBACK_TIMEOUT, Pending, Tab, TabMove, ViewKey, clip_title, palette_selection,
+        safe_scroll,
+    },
     view::NavigationView,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -61,6 +64,13 @@ struct StartCheck {
     target: u64,
     focus: bool,
     since: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct PaletteFocus {
+    serial: u64,
+    key: ViewKey,
+    started: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -147,6 +157,8 @@ pub struct App {
     closed: Vec<SessionTab>,
     proxy: EventLoopProxy<Message>,
     find_revision: u64,
+    palette_serial: u64,
+    palette_focus: Option<PaletteFocus>,
     poll_stamp: u64,
     pub shell_ready: bool,
     last_page: Option<PageUi>,
@@ -187,6 +199,32 @@ fn host(url: &str) -> Option<String> {
     }
     crate::storage::normalized_host(url)
 }
+
+fn palette_host(t: &Tab, active_private: bool) -> Option<String> {
+    let raw = t.url();
+    if t.private != active_private || raw.len() > 16384 {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let domain = url.host_str()?.trim_end_matches('.');
+    // URL's canonical host (IDNs remain ASCII), never title, credentials,
+    // port, pathname, parameters or fragment. Fail closed on strange hosts.
+    let safe = if let Some(ip) = domain.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        domain.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_')
+        })
+    };
+    (!domain.is_empty() && domain.len() <= 253 && safe).then(|| domain.to_owned())
+}
+
 fn start_html<'a>(
     cache: &'a OnceCell<String>,
     config: &Config,
@@ -421,6 +459,8 @@ impl App {
             closed: saved.closed,
             proxy,
             find_revision: 0,
+            palette_serial: 0,
+            palette_focus: None,
             poll_stamp: 0,
             shell_ready: false,
             last_page: None,
@@ -709,6 +749,9 @@ impl App {
                 };
                 if let Some(icon) = &t.icon {
                     entry["icon"] = json!(icon);
+                }
+                if let Some(domain) = palette_host(t, current.private) {
+                    entry["searchHost"] = json!(domain);
                 }
                 entry
             })
@@ -1161,6 +1204,7 @@ impl App {
             self.load(id)?;
         }
         if self.active != id {
+            self.cancel_palette_focus();
             self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
             let old = self.current();
             let pending = &mut self.tabs[old];
@@ -1377,7 +1421,73 @@ impl App {
         }
         Ok(())
     }
+    fn cancel_palette_focus(&mut self) {
+        self.palette_focus = None;
+    }
+
+    pub fn palette_window_lost_focus(&mut self) {
+        if !palette_window_active(&self.window) {
+            self.cancel_palette_focus();
+        }
+    }
+
+    fn toggle_palette(&mut self) -> AppResult<()> {
+        if !self.shell_ready
+            || !self.accept_focus
+            || self.memory
+            || !palette_window_active(&self.window)
+        {
+            return Ok(());
+        }
+        if self
+            .palette_focus
+            .is_some_and(|p| p.started.elapsed() < CALLBACK_TIMEOUT)
+        {
+            return Ok(());
+        }
+        self.palette_serial = self.palette_serial.wrapping_add(1);
+        let serial = self.palette_serial;
+        let proxy = self.proxy.clone();
+        let key = self.tabs[self.current()].key();
+        // Measure the Shell's previous DOM focus before the native focus moves.
+        // Only an exact boolean true opens; false, other values and old replies
+        // must never reclaim focus. The callback does not retain a WebView.
+        self.shell.evaluate_script_with_callback(
+            "window.rustleUi?.togglePalette?.()",
+            move |answer| {
+                let _ = proxy.send_event(Message::PaletteOpened(serial, answer == "true"));
+            },
+        )?;
+        self.palette_focus = Some(PaletteFocus {
+            serial,
+            key,
+            started: Instant::now(),
+        });
+        Ok(())
+    }
+
+    fn palette_opened(&mut self, serial: u64, opening: bool) -> AppResult<()> {
+        let Some(pending) = self.palette_focus.filter(|p| p.serial == serial) else {
+            return Ok(());
+        };
+        self.cancel_palette_focus();
+        if opening
+            && pending.started.elapsed() < CALLBACK_TIMEOUT
+            && pending.key.id == self.active
+            && self.key_index(pending.key).is_some()
+            && palette_window_active(&self.window)
+            && self.accept_focus
+        {
+            self.shell.focus()?;
+            self.shell_js("window.rustleUi?.focus('palette')")?;
+        }
+        Ok(())
+    }
+
     pub fn native(&mut self, a: Action) -> AppResult<()> {
+        if a != Action::TabPalette {
+            self.cancel_palette_focus();
+        }
         if matches!(a, Action::FocusAddress | Action::Find) {
             self.set_appearance(false)?;
         }
@@ -1393,6 +1503,7 @@ impl App {
                     "window.rustleUi?.focus('address')"
                 })?;
             }
+            Action::TabPalette => self.toggle_palette()?,
             Action::Back => {
                 if self.content().can_go_back()? {
                     self.ai_navigation();
@@ -1542,7 +1653,10 @@ impl App {
             "back" => self.native(Action::Back)?,
             "forward" => self.native(Action::Forward)?,
             "downloads" => self.native(Action::Downloads)?,
-            "focusContent" => self.focus_content()?,
+            "focusContent" => {
+                self.cancel_palette_focus();
+                self.focus_content()?;
+            }
             "find" => self.find(value, 0)?,
             "next" => self.find(value, 1)?,
             "prev" => self.find(value, -1)?,
@@ -1571,7 +1685,15 @@ impl App {
             "bookmarkExport" => self.pick_library_file(library::Transfer::Export)?,
             "reopenTab" => self.native(Action::ReopenTab)?,
             "selectTab" => {
+                // Only a palette activation is scoped to the current privacy
+                // mode. Leaving source out keeps existing tab strip navigation.
+                let id = if obj.get("source").is_none() {
+                    id
+                } else {
+                    palette_selection(body, &self.tabs, self.in_private())
+                };
                 if let Some(id) = id {
+                    self.cancel_palette_focus();
                     self.select(id, false)?;
                 }
             }
@@ -2234,6 +2356,7 @@ impl App {
                 }
             }
             Message::Native(a) => self.native(*a)?,
+            Message::PaletteOpened(serial, opening) => self.palette_opened(*serial, *opening)?,
             #[cfg(target_os = "windows")]
             Message::NativeFrom(k, a) if k.id == self.active && self.key_index(*k).is_some() => {
                 self.native(*a)?
@@ -2298,6 +2421,46 @@ fn apply_blocker(blocker: &Blocker, cfg: &Config, view: &mut WryView) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn palette_host_is_bare_canonical_and_mode_scoped() {
+        use super::{SessionTab, Tab, palette_host};
+
+        let row = |url: &str, private| {
+            let mut t = Tab::new(
+                1,
+                SessionTab {
+                    url: Some(url.into()),
+                    ..Default::default()
+                },
+            );
+            t.private = private;
+            t
+        };
+        for (url, want) in [
+            (
+                "https://EXAMPLE.org.:1234/private/path?secret=x#part",
+                Some("example.org"),
+            ),
+            ("http://bücher.example/page", Some("xn--bcher-kva.example")),
+            ("http://[2001:db8::7]:4321/", Some("[2001:db8::7]")),
+            ("http://127.0.0.1:8000/", Some("127.0.0.1")),
+            ("file:///tmp/private", None),
+            ("about:blank", None),
+            ("https://name:password@example.org/", None),
+            ("https://example.org%2fsecret/", None),
+        ] {
+            let normal = row(url, false);
+            let private = row(url, true);
+            assert_eq!(palette_host(&normal, false).as_deref(), want, "{url}");
+            assert_eq!(palette_host(&private, true).as_deref(), want, "{url}");
+            assert!(palette_host(&private, false).is_none(), "{url}");
+            assert!(palette_host(&normal, true).is_none(), "{url}");
+        }
+        let label = "a".repeat(63);
+        let too_long = format!("https://{label}.{label}.{label}.{label}/");
+        assert!(palette_host(&row(&too_long, false), false).is_none());
+    }
+
     use super::*;
     #[test]
     fn site_symbols_use_exact_domains() {
