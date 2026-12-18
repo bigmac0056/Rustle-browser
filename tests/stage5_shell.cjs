@@ -975,6 +975,42 @@ test('tab context creates a named/color group only on valid submit; IME, whitesp
   assert.equal(messages.length,1);
 });
 
+test('grouped tabs cannot create another group even if the menu control is forged; regrouping invalidates a queued create',()=>{
+  const {ui,by,click,messages,last}=setup(), strip=by('tabstrip');
+  const g=record('11');
+  const show=tab=>ui.tabs(snapshot('1',[gt('1'),tab],modelGroups(g)));
+  show(gt('2','11'));
+  const tab=tabsOf(strip)[1], create=by('tab-group-create'), editor=by('group-editor');
+  tab.getBoundingClientRect=()=>({left:120,bottom:64});
+  tab.oncontextmenu(actionKey());
+  assert.equal(create.hidden,true);
+  assert.equal(create.disabled,true);
+  assert.equal(by('tab-group-extract').hidden,false);
+  create.hidden=false;
+  create.disabled=false;
+  click('tab-group-create');
+  assert.equal(editor.hidden,true);
+  assert.equal(messages.length,0);
+  show(gt('2'));
+  tab.oncontextmenu(actionKey());
+  assert.equal(create.hidden,false);
+  assert.equal(create.disabled,false);
+  click('tab-group-create');
+  assert.equal(editor.hidden,false);
+  by('group-name').value='Queued';
+  const submit=editor.onsubmit;
+  show(gt('2','11'));
+  assert.equal(editor.hidden,true);
+  assert.equal(by('group-name').value,'');
+  submit(actionKey('Enter'));
+  assert.equal(messages.length,0);
+  show(gt('2'));
+  tab.oncontextmenu(actionKey());
+  click('tab-group-create');
+  by('group-name').value='New group';
+  submit(actionKey('Enter'));
+  assert.deepEqual(last(),groupOp('create',{tabId:'2',name:'New group',color:'blue'}));
+});
 test('group menu edits exact fields or removes group only, and Escape restores a focused collapse button',()=>{
   const {ui,by,click,document,messages,last}=setup(), strip=by('tabstrip');
   const g=record('11','Имя');

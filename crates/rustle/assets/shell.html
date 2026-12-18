@@ -2749,6 +2749,7 @@ function orderItem(tab, privateMode, nextGroups) {
 }
 const tabOrderKey = order => order.map(t => t.id + ':' + t.lane + ':' + (t.group || '')).join(',');
 const orderFor = id => tabOrder.find(t => t.id === id);
+const canCreateGroup = item => item?.eligible === true && item.group === null;
 const groupCommand = (op, fields) => send('tabGroup',{op,...fields});
 function sendGroupPlace(id, group, targetId, position) {
   const from = orderFor(id);
@@ -3048,7 +3049,7 @@ function showTabMenu(id, event) {
   laterCommand.disabled = !canLater;
   pinCommand.hidden = !node.canPin;
   closeCommand.hidden = false;
-  groupCreate.hidden = !item.eligible;
+  groupCreate.hidden = groupCreate.disabled = !canCreateGroup(item);
   groupExtract.hidden = !item.eligible || item.group === null;
   groupEdit.hidden = groupRemove.hidden = true;
   el('tab-menu-label').textContent = node.pinned ? 'Открепить вкладку' : 'Закрепить вкладку';
@@ -3110,7 +3111,7 @@ for (const [button,step] of [[earlierCommand,-1],[laterCommand,1]]) {
   };
 }
 groupCreate.onclick = () => {
-  if (menuTarget?.kind === 'tab' && orderFor(menuTarget.id)?.eligible) showGroupEditor(menuTarget);
+  if (menuTarget?.kind === 'tab' && canCreateGroup(orderFor(menuTarget.id))) showGroupEditor(menuTarget);
 };
 groupExtract.onclick = () => {
   if (menuTarget?.kind !== 'tab' || groupExtract.hidden) return;
@@ -3129,7 +3130,8 @@ groupRemove.onclick = () => {
 };
 function showGroupEditor(target) {
   const group = target.kind === 'group' ? groups.get(target.id) : null;
-  if (target.kind === 'group' && !group) return;
+  if ((target.kind === 'group' && !group) ||
+      (target.kind === 'tab' && !canCreateGroup(orderFor(target.id)))) return;
   dismissTabMenu();
   editorTarget = {...target,currentName:group?.name ?? '',currentColor:group?.color ?? 'blue'};
   groupNameInput.value = editorTarget.currentName;
@@ -3166,7 +3168,7 @@ groupEditor.onsubmit = event => {
     return;
   }
   const target = editorTarget;
-  if (target.kind === 'tab' && orderFor(target.id)?.eligible) {
+  if (target.kind === 'tab' && canCreateGroup(orderFor(target.id))) {
     dismissGroupEditor(true);
     groupCommand('create',{tabId:target.id,name,color});
   } else if (target.kind === 'group' && groups.has(target.id)) {
@@ -3396,7 +3398,8 @@ function renderTabs(state) {
     dismissTabMenu();
   }
   const editingGroup = editorTarget?.kind === 'group' ? nextGroups.get(editorTarget.id) : null;
-  if (editorTarget && (structuresChanged || reoriented || oldActive !== nextActive ||
+  const lostCreateSource = editorTarget?.kind === 'tab' && !canCreateGroup(newOrder.find(item => item.id === editorTarget.id));
+  if (editorTarget && (lostCreateSource || structuresChanged || reoriented || oldActive !== nextActive ||
       (editingGroup && (editingGroup.name !== editorTarget.currentName || editingGroup.color !== editorTarget.currentColor)))) {
     transientCancelled ||= Boolean(focused && groupEditor.contains(focused));
     dismissGroupEditor();
