@@ -7,10 +7,11 @@ use crate::{
     blocker::Blocker,
     downloads::Downloads,
     native_ui::{Action, NativeUi, palette_window_active},
-    storage::{self, BrowserStore, Config, Session, SessionTab, SitePrefs, Skin},
+    storage::{self, BrowserStore, Config, NormalGroups, Session, SessionTab, SitePrefs, Skin},
     tabs::{
-        ABOUT, CALLBACK_TIMEOUT, Pending, Tab, TabMove, ViewKey, clip_title, palette_selection,
-        safe_scroll,
+        ABOUT, CALLBACK_TIMEOUT, Pending, Tab, TabMove, ViewKey, clip_title,
+        groups::{GroupCommand, Groups, end_of_group},
+        palette_selection, safe_scroll,
     },
     view::NavigationView,
 };
@@ -147,6 +148,7 @@ pub struct App {
     review_available: Option<bool>,
     pub shell: WryView,
     tabs: Vec<Tab>,
+    groups: Groups,
     pub window: Window,
     pub downloads: Rc<RefCell<Downloads>>,
     active: u64,
@@ -444,6 +446,7 @@ impl App {
             ai: AiSession::new(&dir, normal, ai_mock),
             shell,
             tabs,
+            groups: Groups::new(saved.groups.rows, saved.groups.next_id),
             #[cfg(target_os = "macos")]
             fullscreen: window.fullscreen().is_some(),
             #[cfg(target_os = "macos")]
@@ -661,6 +664,12 @@ impl App {
             .as_ref()
             .expect("active view exists")
     }
+    fn normal_groups(&self) -> NormalGroups {
+        NormalGroups {
+            rows: self.groups.current(false).cloned().collect(),
+            next_id: self.groups.next_normal,
+        }
+    }
     pub fn save(&mut self) -> AppResult<()> {
         if self.dirty && self.store.is_some() {
             let session = Session {
@@ -676,6 +685,7 @@ impl App {
                     .filter(|t| !t.private)
                     .position(|t| t.id == self.active_normal),
                 closed: self.closed.clone(),
+                groups: self.normal_groups(),
             };
             if let Some(db) = &mut self.store {
                 db.save_session(&session)?;
@@ -753,6 +763,11 @@ impl App {
                 if let Some(domain) = palette_host(t, current.private) {
                     entry["searchHost"] = json!(domain);
                 }
+                if t.private == current.private
+                    && let Some(id) = t.state.group_id.filter(|&id| self.groups.contains(id, current.private))
+                {
+                    entry["groupId"] = json!(id.to_string());
+                }
                 entry
             })
             .collect::<Vec<_>>();
@@ -780,11 +795,17 @@ impl App {
             "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
             "youtube":cfg!(target_os="macos") && self.config.adblock_youtube,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
-        let msg = json!({"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
+        let mut msg = json!({"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
                        "windowControls":self.window_controls(),"canReopen":!current.private&&!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock,
                        "activePrivate":current.private,"privateAvailable":self.private_available,
                        "hasWallpaper":self.has_wallpaper && !current.private,
                        "startPage":self.config.start_page.to_json()});
+        let groups = self.groups.current(current.private)
+            .map(|g| json!({"id":g.id.to_string(),"name":g.name,"color":g.color,"collapsed":g.collapsed}))
+            .collect::<Vec<_>>();
+        if !groups.is_empty() {
+            msg["tabGroups"] = json!(groups);
+        }
         self.shell_js(&format!("window.rustleUi?.tabs({msg})"))
     }
     // Only the two trusted UI views receive local styles, once on ready or mode change.
@@ -1157,6 +1178,10 @@ impl App {
         self.next = self.next.checked_add(1).ok_or("Too many tab identifiers")?;
         let mut t = Tab::new(id, state);
         t.private = private;
+        t.state.group_id = t
+            .state
+            .group_id
+            .filter(|&id| !t.state.pinned && self.groups.contains(id, private));
         if private {
             t.private_search = SearchEngine::from_name(&self.config.start_page.search_engine);
         }
@@ -1166,7 +1191,10 @@ impl App {
         let position = if t.state.pinned {
             self.tabs.partition_point(|tab| tab.state.pinned)
         } else {
-            self.tabs.len()
+            t.state
+                .group_id
+                .and_then(|id| end_of_group(&self.tabs, id, private))
+                .unwrap_or(self.tabs.len())
         };
         self.tabs.insert(position, t);
         if let Err(e) = self.select(id, focus) {
@@ -1290,6 +1318,9 @@ impl App {
     fn move_to_pin_boundary(&mut self, i: usize, pinned: bool) -> usize {
         let mut tab = self.tabs.remove(i);
         tab.state.pinned = pinned;
+        if pinned {
+            tab.state.group_id = None;
+        }
         let dest = self.tabs.partition_point(|other| other.state.pinned);
         self.tabs.insert(dest, tab);
         self.dirty = true;
@@ -1325,6 +1356,37 @@ impl App {
         self.tabs_ui()
     }
 
+    fn change_group(&mut self, request: GroupCommand) -> AppResult<()> {
+        let private = self.in_private();
+        // Snapshot only reversible metadata and ordinal positions, not native
+        // handles. Failed saves must not leave the in-memory group order altered.
+        let old = (!private).then(|| {
+            let order = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(index, t)| (t.id, (index, t.state.group_id)))
+                .collect::<std::collections::HashMap<_, _>>();
+            (self.groups.clone(), order, self.dirty)
+        });
+        if !request.apply(&mut self.groups, &mut self.tabs, private) {
+            return Ok(());
+        }
+        if let Some((groups, order, dirty)) = old {
+            self.dirty = true;
+            if let Err(error) = self.save() {
+                self.groups = groups;
+                self.tabs.sort_by_key(|t| order[&t.id].0);
+                for tab in &mut self.tabs {
+                    tab.state.group_id = order[&tab.id].1;
+                }
+                self.dirty = dirty;
+                return Err(error);
+            }
+        }
+        self.tabs_ui()
+    }
+
     fn close(&mut self, id: u64) -> AppResult<()> {
         let Some(i) = self.idx(id) else {
             return Ok(());
@@ -1332,6 +1394,7 @@ impl App {
         if self.tabs.len() == 1 {
             // Keep the live view until the native event loop exits. Commit the
             // empty open set first, so the closed page won't reopen on launch.
+            let groups = self.normal_groups();
             if let Some(db) = &mut self.store {
                 let mut closed = self.closed.clone();
                 if !self.tabs[i].private {
@@ -1342,6 +1405,7 @@ impl App {
                 }
                 db.save_session(&Session {
                     closed,
+                    groups,
                     ..Session::default()
                 })?;
             }
@@ -1366,6 +1430,9 @@ impl App {
         if old.private {
             // Dropping this owner destroys the whole isolated website-data store.
             drop(old);
+            if !self.tabs.iter().any(|tab| tab.private) {
+                self.groups.clear_private();
+            }
             return self.tabs_ui();
         }
         self.downloads.borrow_mut().view_closed(old.key());
@@ -1386,7 +1453,10 @@ impl App {
         }
         if let Some(mut state) = self.closed.pop() {
             if !state.url.as_deref().is_some_and(backend::is_network) {
-                state = SessionTab::default();
+                state = SessionTab {
+                    group_id: state.group_id,
+                    ..SessionTab::default()
+                };
             }
             self.create(state, false)?;
         }
@@ -1700,6 +1770,11 @@ impl App {
             "moveTab" => {
                 if let Some(request) = TabMove::parse(body) {
                     self.move_tab(request)?;
+                }
+            }
+            "tabGroup" => {
+                if let Some(request) = GroupCommand::parse(body) {
+                    self.change_group(request)?;
                 }
             }
             "setTabPinned" => {

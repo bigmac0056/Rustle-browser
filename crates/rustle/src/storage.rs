@@ -1,4 +1,7 @@
 //! Project-local preferences, normal-mode tabs, bookmarks and history. No document or credential storage.
+use crate::tabs::groups::{
+    Color, Group, MAX_GROUPS, NORMAL_END, contiguous_memberships, group_name,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use rustle_core::TabPlacement;
 use serde_json::{Value, json};
@@ -25,7 +28,7 @@ const MAX_URL_BYTES: usize = 16_384;
 const MAX_TITLE_CHARS: usize = 300;
 const CONFIG_FILE: &str = "config.json";
 const DB_FILE: &str = "browser.sqlite3";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const STAGE3_SCHEMA: &str = "
             CREATE TABLE IF NOT EXISTS site_prefs (
                 host TEXT PRIMARY KEY NOT NULL,
@@ -62,6 +65,16 @@ const STAGE5_SCHEMA: &str = "
         title TEXT NOT NULL CHECK(length(title) <= 300),
         visited_at_ms INTEGER NOT NULL CHECK(visited_at_ms >= 0)
     ) STRICT;
+";
+const GROUP_SCHEMA: &str = "
+    CREATE TABLE tab_groups (
+        id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 9223372036854775806),
+        name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 48),
+        color TEXT NOT NULL CHECK(color IN ('blue','teal','green','amber','rose','violet')),
+        collapsed INTEGER NOT NULL CHECK(collapsed IN (0,1))
+    ) STRICT;
+    ALTER TABLE session_meta ADD COLUMN next_group_id INTEGER NOT NULL DEFAULT 1 CHECK(next_group_id > 0);
+    ALTER TABLE session_tabs ADD COLUMN group_id INTEGER CHECK(group_id BETWEEN 1 AND 9223372036854775806);
 ";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -513,11 +526,28 @@ pub struct Session {
     pub active: Option<usize>,
     /// Most recently closed tab is last.
     pub closed: Vec<SessionTab>,
+    pub(crate) groups: NormalGroups,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NormalGroups {
+    pub rows: Vec<Group>,
+    pub next_id: u64,
+}
+
+impl Default for NormalGroups {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            next_id: 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionTab {
     pub pinned: bool,
+    pub(crate) group_id: Option<u64>,
     pub url: Option<String>,
     pub title: String,
     pub scroll_x: f64,
@@ -660,19 +690,29 @@ impl BrowserStore {
         db.execute_batch("PRAGMA trusted_schema = OFF;")?;
         match schema_version(&db)? {
             SCHEMA_VERSION => (),
-            0 | 1 => {
-                // Recheck after obtaining the write reservation; another process could
-                // already have upgraded the profile between the read and the lock.
+            0..=2 => {
+                // Recheck under the reservation so two first-openers cannot
+                // race either the old pin extension or the v3 session migration.
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let current = schema_version(&tx)?;
                 match current {
-                    0 | 1 => {
+                    0..=2 => {
                         if current == 0 {
-                            // Original Stage 3 data may already contain the v0 tables.
                             tx.execute_batch(STAGE3_SCHEMA)?;
                             tx.execute_batch(STAGE4_SCHEMA)?;
                         }
-                        tx.execute_batch(STAGE5_SCHEMA)?;
+                        if current <= 1 {
+                            tx.execute_batch(STAGE5_SCHEMA)?;
+                        }
+                        let has_pins: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_tabs') WHERE name='pinned')",
+                            [],
+                            |row| row.get(0),
+                        )?;
+                        if !has_pins {
+                            tx.execute_batch("ALTER TABLE session_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")?;
+                        }
+                        tx.execute_batch(GROUP_SCHEMA)?;
                         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     }
                     SCHEMA_VERSION => (),
@@ -681,21 +721,6 @@ impl BrowserStore {
                 tx.commit()?;
             }
             unknown => return Err(StoreError::UnsupportedSchema(unknown)),
-        }
-        // Additive v2 extension. Older builds write explicit column lists and
-        // naturally clear pins on their next session save.
-        let has_pins = |db: &Connection| {
-            db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_tabs') WHERE name='pinned')",
-            [], |row| row.get::<_, bool>(0),
-        )
-        };
-        if !has_pins(&db)? {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if !has_pins(&tx)? {
-                tx.execute_batch("ALTER TABLE session_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")?;
-            }
-            tx.commit()?;
         }
         Ok(Self { db })
     }
@@ -948,33 +973,79 @@ impl BrowserStore {
 
     pub fn load_session(&self) -> StoreResult<Session> {
         let tx = self.db.unchecked_transaction()?;
-        let active_ordinal = tx
-            .query_row("SELECT active FROM session_meta WHERE id = 1", [], |row| {
-                Ok(row.get::<_, i64>(0).ok())
-            })
+        let (active_ordinal, next_id) = tx
+            .query_row(
+                "SELECT active, next_group_id FROM session_meta WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0).ok(),
+                        row.get::<_, i64>(1)
+                            .ok()
+                            .and_then(|id| u64::try_from(id).ok())
+                            .unwrap_or(1),
+                    ))
+                },
+            )
             .optional()?
-            .flatten();
+            .unwrap_or((None, 1));
+        let rows = {
+            let mut query = tx.prepare(
+                "SELECT id, name, color, collapsed FROM tab_groups
+                 WHERE typeof(id) = 'integer' AND id > 0 AND length(CAST(name AS BLOB)) <= 192
+                 ORDER BY id LIMIT ?1",
+            )?;
+            query
+                .query_map([MAX_GROUPS as i64], |r| {
+                    let parsed = || {
+                        Some(Group {
+                            id: u64::try_from(r.get::<_, i64>(0).ok()?).ok()?,
+                            name: group_name(&r.get::<_, String>(1).ok()?)?,
+                            color: Color::from_name(&r.get::<_, String>(2).ok()?)?,
+                            collapsed: match r.get::<_, i64>(3).ok()? {
+                                0 => false,
+                                1 => true,
+                                _ => return None,
+                            },
+                        })
+                    };
+                    Ok(parsed())
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+        };
+        let groups = normal_groups(rows, next_id);
+        let known = groups.rows.iter().map(|g| g.id).collect::<HashSet<_>>();
         let read_bucket = |bucket, direction: &str, limit| -> StoreResult<Vec<(i64, SessionTab)>> {
             let sql = format!(
-                "SELECT ordinal, url, title, x, y, pinned FROM session_tabs WHERE bucket = ?1 AND typeof(ordinal) = 'integer' AND ordinal >= 0 ORDER BY ordinal {direction} LIMIT ?2"
+                "SELECT ordinal, url, title, x, y, pinned, group_id FROM session_tabs WHERE bucket = ?1 AND typeof(ordinal) = 'integer' AND ordinal >= 0 ORDER BY ordinal {direction} LIMIT ?2"
             );
             let mut query = tx.prepare(&sql)?;
             let rows = query.query_map(params![bucket, limit], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
-                    normalize_tab(&SessionTab {
-                        pinned: r.get::<_, i64>(5).ok() == Some(1),
-                        url: r.get(1).unwrap_or_default(),
-                        title: r.get(2).unwrap_or_default(),
-                        scroll_x: r.get(3).unwrap_or_default(),
-                        scroll_y: r.get(4).unwrap_or_default(),
-                    }),
+                    session_row(
+                        &SessionTab {
+                            pinned: r.get::<_, i64>(5).ok() == Some(1),
+                            group_id: r
+                                .get::<_, i64>(6)
+                                .ok()
+                                .and_then(|id| u64::try_from(id).ok()),
+                            url: r.get(1).unwrap_or_default(),
+                            title: r.get(2).unwrap_or_default(),
+                            scroll_x: r.get(3).unwrap_or_default(),
+                            scroll_y: r.get(4).unwrap_or_default(),
+                        },
+                        &known,
+                    ),
                 ))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
         let mut tabs = read_bucket(0, "ASC", MAX_OPEN_TABS as i64)?;
         tabs.sort_by_key(|(_, tab)| !tab.pinned);
+        contiguous_memberships(tabs.iter_mut().map(|(_, tab)| &mut tab.group_id));
         let mut closed = read_bucket(1, "DESC", MAX_CLOSED_TABS as i64)?;
         closed.reverse();
         let active = tabs
@@ -986,6 +1057,7 @@ impl BrowserStore {
             tabs: tabs.into_iter().map(|(_, tab)| tab).collect(),
             active,
             closed: closed.into_iter().map(|(_, tab)| tab).collect(),
+            groups,
         })
     }
 
@@ -994,6 +1066,17 @@ impl BrowserStore {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM session_tabs", [])?;
+        tx.execute("DELETE FROM tab_groups", [])?;
+        let groups = normal_groups(session.groups.rows.iter().cloned(), session.groups.next_id);
+        let known = groups.rows.iter().map(|g| g.id).collect::<HashSet<_>>();
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO tab_groups (id, name, color, collapsed) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for g in &groups.rows {
+                insert.execute(params![g.id as i64, g.name, g.color.as_str(), g.collapsed])?;
+            }
+        }
         let tab_count = session.tabs.len().min(MAX_OPEN_TABS);
         let active = session
             .active
@@ -1001,21 +1084,27 @@ impl BrowserStore {
             .map(|i| i as i64);
         tx.execute(
             "
-            INSERT INTO session_meta (id, active) VALUES (1, ?1)
-            ON CONFLICT(id) DO UPDATE SET active = excluded.active
+            INSERT INTO session_meta (id, active, next_group_id) VALUES (1, ?1, ?2)
+            ON CONFLICT(id) DO UPDATE SET active = excluded.active, next_group_id = excluded.next_group_id
         ",
-            [active],
+            params![active, groups.next_id as i64],
         )?;
         {
             let mut insert = tx.prepare(
                 "
-                INSERT INTO session_tabs (bucket, ordinal, url, title, x, y, pinned)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                INSERT INTO session_tabs (bucket, ordinal, url, title, x, y, pinned, group_id)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ",
             )?;
             let mut write_bucket = |bucket, items: &[SessionTab]| -> StoreResult<()> {
-                for (ordinal, original) in items.iter().enumerate() {
-                    let tab = normalize_tab(original);
+                let mut items = items
+                    .iter()
+                    .map(|t| session_row(t, &known))
+                    .collect::<Vec<_>>();
+                if bucket == 0 {
+                    contiguous_memberships(items.iter_mut().map(|tab| &mut tab.group_id));
+                }
+                for (ordinal, tab) in items.into_iter().enumerate() {
                     insert.execute(params![
                         bucket,
                         ordinal as i64,
@@ -1023,7 +1112,8 @@ impl BrowserStore {
                         tab.title,
                         tab.scroll_x,
                         tab.scroll_y,
-                        tab.pinned
+                        tab.pinned,
+                        tab.group_id.map(|id| id as i64)
                     ])?;
                 }
                 Ok(())
@@ -1176,6 +1266,36 @@ fn adblock_key(input: &str) -> Option<String> {
     valid.then_some(host)
 }
 
+fn normal_groups(rows: impl IntoIterator<Item = Group>, next_id: u64) -> NormalGroups {
+    let mut seen = HashSet::new();
+    let mut rows = rows
+        .into_iter()
+        .filter_map(|mut group| {
+            if group.id == 0 || group.id >= NORMAL_END || !seen.insert(group.id) {
+                return None;
+            }
+            group.name = group_name(&group.name)?;
+            Some(group)
+        })
+        .take(MAX_GROUPS)
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|g| g.id);
+    let next_id = next_id
+        .clamp(1, NORMAL_END)
+        .max(rows.last().map_or(1, |g| g.id + 1));
+    NormalGroups { rows, next_id }
+}
+
+fn session_row(input: &SessionTab, groups: &HashSet<u64>) -> SessionTab {
+    let mut tab = normalize_tab(input);
+    // Tab group metadata may survive a local tab becoming a blank placeholder,
+    // but no group reference may persist for a pinned or unknown-group row.
+    tab.group_id = input
+        .group_id
+        .filter(|id| !input.pinned && groups.contains(id));
+    tab
+}
+
 fn normalize_tab(input: &SessionTab) -> SessionTab {
     // Discard the whole snapshot for local, unsafe or corrupt URLs, not merely the address.
     let Some(url) = input.url.as_deref().and_then(web_url) else {
@@ -1198,6 +1318,7 @@ fn normalize_tab(input: &SessionTab) -> SessionTab {
         .to_owned();
     SessionTab {
         pinned: input.pinned,
+        group_id: None,
         url: Some(url.to_string()),
         title,
         scroll_x: scroll(input.scroll_x),
@@ -1319,11 +1440,194 @@ mod tests {
     fn tab(number: usize) -> SessionTab {
         SessionTab {
             pinned: false,
+            group_id: None,
             url: Some(format!("https://example.test/{number}")),
             title: format!("Тест {number}"),
             scroll_x: number as f64 + 0.25,
             scroll_y: number as f64 * 2.0,
         }
+    }
+
+    fn group(id: u64, name: &str) -> Group {
+        Group {
+            id,
+            name: name.to_owned(),
+            color: Color::Teal,
+            collapsed: true,
+        }
+    }
+
+    #[test]
+    fn v2_pinned_profile_upgrades_and_group_state_survives_a_fresh_connection() {
+        let profile = TestProfile::new();
+        let path = profile.0.join(DB_FILE);
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy.execute_batch(STAGE3_SCHEMA).unwrap();
+            legacy.execute_batch(STAGE4_SCHEMA).unwrap();
+            legacy.execute_batch(STAGE5_SCHEMA).unwrap();
+            legacy
+                .execute_batch(
+                    "PRAGMA user_version=2;
+                 ALTER TABLE session_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                 INSERT INTO session_tabs VALUES (0,0,'https://pin.test/','Pinned',1,2,1);
+                 INSERT INTO session_tabs VALUES (0,1,'https://old.test/','Legacy',3,4,0);
+                 INSERT INTO session_tabs VALUES (1,0,'https://old.test/closed','Closed',5,6,0);
+                 INSERT INTO session_meta VALUES (1,1);",
+                )
+                .unwrap();
+        }
+        let expected = {
+            let mut store = BrowserStore::open(&profile.0).unwrap();
+            assert_eq!(schema_version(&store.db).unwrap(), 3);
+            let mut s = store.load_session().unwrap();
+            assert_eq!(s.active, Some(1));
+            assert_eq!(s.tabs[0].title, "Pinned");
+            assert!(s.tabs[0].pinned);
+            assert_eq!(s.tabs[1].scroll_y, 4.);
+            assert_eq!(s.closed[0].title, "Closed");
+            assert_eq!(s.groups, NormalGroups::default());
+            s.groups = NormalGroups {
+                rows: vec![group(3, "Работа"), group(9, "Пустая")],
+                next_id: 11,
+            };
+            s.tabs[1].group_id = Some(3);
+            s.tabs.push(SessionTab {
+                group_id: Some(3),
+                ..SessionTab::default()
+            });
+            s.closed[0].group_id = Some(9);
+            store.save_session(&s).unwrap();
+            s
+        };
+        let restored = BrowserStore::open(&profile.0)
+            .unwrap()
+            .load_session()
+            .unwrap();
+        assert_eq!(restored, expected);
+    }
+
+    #[test]
+    fn failed_v3_migration_keeps_legacy_version_rows_and_columns() {
+        let profile = TestProfile::new();
+        let path = profile.0.join(DB_FILE);
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy.execute_batch(STAGE3_SCHEMA).unwrap();
+            legacy.execute_batch(STAGE4_SCHEMA).unwrap();
+            legacy.execute_batch(STAGE5_SCHEMA).unwrap();
+            // A pre-existing unexpected column aborts after the old pin
+            // extension and group table creation, testing the whole transaction.
+            legacy
+                .execute_batch(
+                    "PRAGMA user_version=2;
+                 INSERT INTO session_tabs VALUES (0,0,'https://old.test/','Legacy',3,4);
+                 ALTER TABLE session_tabs ADD COLUMN group_id TEXT;
+                 INSERT INTO session_meta VALUES (1,0);",
+                )
+                .unwrap();
+        }
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            BrowserStore::open(&profile.0),
+            Err(StoreError::Sql(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let legacy = Connection::open(&path).unwrap();
+        assert_eq!(schema_version(&legacy).unwrap(), 2);
+        assert!(
+            !legacy
+                .query_row::<bool, _, _>(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='tab_groups')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        );
+        assert!(!legacy.query_row::<bool,_,_>(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('session_tabs') WHERE name='pinned')",[],|r|r.get(0),
+        ).unwrap());
+        assert_eq!(
+            legacy
+                .query_row::<String, _, _>(
+                    "SELECT title FROM session_tabs WHERE bucket=0 AND ordinal=0",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+            "Legacy"
+        );
+    }
+
+    #[test]
+    fn group_storage_drops_invalid_private_or_fragmented_memberships_without_reordering() {
+        use crate::tabs::groups::FIRST_PRIVATE;
+        let mut store = memory();
+        let mut tabs = vec![tab(1), tab(2), tab(3), tab(4), tab(5)];
+        tabs[0].pinned = true;
+        for (t, g) in tabs
+            .iter_mut()
+            .zip([Some(2), Some(2), None, Some(2), Some(FIRST_PRIVATE)])
+        {
+            t.group_id = g;
+        }
+        let mut closed = tab(10);
+        closed.group_id = Some(999);
+        store
+            .save_session(&Session {
+                tabs,
+                active: Some(3),
+                closed: vec![closed],
+                groups: NormalGroups {
+                    rows: vec![
+                        group(2, "Ordinary"),
+                        group(FIRST_PRIVATE, "Private secret"),
+                        group(7, "bad\u{202e}"),
+                    ],
+                    next_id: 8,
+                },
+            })
+            .unwrap();
+        let actual = store.load_session().unwrap();
+        assert_eq!(actual.groups.rows, vec![group(2, "Ordinary")]);
+        assert_eq!(actual.groups.next_id, 8);
+        assert_eq!(actual.active, Some(3));
+        assert_eq!(
+            actual
+                .tabs
+                .iter()
+                .map(|t| t.title.clone())
+                .collect::<Vec<_>>(),
+            (1..=5).map(|n| format!("Тест {n}")).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            actual.tabs.iter().map(|t| t.group_id).collect::<Vec<_>>(),
+            vec![None, Some(2), None, None, None]
+        );
+        assert!(actual.closed[0].group_id.is_none());
+        let stored: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM tab_groups", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, 1);
+
+        // Corrupt rows can bypass input checks, but never enter the Shell snapshot.
+        store.db.execute_batch(
+            "PRAGMA ignore_check_constraints=ON;
+             INSERT INTO tab_groups VALUES (0,'Zero','blue',0),(8,'Unknown color','#fff',0),(9,'Bad collapse','blue',2);
+             UPDATE session_tabs SET group_id=9 WHERE bucket=0 AND ordinal=2;
+             UPDATE session_tabs SET group_id=2 WHERE bucket=0 AND ordinal=3;
+             UPDATE session_meta SET next_group_id=1;
+             PRAGMA ignore_check_constraints=OFF;"
+        ).unwrap();
+        let restored = store.load_session().unwrap();
+        assert_eq!(restored.groups.rows, vec![group(2, "Ordinary")]);
+        assert_eq!(restored.groups.next_id, 3);
+        assert_eq!(
+            restored.tabs.iter().map(|t| t.group_id).collect::<Vec<_>>(),
+            vec![None, Some(2), None, None, None]
+        );
+        assert_eq!(restored.active, Some(3));
     }
 
     #[test]
@@ -1397,6 +1701,7 @@ mod tests {
             tabs: vec![tab(5), tab(1), tab(3)],
             active: Some(2),
             closed: (10..40).map(tab).collect(),
+            ..Session::default()
         };
         store.save_session(&session).unwrap();
         let actual = store.load_session().unwrap();
@@ -1411,7 +1716,7 @@ mod tests {
         let too_many = Session {
             tabs: (0..MAX_OPEN_TABS + 1).map(tab).collect(),
             active: Some(MAX_OPEN_TABS),
-            closed: Vec::new(),
+            ..Session::default()
         };
         store.save_session(&too_many).unwrap();
         let actual = store.load_session().unwrap();
@@ -1428,6 +1733,7 @@ mod tests {
             title: "filename or injected title".to_owned(),
             scroll_x: 20.0,
             scroll_y: 600.0,
+            ..SessionTab::default()
         };
         let unsafe_urls = [
             "file:///Users/Someone/local.html",
@@ -1444,6 +1750,7 @@ mod tests {
                 tabs: unsafe_urls.iter().map(|s| rejected(s)).collect(),
                 active: Some(4),
                 closed: Vec::new(),
+                ..Session::default()
             })
             .unwrap();
         let actual = store.load_session().unwrap();
@@ -1471,6 +1778,7 @@ mod tests {
         let mut store = memory();
         let input = SessionTab {
             pinned: false,
+            group_id: None,
             url: Some("https://EXAMPLE.test/article#toc".to_owned()),
             title: format!(" \u{202e}{}", "界".repeat(900)),
             scroll_x: f64::INFINITY,
@@ -1481,6 +1789,7 @@ mod tests {
                 tabs: vec![input],
                 active: Some(99),
                 closed: vec![],
+                ..Session::default()
             })
             .unwrap();
         let result = store.load_session().unwrap();
@@ -1523,9 +1832,19 @@ mod tests {
     fn failed_save_rolls_back_order_open_and_closed_as_one_snapshot() {
         let mut store = memory();
         let old = Session {
-            tabs: vec![tab(1), tab(2)],
+            tabs: vec![
+                SessionTab {
+                    group_id: Some(1),
+                    ..tab(1)
+                },
+                tab(2),
+            ],
             active: Some(1),
             closed: vec![tab(3)],
+            groups: NormalGroups {
+                rows: vec![group(1, "Retained")],
+                next_id: 2,
+            },
         };
         store.save_session(&old).unwrap();
         store
@@ -1538,9 +1857,16 @@ mod tests {
             )
             .unwrap();
         let next = Session {
-            tabs: vec![tab(9)],
+            tabs: vec![SessionTab {
+                group_id: Some(2),
+                ..tab(9)
+            }],
             active: Some(0),
             closed: vec![tab(10)],
+            groups: NormalGroups {
+                rows: vec![group(2, "Failed")],
+                next_id: 3,
+            },
         };
         assert!(store.save_session(&next).is_err());
         assert_eq!(store.load_session().unwrap(), old);
@@ -1927,7 +2253,7 @@ mod tests {
         }
         {
             let mut store = BrowserStore::open(&profile.0).unwrap();
-            assert_eq!(schema_version(&store.db).unwrap(), 2);
+            assert_eq!(schema_version(&store.db).unwrap(), SCHEMA_VERSION);
             assert_eq!(
                 store.site("example.test").unwrap(),
                 SitePrefs {

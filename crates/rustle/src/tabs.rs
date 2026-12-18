@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "groups.rs"]
+pub(crate) mod groups;
+
 pub const ABOUT: &str = "about:blank";
 pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -217,12 +220,17 @@ impl TabMove {
     pub(crate) fn plan(self, tabs: &[Tab]) -> Option<TabMovePlan> {
         let from = tabs.iter().position(|t| t.id == self.id)?;
         let anchor = tabs.iter().position(|t| t.id == self.target)?;
-        let (private, pinned) = (tabs[from].private, tabs[from].state.pinned);
+        let lane = (
+            tabs[from].private,
+            tabs[from].state.pinned,
+            tabs[from].state.group_id,
+        );
+        let private = lane.0;
         // Reject crossing even a single intervening tab in a different
         // region. A drag cannot move an item through a privacy/pin boundary.
         if tabs[from.min(anchor)..=from.max(anchor)]
             .iter()
-            .any(|t| (t.private, t.state.pinned) != (private, pinned))
+            .any(|t| (t.private, t.state.pinned, t.state.group_id) != lane)
         {
             return None;
         }
