@@ -517,6 +517,7 @@ pub struct Session {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionTab {
+    pub pinned: bool,
     pub url: Option<String>,
     pub title: String,
     pub scroll_x: f64,
@@ -680,6 +681,21 @@ impl BrowserStore {
                 tx.commit()?;
             }
             unknown => return Err(StoreError::UnsupportedSchema(unknown)),
+        }
+        // Additive v2 extension. Older builds write explicit column lists and
+        // naturally clear pins on their next session save.
+        let has_pins = |db: &Connection| {
+            db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_tabs') WHERE name='pinned')",
+            [], |row| row.get::<_, bool>(0),
+        )
+        };
+        if !has_pins(&db)? {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !has_pins(&tx)? {
+                tx.execute_batch("ALTER TABLE session_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")?;
+            }
+            tx.commit()?;
         }
         Ok(Self { db })
     }
@@ -940,13 +956,14 @@ impl BrowserStore {
             .flatten();
         let read_bucket = |bucket, direction: &str, limit| -> StoreResult<Vec<(i64, SessionTab)>> {
             let sql = format!(
-                "SELECT ordinal, url, title, x, y FROM session_tabs WHERE bucket = ?1 AND typeof(ordinal) = 'integer' AND ordinal >= 0 ORDER BY ordinal {direction} LIMIT ?2"
+                "SELECT ordinal, url, title, x, y, pinned FROM session_tabs WHERE bucket = ?1 AND typeof(ordinal) = 'integer' AND ordinal >= 0 ORDER BY ordinal {direction} LIMIT ?2"
             );
             let mut query = tx.prepare(&sql)?;
             let rows = query.query_map(params![bucket, limit], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     normalize_tab(&SessionTab {
+                        pinned: r.get::<_, i64>(5).ok() == Some(1),
                         url: r.get(1).unwrap_or_default(),
                         title: r.get(2).unwrap_or_default(),
                         scroll_x: r.get(3).unwrap_or_default(),
@@ -956,7 +973,8 @@ impl BrowserStore {
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
-        let tabs = read_bucket(0, "ASC", MAX_OPEN_TABS as i64)?;
+        let mut tabs = read_bucket(0, "ASC", MAX_OPEN_TABS as i64)?;
+        tabs.sort_by_key(|(_, tab)| !tab.pinned);
         let mut closed = read_bucket(1, "DESC", MAX_CLOSED_TABS as i64)?;
         closed.reverse();
         let active = tabs
@@ -991,8 +1009,8 @@ impl BrowserStore {
         {
             let mut insert = tx.prepare(
                 "
-                INSERT INTO session_tabs (bucket, ordinal, url, title, x, y)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                INSERT INTO session_tabs (bucket, ordinal, url, title, x, y, pinned)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ",
             )?;
             let mut write_bucket = |bucket, items: &[SessionTab]| -> StoreResult<()> {
@@ -1004,7 +1022,8 @@ impl BrowserStore {
                         tab.url,
                         tab.title,
                         tab.scroll_x,
-                        tab.scroll_y
+                        tab.scroll_y,
+                        tab.pinned
                     ])?;
                 }
                 Ok(())
@@ -1178,6 +1197,7 @@ fn normalize_tab(input: &SessionTab) -> SessionTab {
         .trim()
         .to_owned();
     SessionTab {
+        pinned: input.pinned,
         url: Some(url.to_string()),
         title,
         scroll_x: scroll(input.scroll_x),
@@ -1271,8 +1291,34 @@ mod tests {
         BrowserStore::with_connection(Connection::open_in_memory().unwrap()).unwrap()
     }
 
+    #[test]
+    fn upgrade_unpinned_v2_and_roundtrip_open_and_closed_pins() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(STAGE3_SCHEMA).unwrap();
+        db.execute_batch(STAGE4_SCHEMA).unwrap();
+        db.execute_batch(STAGE5_SCHEMA).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=2;
+            INSERT INTO session_tabs VALUES (0,0,'https://old.test/','Old',1,2);
+            INSERT INTO session_meta VALUES (1,0);",
+        )
+        .unwrap();
+        let mut store = BrowserStore::with_connection(db).unwrap();
+        let mut saved = store.load_session().unwrap();
+        assert!(!saved.tabs[0].pinned);
+        let mut pin = tab(7);
+        pin.pinned = true;
+        saved.tabs.insert(0, pin.clone());
+        saved.active = Some(1);
+        saved.closed.push(pin);
+        store.save_session(&saved).unwrap();
+        let reopened = BrowserStore::with_connection(store.db).unwrap();
+        assert_eq!(reopened.load_session().unwrap(), saved);
+    }
+
     fn tab(number: usize) -> SessionTab {
         SessionTab {
+            pinned: false,
             url: Some(format!("https://example.test/{number}")),
             title: format!("Тест {number}"),
             scroll_x: number as f64 + 0.25,
@@ -1377,6 +1423,7 @@ mod tests {
     fn unsafe_urls_are_blank_even_when_old_rows_are_corrupt() {
         let mut store = memory();
         let rejected = |url: &str| SessionTab {
+            pinned: true,
             url: Some(url.to_owned()),
             title: "filename or injected title".to_owned(),
             scroll_x: 20.0,
@@ -1423,6 +1470,7 @@ mod tests {
     fn scroll_values_title_and_config_are_bounded_or_defaulted() {
         let mut store = memory();
         let input = SessionTab {
+            pinned: false,
             url: Some("https://EXAMPLE.test/article#toc".to_owned()),
             title: format!(" \u{202e}{}", "界".repeat(900)),
             scroll_x: f64::INFINITY,

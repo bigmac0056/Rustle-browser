@@ -81,6 +81,9 @@ impl Tab {
     pub fn url(&self) -> &str {
         self.state.url.as_deref().unwrap_or(ABOUT)
     }
+    pub fn can_pin(&self) -> bool {
+        !self.private && crate::backend::is_network(self.url())
+    }
     pub fn title(&self) -> &str {
         if self.state.title.is_empty() {
             "Новая вкладка"
@@ -131,6 +134,19 @@ pub fn safe_scroll(x: f64, y: f64) -> Option<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pins_require_an_ordinary_network_tab() {
+        use super::*;
+        let mut t = Tab::new(1, SessionTab::default());
+        assert!(!t.can_pin());
+        t.state.url = Some("file:///tmp/page.html".into());
+        assert!(!t.can_pin());
+        t.state.url = Some("https://example.org/".into());
+        assert!(t.can_pin());
+        t.private = true;
+        assert!(!t.can_pin());
+    }
+
     #[test]
     fn bounded_display_fields() {
         use super::*;

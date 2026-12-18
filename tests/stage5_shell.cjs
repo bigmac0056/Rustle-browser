@@ -327,3 +327,59 @@ test('Themes restore native wallpaper and respect private mode',() => {
   click('theme-porcelain'); click('theme-tokyo'); click('sp-wall-tokyo');
   assert.equal(messages.length,count);
 });
+
+test('pin menu uses the targeted tab, survives orientation changes and rejects stale commands',()=>{
+  const {ui,by,click,last,messages}=setup();
+  const pins=by('pins'), list=by('tabstrip'), menu=by('tab-menu');
+  const a={id:'1',title:'A',canPin:true}, b={id:'2',title:'B',canPin:true};
+  const event={preventDefault(){},stopPropagation(){},shiftKey:true,key:'F10'};
+  ui.tabs(snapshot('1',[a,b]));
+  assert.equal(pins.hidden,true);
+  const row=list.children[1], select=row.children[0];
+  row.getBoundingClientRect=()=>({left:20,bottom:40});
+  row.oncontextmenu(event);
+  assert.equal(by('tab-menu-label').textContent,'Закрепить вкладку');
+  click('tab-menu-pin');
+  assert.deepEqual(last(),{v:1,action:'setTabPinned',id:'2',pinned:true});
+  for(const placement of ['top','bottom','left','right']) {
+    ui.tabs(snapshot('1',[{...b,pinned:true},a],{placement}));
+    assert.equal(pins.children[0],row);
+    assert.equal(list.children.length,1);
+    assert.equal(row.children[1].hidden,true);
+    assert.match(select.attrs.get('aria-label'),/Закреплённая вкладка: B/);
+    assert.equal(select.attrs.get('aria-pressed'),'false');
+  }
+  select.onkeydown(event);
+  assert.equal(by('tab-menu-label').textContent,'Открепить вкладку');
+  click('tab-menu-pin');
+  assert.deepEqual(last(),{v:1,action:'setTabPinned',id:'2',pinned:false});
+  ui.tabs(snapshot('1',[b,a]));
+  assert.equal(pins.hidden,true);
+  assert.equal(row.children[1].hidden,false);
+  row.oncontextmenu(event);
+  ui.tabs(snapshot('1',[a]));
+  const n=messages.length;
+  click('tab-menu-close');
+  assert.equal(messages.length,n);
+  assert.equal(menu.hidden,true);
+});
+
+test('private and ineligible tabs can only close, and Escape cancels the menu',()=>{
+  const {ui,by,click,last,messages}=setup();
+  for (const extra of [{private:true,canPin:true},{canPin:false},{}]) {
+    ui.tabs(snapshot('1',[{id:'1',title:'Page',pinned:true,...extra}]));
+    const row=by('tabstrip').children[0];
+    row.getBoundingClientRect=()=>({left:10,bottom:30});
+    const event={preventDefault(){},stopPropagation(){},key:'Escape'};
+    row.oncontextmenu(event);
+    assert.equal(by('tab-menu-pin').hidden,true);
+    const n=messages.length;
+    click('tab-menu-pin');
+    by('tab-menu').onkeydown(event);
+    assert.equal(by('tab-menu').hidden,true);
+    assert.equal(messages.length,n);
+    row.oncontextmenu(event);
+    click('tab-menu-close');
+    assert.deepEqual(last(),{v:1,action:'closeTab',id:'1'});
+  }
+});

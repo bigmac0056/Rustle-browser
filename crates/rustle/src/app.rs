@@ -698,6 +698,8 @@ impl App {
             .map(|t| {
                 let mut entry =
                     json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none() && t.url()!=ABOUT,"private":t.private});
+                entry["pinned"] = json!(t.state.pinned);
+                entry["canPin"] = json!(t.can_pin());
                 entry["symbol"] = if t.private {
                     json!("private")
                 } else if let Some(domain) = t.prefs_host.as_deref() {
@@ -1058,7 +1060,8 @@ impl App {
             return Ok(());
         }
         let i = self.current();
-        if self.sync_url(i)? {
+        let (i, changed) = self.sync_url(i)?;
+        if changed {
             self.page()?;
             self.tabs_ui()?;
         }
@@ -1117,10 +1120,15 @@ impl App {
         if popup {
             t.history_skip_load = false;
         }
-        self.tabs.push(t);
+        let position = if t.state.pinned {
+            self.tabs.partition_point(|tab| tab.state.pinned)
+        } else {
+            self.tabs.len()
+        };
+        self.tabs.insert(position, t);
         if let Err(e) = self.select(id, focus) {
             if self.active != id {
-                self.tabs.pop();
+                self.tabs.remove(position);
                 if private {
                     self.private_available = false;
                     self.tabs_ui()?;
@@ -1233,6 +1241,27 @@ impl App {
             self.save()
         }
     }
+    // The pinned prefix is kept in display order. Moving a Tab preserves
+    // its WebView, ID, generation and the active tab's identity.
+    fn move_to_pin_boundary(&mut self, i: usize, pinned: bool) -> usize {
+        let mut tab = self.tabs.remove(i);
+        tab.state.pinned = pinned;
+        let dest = self.tabs.partition_point(|other| other.state.pinned);
+        self.tabs.insert(dest, tab);
+        self.dirty = true;
+        dest
+    }
+
+    fn set_tab_pinned(&mut self, id: u64, pinned: bool) -> AppResult<()> {
+        let Some(i) = self.idx(id) else { return Ok(()) };
+        if !self.tabs[i].can_pin() || self.tabs[i].state.pinned == pinned {
+            return Ok(());
+        }
+        self.move_to_pin_boundary(i, pinned);
+        self.tabs_ui()?;
+        self.save()
+    }
+
     fn close(&mut self, id: u64) -> AppResult<()> {
         let Some(i) = self.idx(id) else {
             return Ok(());
@@ -1527,6 +1556,11 @@ impl App {
                     self.select(id, false)?;
                 }
             }
+            "setTabPinned" => {
+                if let (Some(id), Some(pinned)) = (id, obj["pinned"].as_bool()) {
+                    self.set_tab_pinned(id, pinned)?;
+                }
+            }
             "closeTab" => {
                 if let Some(id) = id {
                     self.close(id)?;
@@ -1591,7 +1625,7 @@ impl App {
             return Ok(());
         }
         let i = self.current();
-        self.sync_url(i)?;
+        let (i, _) = self.sync_url(i)?;
         let Some(host) =
             host(self.tabs[i].url()).filter(|h| obj["host"].as_str() == Some(h.as_str()))
         else {
@@ -1780,14 +1814,14 @@ impl App {
         Ok(())
     }
 
-    fn sync_url(&mut self, i: usize) -> AppResult<bool> {
+    fn sync_url(&mut self, i: usize) -> AppResult<(usize, bool)> {
         let t = &mut self.tabs[i];
         let Some(v) = &t.view else {
-            return Ok(false);
+            return Ok((i, false));
         };
         let raw = v.url()?;
         if raw == ABOUT && t.busy && t.url() != ABOUT {
-            return Ok(false);
+            return Ok((i, false));
         }
         let canonical = if raw == ABOUT {
             None
@@ -1798,10 +1832,10 @@ impl App {
         {
             Some(raw)
         } else {
-            return Ok(false);
+            return Ok((i, false));
         };
         if t.state.url == canonical {
-            return Ok(false);
+            return Ok((i, false));
         }
         t.state.url = canonical;
         t.navigation = t.navigation.wrapping_add(1);
@@ -1811,7 +1845,14 @@ impl App {
             self.dirty = true;
         }
         self.refresh_site(i)?;
-        Ok(true)
+        // A local file or start page cannot keep a site's pin. Callers
+        // must follow the same tab even when its position changed.
+        let i = if self.tabs[i].state.pinned && !self.tabs[i].can_pin() {
+            self.move_to_pin_boundary(i, false)
+        } else {
+            i
+        };
+        Ok((i, true))
     }
     pub(crate) fn start_pending(&self) -> bool {
         self.start_check.is_some() || self.opening_start.is_some()
@@ -1830,7 +1871,7 @@ impl App {
         if key.id == self.active && event_url != ABOUT {
             self.set_appearance(false)?;
         }
-        self.sync_url(i)?;
+        let (i, _) = self.sync_url(i)?;
         if let Some(opening) = self.opening_start.filter(|o| o.target == key)
             && (!started || event_url != ABOUT)
         {
@@ -1934,7 +1975,7 @@ impl App {
             return Ok(());
         };
         self.tabs[i].pending = None;
-        let navigation_changed = self.sync_url(i)?;
+        let (i, navigation_changed) = self.sync_url(i)?;
         let mut update = navigation_changed;
         let mut valid_capture = false;
         if let Ok(data) = serde_json::from_str::<Value>(message) {
@@ -2059,7 +2100,8 @@ impl App {
             }
         }
         let current = self.current();
-        if self.sync_url(current)? {
+        let (current, changed) = self.sync_url(current)?;
+        if changed {
             if !self.review_landing(self.tabs[current].key(), self.tabs[current].url()) {
                 self.ai_invalidate("Адрес документа изменился. Сформируйте предпросмотр заново.");
             }
@@ -2075,14 +2117,15 @@ impl App {
                 && t.eligible(self.config.inactivity_seconds)
                 && !self.downloads.borrow().is_transfer_active(t.key())
         }) {
-            self.sync_url(i)?;
+            let (i, _) = self.sync_url(i)?;
             if self.tabs[i].eligible(self.config.inactivity_seconds) {
                 self.request_metadata(i, true)?;
             }
         } else if let Some(i) = self.tabs.iter().position(|t| {
             t.id != self.active && t.view.is_some() && t.pending.is_none() && t.repaint
         }) {
-            if self.sync_url(i)? {
+            let (i, changed) = self.sync_url(i)?;
+            if changed {
                 self.tabs_ui()?;
             }
             self.request_metadata(i, false)?;

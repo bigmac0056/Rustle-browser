@@ -1356,6 +1356,57 @@ body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin
   content:""; display:inline-block; width:22px; height:14px; margin-right:8px;
   background:repeating-linear-gradient(-56deg,var(--accent) 0 4px,transparent 4px 6px);
 }
+
+/* Keep pins visible when the regular strip scrolls. */
+#pins {
+  display:flex; align-items:center; gap:var(--tab-gap); flex:0 1 auto;
+  min-width:0; max-width:38%; overflow:auto; scrollbar-width:none;
+  border-inline-end:1px solid var(--border-strong); padding-inline-end:5px;
+}
+body:is([data-placement="top"],[data-placement="bottom"]) #pins {
+  flex-shrink:0; max-width:min(38%, max(46px, 100% - 320px)); overflow-y:hidden;
+}
+#pins::-webkit-scrollbar { display:none; }
+#pins .tab:not(:hover):not([data-active="true"]) { background:var(--bg-control); }
+#pins .tabname::after {
+  content:""; width:13px; height:13px; margin-right:6px; flex:none;
+  background:var(--text-secondary); opacity:.8;
+  -webkit-mask:var(--pin-icon) center/contain no-repeat;
+  mask:var(--pin-icon) center/contain no-repeat;
+}
+#pins .tab[data-active="true"] .tabname::after { background:var(--accent); opacity:1; }
+#pins .tab[data-active="true"] .tabname { color:var(--text-primary); }
+#pins .tab:focus-within { border-color:var(--accent); }
+:root {
+  --pin-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m11 2 7 7m-6-6L7 8l-3 .5 7.5 7.5.5-3 5-5M8 12l-6 6'/%3E%3C/svg%3E");
+}
+body:is([data-placement="top"],[data-placement="bottom"]) #pins .tab {
+  flex:0 0 40px; width:40px; min-width:0;
+}
+body:is([data-placement="top"],[data-placement="bottom"]) #pins .tabname {
+  padding:0; justify-content:center;
+}
+body:is([data-placement="top"],[data-placement="bottom"]) #pins :is(.tabtext,.unloaded),
+body:is([data-placement="top"],[data-placement="bottom"]) #pins .tabname::after { display:none; }
+body:is([data-placement="left"],[data-placement="right"]) #pins {
+  flex-direction:column; width:100%; max-width:none; max-height:40%; min-height:0;
+  align-items:stretch; gap:3px; padding:0 0 5px;
+  border-inline-end:0; border-bottom:1px solid var(--border-strong);
+}
+#tab-menu {
+  position:fixed; z-index:100; padding:4px; width:min(212px, 96vw);
+  background:var(--bg-elevated); color:var(--text-primary);
+  border:1px solid var(--border-strong); border-radius:var(--radius-md);
+  box-shadow:0 3px 14px #0003;
+}
+#tab-menu button {
+  display:flex; align-items:center; gap:9px; padding:0 10px;
+  width:100%; height:30px; font-size:13px; color:inherit;
+  border:0; background:transparent; border-radius:var(--radius-sm);
+}
+#tab-menu button:is(:hover,:focus-visible) { background:var(--accent-soft); }
+#tab-menu .ico { width:15px; height:15px; }
+#tab-menu-pin .ico { color:var(--accent); }
 </style>
 <style id="glass-style"></style>
 </head>
@@ -1456,6 +1507,7 @@ body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin
   </div>
 
   <div id="tabsrow">
+    <div id="pins" role="group" aria-label="Закреплённые вкладки" hidden></div>
     <div id="tabstrip" role="group" aria-label="Открытые вкладки"></div>
     <button id="newTab" class="tab-action-btn" aria-label="Новая вкладка" title="Новая вкладка (⌘T)">
       <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
@@ -1663,6 +1715,16 @@ body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin
   <p id="library-status" role="status" aria-live="polite"></p>
 </section>
 
+<div id="tab-menu" role="menu" aria-label="Действия с вкладкой" hidden>
+  <button id="tab-menu-pin" role="menuitem" type="button">
+    <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="m11 2 7 7m-6-6L7 8l-3 .5 7.5 7.5.5-3 5-5M8 12l-6 6"/></svg>
+    <span id="tab-menu-label"></span>
+  </button>
+  <button id="tab-menu-close" role="menuitem" type="button">
+    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M3 13 13 3"/></svg>
+    Закрыть вкладку
+  </button>
+</div>
 <script nonce="rustle-shell">
 'use strict';
 
@@ -2288,6 +2350,70 @@ el('bookmark-add').onclick = () => { if (!el('bookmark-add').disabled) send('boo
 el('bookmark-import').onclick = () => send('bookmarkImport');
 el('bookmark-export').onclick = () => send('bookmarkExport');
 
+const tabMenu = el('tab-menu');
+const pinCommand = el('tab-menu-pin');
+const closeCommand = el('tab-menu-close');
+let menuTarget = null;
+function dismissTabMenu(restore = false) {
+  if (!menuTarget) return;
+  const node = nodes.get(menuTarget.id);
+  menuTarget = null;
+  tabMenu.hidden = true;
+  node?.select.setAttribute('aria-expanded','false');
+  if (restore) node?.select.focus();
+}
+function showTabMenu(id, event) {
+  event.preventDefault();
+  const node = nodes.get(id);
+  if (!node) return;
+  dismissTabMenu();
+  menuTarget = {id, pinned:node.pinned, canPin:node.canPin};
+  node.select.setAttribute('aria-expanded','true');
+  pinCommand.hidden = !node.canPin;
+  el('tab-menu-label').textContent = node.pinned ? 'Открепить вкладку' : 'Закрепить вкладку';
+  tabMenu.hidden = false;
+  const rect = node.row.getBoundingClientRect();
+  const x = event.clientX || rect.left;
+  const y = event.clientY || rect.bottom;
+  const inset = document.body.dataset.windowControls === 'true' ? 88 : 4;
+  const left = Math.max(inset, Math.min(x, window.innerWidth - tabMenu.offsetWidth - 4));
+  const top = Math.max(4, Math.min(y, window.innerHeight - tabMenu.offsetHeight - 4));
+  tabMenu.setAttribute('style','left:'+left+'px;top:'+top+'px');
+  (node.canPin ? pinCommand : closeCommand).focus();
+}
+pinCommand.onclick = () => {
+  if (!menuTarget?.canPin) return;
+  const {id, pinned} = menuTarget;
+  dismissTabMenu(true);
+  send('setTabPinned',{id,pinned:!pinned});
+};
+closeCommand.onclick = () => {
+  if (!menuTarget) return;
+  const {id} = menuTarget;
+  dismissTabMenu();
+  send('closeTab',{id});
+};
+tabMenu.onkeydown = e => {
+  if (['ArrowDown','ArrowUp','Home','End'].includes(e.key)) {
+    e.preventDefault();
+    const pin = e.key === 'Home' || (e.key !== 'End' && document.activeElement === closeCommand);
+    (pin && !pinCommand.hidden ? pinCommand : closeCommand).focus();
+  } else if (e.key === 'Escape' || e.key === 'Tab') {
+    e.preventDefault();
+    e.stopPropagation();
+    dismissTabMenu(true);
+  }
+};
+document.addEventListener('pointerdown', e => {
+  if (menuTarget && !tabMenu.contains(e.target)) dismissTabMenu();
+}, true);
+// WebKit can blur a focused button before dispatching a click on its sibling.
+tabMenu.onmousedown = e => e.preventDefault();
+tabMenu.onfocusout = e => {
+  if (!tabMenu.contains(e.relatedTarget)) dismissTabMenu();
+};
+window.addEventListener?.('blur', () => dismissTabMenu());
+window.addEventListener?.('resize', () => dismissTabMenu());
 function makeTab(id) {
   const row = make('div', 'tab');
   const select = make('button', 'tabname');
@@ -2314,6 +2440,12 @@ function makeTab(id) {
   const close = make('button', 'tabclose');
   close.type = 'button';
   close.onclick = () => send('closeTab', {id});
+  select.setAttribute('aria-haspopup','menu');
+  select.setAttribute('aria-keyshortcuts','Shift+F10');
+  row.oncontextmenu = e => showTabMenu(id,e);
+  select.onkeydown = e => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showTabMenu(id,e);
+  };
   row.append(select, close);
   return {row, select, close, image, glyph, text, sleep, privateMark, icon: null, iconInput: null};
 }
@@ -2322,11 +2454,15 @@ function updateTab(node, tab) {
   const selected = tab.id === activeId;
   const sleeping = tab.unloaded === true;
   const privateTab = tab.private === true;
+  node.canPin = !privateTab && tab.canPin === true;
+  node.pinned = node.canPin && tab.pinned === true;
+  node.close.hidden = node.pinned;
+  node.row.dataset.pinned = String(node.pinned);
   node.row.dataset.active = String(selected);
   node.row.dataset.private = String(privateTab);
   node.privateMark.hidden = !privateTab;
   node.text.textContent = name;
-  node.select.title = (privateTab ? 'Приватная вкладка: ' : '') + name + (sleeping ? ' (выгружена)' : '');
+  node.select.title = (node.pinned ? 'Закреплённая вкладка: ' : privateTab ? 'Приватная вкладка: ' : '') + name + (sleeping ? ' (выгружена)' : '');
   node.select.setAttribute('aria-label', node.select.title);
   node.select.setAttribute('aria-pressed', String(selected));
   node.close.title = 'Закрыть вкладку: ' + name;
@@ -2385,7 +2521,10 @@ function renderTabs(state) {
   el('reopenTab').disabled = state.canReopen !== true;
   const list = el('tabstrip');
   const ids = new Set();
-  const ordered = [];
+  const pins = el('pins');
+  const focused = document.activeElement;
+  let moved = false;
+  let pinCount = 0, regularCount = 0;
   for (const tab of state.tabs.slice(0, 128)) {
     if (!tab || !tabId(tab.id) || ids.has(tab.id)) continue;
     ids.add(tab.id);
@@ -2395,7 +2534,12 @@ function renderTabs(state) {
       nodes.set(tab.id, node);
     }
     updateTab(node, tab);
-    ordered.push(node);
+    const group = node.pinned ? pins : list;
+    const index = node.pinned ? pinCount++ : regularCount++;
+    if (node.row !== group.children[index]) {
+      group.insertBefore(node.row, group.children[index] || null);
+      moved = true;
+    }
   }
   for (const [id, node] of nodes) {
     if (!ids.has(id)) {
@@ -2403,11 +2547,14 @@ function renderTabs(state) {
       nodes.delete(id);
     }
   }
-  for (let i = 0; i < ordered.length; i++) {
-    const row = ordered[i].row;
-    if (row !== list.children[i]) list.insertBefore(row, list.children[i] || null);
+  pins.hidden = !pinCount;
+  if (menuTarget) {
+    const target = nodes.get(menuTarget.id);
+    if (reoriented || oldActive !== activeId || !target ||
+        target.pinned !== menuTarget.pinned || target.canPin !== menuTarget.canPin) dismissTabMenu();
   }
-  if (oldActive !== activeId || reoriented) {
+  if (moved && focused?.isConnected && document.activeElement !== focused && !tabMenu.contains(focused)) focused.focus();
+  if (oldActive !== activeId || reoriented || moved) {
     nodes.get(activeId)?.row.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
   activePrivate = state.activePrivate === true || state.tabs.some(tab => tab && tab.id === activeId && tab.private === true);

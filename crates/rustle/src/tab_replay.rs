@@ -95,12 +95,14 @@ impl Replay {
                 if a.tabs.len() != 2
                     || i != 1
                     || t.view.is_none()
+                    || !a.tabs[0].state.pinned
+                    || t.state.pinned
                     || !a.tabs[0].url().ends_with("/second")
                     || a.tabs[0].view.is_some()
                     || !t.url().ends_with("/long")
-                    || a.closed
-                        .last()
-                        .is_none_or(|tab| tab.url.as_deref().is_none_or(|u| !u.ends_with("/first")))
+                    || a.closed.last().is_none_or(|tab| {
+                        !tab.pinned || tab.url.as_deref().is_none_or(|u| !u.ends_with("/first"))
+                    })
                     || a.config.placement != TabPlacement::Bottom
                     || t.prefs.zoom_percent != 125
                     || !t.prefs.keep_loaded
@@ -242,6 +244,9 @@ impl Replay {
                 }
                 2 => {
                     a.reopen()?;
+                    if a.current() != 1 || !a.tabs[1].state.pinned {
+                        return Err("Closed pin did not rejoin the pinned prefix".into());
+                    }
                     self.advance(
                         "background tab loads only on selection; reopened persisted closed entry",
                     );
@@ -268,6 +273,20 @@ impl Replay {
                 self.advance("data PNG visibly decoded in shell; set form and created second tab");
             }
             2 => {
+                let active = a.active;
+                for (id, pinned) in [(2, true), (1, true), (2, false), (2, true), (1, false)] {
+                    a.shell_command(
+                        &json!({"v":1,"action":"setTabPinned","id":id.to_string(),"pinned":pinned})
+                            .to_string(),
+                    )?;
+                }
+                if a.active != active
+                    || a.tabs[0].id != 2
+                    || !a.tabs[0].state.pinned
+                    || a.tabs[1].state.pinned
+                {
+                    return Err("Pin order or active identity changed".into());
+                }
                 a.select(1, false)?;
                 self.advance("second WebView loaded; same-origin PNG visibly decoded in shell");
             }
@@ -322,7 +341,15 @@ impl Replay {
                 self.advance("closed tab reopened with URL and scroll");
             }
             12 => {
+                a.set_tab_pinned(a.active, true)?;
                 a.close(a.active)?;
+                let long = a
+                    .tabs
+                    .iter()
+                    .find(|t| t.url().ends_with("/long"))
+                    .ok_or("Missing long page")?
+                    .id;
+                a.select(long, false)?;
                 a.set_placement("bottom")?;
                 a.set_site(&json!({"host":"127.0.0.1","zoom":1.25,"keepLoaded":true}))?;
                 self.earlier = a.tabs[a.current()].generation;
