@@ -15,6 +15,7 @@ pub struct Probe {
     since: Instant,
     proxy: EventLoopProxy<Message>,
     old_visit: u64,
+    created: bool,
 }
 impl Probe {
     pub fn start(origin: &str, p: EventLoopProxy<Message>) -> AppResult<Self> {
@@ -42,6 +43,7 @@ impl Probe {
             since: Instant::now(),
             proxy: p,
             old_visit: 0,
+            created: false,
         })
     }
     fn advance(&mut self) {
@@ -55,6 +57,16 @@ impl Probe {
         let fixture_url = |path: &str| format!("{}{path}", self.base);
         if matches!(msg, Message::Tick) && app.shell_ready {
             if self.step == 0 {
+                // Exercise navigation, downloads and redirects after changing
+                // ownership of a local start view.
+                if !self.created {
+                    app.native(Action::NewTab)?;
+                    self.created = true;
+                    return Ok(false);
+                }
+                if app.start_pending() {
+                    return Ok(false);
+                }
                 app.navigate(&fixture_url("/first"))?;
                 self.advance();
                 return Ok(false);

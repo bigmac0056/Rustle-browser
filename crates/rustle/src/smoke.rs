@@ -1,5 +1,5 @@
 //! Opt-in native smoke test: child bounds + actual DOM viewports, then resize and repeat.
-use crate::{App, Message};
+use crate::{Action, App, Message, view::NavigationView};
 use rustle_core::Surface;
 use std::{
     error::Error,
@@ -13,6 +13,7 @@ pub struct Smoke {
     start: Instant,
     round: u8,
     matches: [bool; 2],
+    original: String,
 }
 
 impl Smoke {
@@ -28,22 +29,18 @@ impl Smoke {
             start: Instant::now(),
             round: 0,
             matches: [false; 2],
+            original: String::new(),
         }
     }
 
-    pub fn handle(
-        &mut self,
-        message: &Message,
-        app: &App,
-        shell_ready: bool,
-    ) -> Result<bool, Box<dyn Error>> {
+    pub fn handle(&mut self, message: &Message, app: &mut App) -> Result<bool, Box<dyn Error>> {
         let l = app.layout();
         match message {
             Message::Tick => {
                 if self.start.elapsed() > Duration::from_secs(20) {
                     return Err(format!(
-                        "smoke timeout: round={}, shell ready={shell_ready}, seen={:?}",
-                        self.round, self.matches
+                        "smoke timeout: round={}, shell ready={}, seen={:?}",
+                        self.round, app.shell_ready, self.matches
                     )
                     .into());
                 }
@@ -56,6 +53,99 @@ impl Smoke {
                             .abs()
                             > 1.)
                 {
+                    return Ok(false);
+                }
+                if self.round >= 3 {
+                    if app.start_pending() {
+                        return Ok(false);
+                    }
+                    if self.round == 3 && app.content().web.id() == self.original {
+                        return Err("Draft page was shared".into());
+                    }
+                    let round = self.round;
+                    let proxy = self.proxy.clone();
+                    let js = match round {
+                        3 => "document.getElementById('search-input')?.value === ''",
+                        4 => "document.getElementById('search-input')?.value === 'local draft'",
+                        5 => {
+                            "document.getElementById('sp-search-google')?.getAttribute('aria-pressed') === 'true'"
+                        }
+                        6 => "document.getElementById('engine-name')?.textContent === 'Google'",
+                        7 => {
+                            "document.getElementById('sp-search-duckduckgo')?.getAttribute('aria-pressed') === 'true'"
+                        }
+                        _ => unreachable!(),
+                    };
+                    let view = if matches!(round, 5 | 7) {
+                        &app.shell
+                    } else {
+                        app.content()
+                    };
+                    view.evaluate_script_with_callback(js, move |v| {
+                        let _ = proxy.send_event(Message::Observed {
+                            round,
+                            surface: Surface::Content,
+                            ok: v == "true",
+                        });
+                    })?;
+                    return Ok(false);
+                }
+                if self.round == 2 {
+                    if app.start_pending() {
+                        return Ok(false);
+                    }
+                    // Exercise the real native tab path without taking OS focus.
+                    // Occlusion can mark an unfocused macOS window as
+                    // document.hidden even when its child is correctly shown.
+                    #[cfg(target_os = "macos")]
+                    {
+                        use wry::WebViewExtMacOS;
+                        if app.content().web.id() != self.original {
+                            return Err("Start child recreated".into());
+                        }
+                        if app.content().web.webview().isHidden() {
+                            return Ok(false);
+                        }
+                    }
+                    for (surface, view, js) in [
+                        (
+                            Surface::Shell,
+                            &app.shell,
+                            r#"(() => {
+                            const rect = id => document.getElementById(id).getBoundingClientRect();
+                            const shield = rect('shield'), nav = rect('nav');
+                            const native = document.body.dataset.windowControls === 'true';
+                            const inset = rect('tabstrip').left;
+                            return (!native || (inset >= 80 && inset <= 96))
+                                && document.querySelectorAll('.tab').length === 7
+                                && nav.height >= 37 && rect('back').width >= 33
+                                && Math.abs(shield.width - rect('downloads').width) <= 2
+                                && [shield,nav,rect('reload'),rect('ai-open')].every(r =>
+                                    r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight);
+                        })()"#,
+                        ),
+                        (
+                            Surface::Content,
+                            app.content(),
+                            r#"(() => {
+                            const input = document.getElementById('search-input');
+                            if (!input || !document.body.dataset.start) return false;
+                            input.focus();
+                            input.value='local draft';
+                            input.dispatchEvent(new Event('input'));
+                            return document.activeElement === input;
+                        })()"#,
+                        ),
+                    ] {
+                        let proxy = self.proxy.clone();
+                        view.evaluate_script_with_callback(js, move |v| {
+                            let _ = proxy.send_event(Message::Observed {
+                                round: 2,
+                                surface,
+                                ok: v == "true",
+                            });
+                        })?;
+                    }
                     return Ok(false);
                 }
                 for (surface, view, b) in [
@@ -79,7 +169,56 @@ impl Smoke {
                     Surface::Content => 1,
                     Surface::Ai => return Ok(false),
                 }] = true;
-                if shell_ready && self.matches == [true; 2] {
+                if app.shell_ready && self.matches == [true; 2] {
+                    #[cfg(target_os = "macos")]
+                    if !app.content().swipes_enabled() || app.shell.swipes_enabled() {
+                        return Err("Swipe navigation must be limited to content".into());
+                    }
+                    if self.round == 2 {
+                        println!(
+                            "PASS new tab visible, toolbar fits and search receives DOM focus"
+                        );
+                        self.round = 3;
+                        #[cfg(target_os = "macos")]
+                        use wry::WebViewExtMacOS;
+                        #[cfg(target_os = "macos")]
+                        let draft = app.content().web.webview();
+                        app.native(Action::NewTab)?;
+                        #[cfg(target_os = "macos")]
+                        if draft.isHidden() || !app.start_pending() {
+                            return Err("Draft page was lost during the handoff".into());
+                        }
+                        return Ok(false);
+                    }
+                    if self.round == 3 {
+                        self.round = 4;
+                        app.native(Action::CloseTab)?;
+                        return Ok(false);
+                    }
+                    if self.round == 4 {
+                        println!("PASS draft isolated and restored after closing blank tab");
+                        self.round = 5;
+                        app.content()
+                            .evaluate_script("document.getElementById('engine-btn').click()")?;
+                        return Ok(false);
+                    }
+                    if self.round == 5 {
+                        self.round = 6;
+                        app.native(Action::NewTab)?;
+                        return Ok(false);
+                    }
+                    if self.round == 6 {
+                        self.round = 7;
+                        app.content()
+                            .evaluate_script("document.getElementById('engine-btn').click()")?;
+                        return Ok(false);
+                    }
+                    if self.round == 7 {
+                        println!(
+                            "PASS Google carried to a new tab, DuckDuckGo restored in settings"
+                        );
+                        return Ok(true);
+                    }
                     println!(
                         "PASS round={} scale={} native+DOM shell={}x{} content={}x{} at y={}; shell IPC ready",
                         self.round,
@@ -90,6 +229,28 @@ impl Smoke {
                         l.content.height,
                         l.content.y
                     );
+                    if self.round == 1 && cfg!(debug_assertions) {
+                        self.round = 2;
+                        self.matches = [false; 2];
+                        #[cfg(target_os = "macos")]
+                        use wry::WebViewExtMacOS;
+                        #[cfg(target_os = "macos")]
+                        let previous = app.content().web.webview();
+                        self.original = app.content().web.id().to_owned();
+                        // No load callback can mask a missing frame during this burst.
+                        for _ in 0..6 {
+                            app.native(Action::NewTab)?;
+                            #[cfg(target_os = "macos")]
+                            if previous.isHidden()
+                                || !std::ptr::eq(&*previous, &*app.content().web.webview())
+                            {
+                                return Err(
+                                    "Expected the same visible start view across Cmd+T".into()
+                                );
+                            }
+                        }
+                        return Ok(false);
+                    }
                     if self.round == 1 {
                         println!("PASS native smoke; closing");
                         return Ok(true);

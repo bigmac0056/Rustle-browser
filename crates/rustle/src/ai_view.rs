@@ -17,6 +17,7 @@ impl App {
             self.ai_view = Some(
                 WryEngine {
                     parent: &self.window,
+                    start_html: None,
                     proxy: self.proxy.clone(),
                     files: Default::default(),
                     downloads: self.downloads.clone(),
@@ -60,6 +61,22 @@ impl App {
         }
         Ok(())
     }
+    pub(super) fn ai_skin(&self) -> AppResult<()> {
+        if self.ai.ready {
+            let css = if self.config.start_page.skin.neon() {
+                include_str!("../assets/neon-ai.css")
+            } else if self.config.start_page.skin != Skin::Classic {
+                include_str!("../assets/day-ai.css")
+            } else {
+                ""
+            };
+            self.ai_event((
+                "skin",
+                json!({"name": self.config.start_page.skin.name(), "css":css}),
+            ))?;
+        }
+        Ok(())
+    }
     pub(super) fn ai_notice(&self, text: &str) -> AppResult<()> {
         self.ai_event(("notice", json!({"text":text})))
     }
@@ -99,6 +116,9 @@ impl App {
         let action = field("action");
         if action == "aiReady" {
             self.ai.ready = true;
+            if self.config.start_page.skin != Skin::Classic {
+                self.ai_skin()?;
+            }
             self.ai_event(("profiles", self.ai.profiles()))?;
             self.review_available = None;
             self.review_tick()?;
@@ -136,6 +156,72 @@ impl App {
                 }
                 self.review_tick()?;
             }
+            "aiSaveProfile" => {
+                if !self.ai.idle() {
+                    self.ai_notice("Сначала остановите или дождитесь текущего ответа.")?;
+                    return Ok(());
+                }
+                let kind = match field("provider_type") {
+                    "openai_compat" => crate::ai_profiles::ProviderType::OpenAiCompat,
+                    "anthropic" => crate::ai_profiles::ProviderType::Anthropic,
+                    "gemini" => crate::ai_profiles::ProviderType::Gemini,
+                    "ollama" => crate::ai_profiles::ProviderType::Ollama,
+                    _ => {
+                        self.ai_notice("Неизвестный тип провайдера.")?;
+                        return Ok(());
+                    }
+                };
+                let max_context = body["max_context_chars"].as_u64().unwrap_or(8000);
+                let max_context = usize::try_from(max_context).unwrap_or(usize::MAX);
+                let profile = crate::ai_profiles::AiProfile {
+                    id: field("id").to_owned(),
+                    name: field("name").to_owned(),
+                    provider_type: kind,
+                    base_url: field("base_url").to_owned(),
+                    model: field("model").to_owned(),
+                    max_context_chars: max_context,
+                    agent_enabled: body["agent_enabled"].as_bool().unwrap_or(false),
+                    stream: body["stream"].as_bool().unwrap_or(true),
+                };
+                match self.ai.save_profile(&self.dir, profile) {
+                    Ok(()) => {
+                        self.review_clear("Профиль обновлён.")?;
+                        self.ai_event(("profiles", self.ai.profiles()))?;
+                        self.review_tick()?;
+                        self.ai_notice("Профиль сохранён.")?;
+                    }
+                    Err(e) => self.ai_notice(&e)?,
+                }
+            }
+            "aiDeleteProfile" => {
+                if !self.ai.idle() {
+                    self.ai_notice("Сначала остановите или дождитесь текущего ответа.")?;
+                    return Ok(());
+                }
+                match self.ai.delete_profile(&self.dir, field("id")) {
+                    Ok(()) => {
+                        self.review_clear("Профиль удалён.")?;
+                        self.ai_event(("profiles", self.ai.profiles()))?;
+                        self.review_tick()?;
+                        self.ai_notice("Профиль удалён.")?;
+                    }
+                    Err(e) => self.ai_notice(&e)?,
+                }
+            }
+            "aiSetKey" => match self.ai.set_profile_key(field("id"), field("key")) {
+                Ok(()) => {
+                    self.ai_event(("profiles", self.ai.profiles()))?;
+                    self.ai_notice("Ключ сохранён в системное хранилище.")?;
+                }
+                Err(e) => self.ai_notice(&e)?,
+            },
+            "aiDeleteKey" => match self.ai.delete_profile_key(field("id")) {
+                Ok(()) => {
+                    self.ai_event(("profiles", self.ai.profiles()))?;
+                    self.ai_notice("Ключ удалён из системного хранилища.")?;
+                }
+                Err(e) => self.ai_notice(&e)?,
+            },
             "aiRejectAction" => self.review_reject(field("token"))?,
             "aiApproveAction" => self.review_approve_action(field("token"))?,
             "aiDiscardPreview" => {

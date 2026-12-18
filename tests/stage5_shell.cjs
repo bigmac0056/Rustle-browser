@@ -34,7 +34,7 @@ class Element {
 function setup() {
   const elements = new Map(), messages = [];
   for (const m of html.matchAll(/<(\w+)\b[^>]*?\bid="([^"]+)"([^>]*)>/g)) {
-    const n=new Element(m[1]);
+    const n=new Element(m[1]); n.id=m[2];
     n.hidden=/\bhidden\b/.test(m[3]); n.disabled=/\bdisabled\b/.test(m[3]); elements.set(m[2],n);
   }
   const by=id=>elements.get(id);
@@ -47,8 +47,25 @@ function setup() {
   vm.runInNewContext(script,{window,document,URL,atob},{filename:'shell.html',timeout:1500});
   assert.deepEqual(messages.pop(),{v:1,action:'ready'});
   const ui=window.rustleUi, click=id=>by(id).click();
-  return {ui,by,click,messages,events,last:()=>messages.at(-1)};
+  return {document,ui,by,click,messages,events,last:()=>messages.at(-1)};
 }
+test('content navigation updates the stale focused address but preserves active typing',()=>{
+  const {ui,by,document}=setup();
+  const address=by('address');
+  document.activeElement=address;
+  document.hasFocus=()=>true;
+  ui.page('https://example.test/',false,false);
+  assert.equal(address.value,'https://example.test/');
+  assert.equal(by('url-ico-search').attrs.has('hidden'),true);
+  assert.equal(by('url-ico-https').attrs.has('hidden'),false);
+  address.value='unfinished query';
+  ui.page('https://example.test/redirect',true,false);
+  assert.equal(address.value,'unfinished query');
+  document.hasFocus=()=>false;
+  ui.page('http://localhost:8123/',true,false);
+  assert.equal(address.value,'http://localhost:8123/');
+  assert.equal(by('url-ico-local').attrs.has('hidden'),false);
+});
 const state=(kind,rows)=>({kind,rows,visible:true,canOpen:true,canAdd:true});
 const row=(id,title='Page',url='https://example.test/page')=>({id,title,url});
 const snapshot=(activeId, tabs, fields={})=>({v:1,placement:'top',activeId,tabs,canReopen:false,...fields});
@@ -121,4 +138,192 @@ test('private creation, row badges, disabled ordinary actions and clearing libra
   ui.tabs(snapshot('1',tabs,{privateAvailable:false}));
   assert.equal(by('private-state').hidden,true); assert.equal(by('newPrivateTab').disabled,true);
   assert.equal(by('library-open').disabled,false);
+});
+test('start page customization sends startPageSettings and blocks it in private mode',() => {
+  const {ui,by,click,last,messages}=setup();
+  ui.tabs(snapshot('1',[{id:'1',title:'Новая вкладка'}],{
+    startPage:{wallpaper:'sakura',clock_visible:true,clock_style:'orbit',clock_date:true,clock_seconds:false,clock_12h:false,
+      search_engine:'duckduckgo',scale_percent:100,dim_percent:10,tiles:[{title:'Rust',url:'https://www.rust-lang.org/'}]}
+  }));
+  assert.equal(by('sp-clock-size').value, '100');
+  by('sp-clock-size').value='145';
+  by('sp-clock-size').oninput();
+  assert.equal(by('sp-clock-value').textContent,'145%');
+  by('sp-clock-size').onchange();
+  assert.deepEqual(last(),{v:1,action:'startPageSettings',clock_size:145});
+  click('sp-wall-mountains');
+  assert.deepEqual(last(),{v:1,action:'startPageSettings',wallpaper:'mountains'});
+  by('sp-tile-title').value='Docs'; by('sp-tile-url').value='docs.rs';
+  click('sp-tile-add');
+  assert.equal(last().action,'startPageSettings');
+  assert.equal(last().tiles.length,2);
+  assert.equal(last().tiles[1].url,'https://docs.rs/');
+  by('sp-tile-list').value='0';
+  click('sp-tile-del');
+  assert.equal(last().tiles.length,1);
+  assert.equal(last().tiles[0].url,'https://docs.rs/');
+  const before=messages.length;
+  ui.tabs(snapshot('2',[{id:'2',title:'Private',private:true}],{activePrivate:true}));
+  assert.equal(by('sp-clock-size').disabled, true);
+  by('sp-clock-size').onchange();
+  click('sp-wall-forest');
+  assert.equal(messages.length,before);
+});
+test('EVA, tab symbols and a path-free native wallpaper request', () => {
+  const {ui,by,click,last,messages} = setup();
+  const show = symbol => ui.tabs(snapshot('1',[{id:'1',title:'Other',symbol}],{
+    hasWallpaper:true, startPage:{eva:true, wallpaper:'custom'}
+  }));
+  show('google');
+  const glyph = by('tabstrip').children[0].children[0].children[0].children[0];
+  assert.equal(glyph.dataset.symbol,'google');
+  show('F');
+  assert.equal(glyph.textContent,'F');
+  assert.equal(by('sp-wall-custom').hidden,false);
+  click('theme-dark');
+  assert.equal(last().eva,false);
+  assert.equal(last().toolbar.theme,'dark');
+  click('theme-eva');
+  assert.deepEqual(last(),{v:1,action:'startPageSettings',eva:true});
+  click('sp-photo');
+  assert.deepEqual(last(),{v:1,action:'pickWallpaper'});
+  const before=messages.length;
+  ui.tabs(snapshot('2',[{id:'2',title:'Private',private:true}],{activePrivate:true}));
+  click('sp-photo');
+  assert.equal(by('sp-wall-custom').hidden,true);
+  assert.equal(messages.length,before);
+});
+
+test('right drawer replaces top customization, saves backgrounds and restores toolbar geometry',()=>{
+  const {ui,by,click,last}=setup();
+  assert.equal(by('customize-open'),undefined);
+  ui.appearance([[0,0,920,92],[582,92,338,488]]);
+  assert.equal(by('customize-panel').hidden,false);
+  assert.match(by('customize-panel').attrs.get('style'),/left:582px/);
+  for (const name of ['white','minimal','circuit','eva']) {
+    click('sp-wall-'+name);
+    assert.deepEqual(last(),{v:1,action:'startPageSettings',wallpaper:name});
+    assert.equal(by('sp-dim').disabled,['white','minimal'].includes(name));
+  }
+  click('cust-tab-clock');
+  assert.equal(by('cust-pane-clock').hidden,false);
+  click('customize-close');
+  assert.deepEqual(last(),{v:1,action:'closeAppearance',focus:true});
+  ui.appearance(null);
+  assert.equal(by('customize-panel').hidden,true);
+  assert(!by('chrome').attrs.has('style'));
+});
+test('saved interface controls apply without sending another change',()=>{
+  const {ui,by,document,messages}=setup();
+  ui.preferences({theme:'light',accent:'slate',density:'compact',hidden:{downloads:true},
+    order:['ai','shield','library','downloads','site']});
+  assert.equal(by('slot-downloads').hidden,true);
+  assert.equal(document.body.dataset.density,'compact');
+  assert.equal(by('slot-ai').dataset.order,'0');
+  assert.equal(messages.length,0);
+});
+
+test('shield icon retains native filter choices and status',()=>{
+  const {ui,by,last}=setup();
+  const adblock={state:'ready',host:'example.org',platform:'macos',estimate:3,network:true,youtube:true};
+  ui.tabs(snapshot('1',[{id:'1',title:'Example'}],{adblock}));
+  const menu=by('shield');
+  assert.equal(by('slot-shield').dataset.order,'0');
+  assert.match(menu.title,/3 совпадений/);
+  menu.value='site';
+  menu.onchange();
+  assert.deepEqual(last(),{v:1,action:'adblockSite',host:'example.org',disabled:true});
+  assert.equal(menu.value,'');
+  ui.tabs(snapshot('1',[{id:'1',title:'Example'}],{adblock:{...adblock,state:'failed'}}));
+  assert.equal(by('shield-wrap').dataset.state,'failed');
+  assert.equal(by('shieldYoutube').disabled,false);
+  assert.match(by('shieldYoutube').textContent,/✓ Видеореклама YouTube/);
+  menu.value='youtube';
+  menu.onchange();
+  assert.deepEqual(last(),{v:1,action:'adblockToggle',layer:'youtube',enabled:false});
+  ui.tabs(snapshot('1',[{id:'1',title:'Example'}],{adblock:{...adblock,platform:'preview'}}));
+  assert.equal(by('shieldYoutube').hidden,true);
+  assert.equal(by('shieldYoutube').disabled,true);
+});
+
+test('Mac window gestures only start on empty background of an integrated tab bar',()=>{
+  const {ui,by,messages,last}=setup();
+  const show = fields => ui.tabs(snapshot('1',[{id:'1',title:'A'}],fields));
+  const down = (id,detail=1,button=0) => by('tabsrow').onmousedown({
+    target:by(id), detail, button, preventDefault(){}
+  });
+  show({windowControls:true});
+  down('tabsrow');
+  assert.deepEqual(last(),{v:1,action:'dragWindow'});
+  down('tabactions',2);
+  assert.deepEqual(last(),{v:1,action:'zoomWindow'});
+  const before=messages.length;
+  down('newTab');
+  down('tabsrow',1,2);
+  show({placement:'left',windowControls:true});
+  down('tabstrip');
+  show({windowControls:false});
+  down('tabsrow');
+  assert.equal(messages.length,before);
+});
+
+test('exact site exception remains visible during a rules update and can be removed',()=>{
+  const {ui,by,last}=setup();
+  const adblock={state:'pending',host:'news.example.org',platform:'macos',siteDisabled:true,network:true};
+  ui.tabs(snapshot('1',[{id:'1',title:'A'}],{adblock}));
+  assert.equal(by('shieldStatus').textContent,'Щит · выкл');
+  assert.equal(by('shield-wrap').dataset.shieldDisabled,'true');
+  assert.match(by('shieldSite').textContent,/Включить на этом сайте · news\.example\.org/);
+  by('shield').value='site';
+  by('shield').onchange();
+  assert.deepEqual(last(),{v:1,action:'adblockSite',host:'news.example.org',disabled:false});
+});
+
+test('window drag follows the captured pointer only until release',()=>{
+  const {ui,by,last,messages}=setup();
+  ui.tabs(snapshot('1',[{id:'1',title:'A'}],{windowControls:true}));
+  const row=by('tabsrow');
+  let captured;
+  row.setPointerCapture=id=>{captured=id;};
+  row.hasPointerCapture=id=>captured===id;
+  const start={target:row,pointerId:9,button:0,screenX:700,screenY:141,detail:1,preventDefault(){}};
+  row.onpointerdown(start);
+  row.onmousedown(start);
+  const move={...start,screenX:795,screenY:213};
+  row.onpointermove(move);
+  assert.deepEqual(last(),{v:1,action:'dragWindow',dx:95,dy:72});
+  const before=messages.length;
+  row.onpointermove({...move,pointerId:10});
+  row.onpointerup(move);
+  row.onpointermove(move);
+  assert.equal(messages.length,before);
+});
+
+test('Themes restore native wallpaper and respect private mode',() => {
+  const {ui,by,click,last,messages,document}=setup();
+  const show=(skin,activePrivate=false)=>ui.tabs(snapshot('1',[{id:'1',title:'Start'}],{
+    startPage:{eva:skin==='classic',skin,wallpaper:skin==='classic'?'circuit':skin}, activePrivate
+  }));
+  show('classic');
+  for (const skin of ['porcelain','tokyo','night','edge']) {
+    assert.equal(by('sp-wall-'+skin).hidden,true);
+    click('theme-'+skin);
+    assert.deepEqual(last(),{v:1,action:'startPageSettings',skin});
+    show(skin);
+    assert.equal(document.body.dataset.skin,skin);
+    assert.equal(by('sp-wall-'+skin).hidden,false);
+    for (const name of ['theme-'+skin,'sp-wall-'+skin]) assert.equal(by(name).attrs.get('aria-pressed'),'true');
+    for (const name of ['theme-eva','theme-system','theme-dark','theme-light']) {
+      assert.equal(by(name).attrs.get('aria-pressed'),'false');
+    }
+    click('sp-wall-'+skin);
+    assert.deepEqual(last(),{v:1,action:'startPageSettings',wallpaper:skin});
+  }
+  show('classic');
+  assert.equal(by('sp-wall-circuit').attrs.get('aria-pressed'),'true');
+  assert.equal(by('sp-wall-tokyo').hidden,true);
+  show('classic',true);
+  const count=messages.length;
+  click('theme-porcelain'); click('theme-tokyo'); click('sp-wall-tokyo');
+  assert.equal(messages.length,count);
 });

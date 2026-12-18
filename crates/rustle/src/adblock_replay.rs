@@ -173,10 +173,10 @@ impl Probe {
         }
         let (network, cosmetic, scriptlet, localhost) = match (self.mode, self.step) {
             (Mode::Write, 1 | 3) => (true, true, false, false),
-            (Mode::Write, 4 | 7) => (true, true, true, false),
+            (Mode::Write, 4 | 7 | 11) => (true, true, true, false),
             (Mode::Write, 5) => (true, false, true, false),
             (Mode::Write, 6) => (false, false, true, false),
-            (Mode::Write, 8 | 10) | (Mode::Restore, 1) => (false, false, false, false),
+            (Mode::Write, 8 | 10 | 12) | (Mode::Restore, 1) => (false, false, false, false),
             (Mode::Write, 9) | (Mode::Restore, 2) => (true, true, false, true),
             _ => return Ok(false),
         };
@@ -250,11 +250,28 @@ impl Probe {
                     "HTTP 302 from exempt into another exact hostname filters the destination",
                 );
             }
-            10 => {
+            10 | 11 => {
+                // Exercise the select handler in the real trusted Shell as well as
+                // the direct coordinator call at step 7.
+                a.shell.evaluate_script(
+                    r#"(() => {
+                    const menu = document.getElementById('shield');
+                    menu.value = 'site';
+                    menu.dispatchEvent(new Event('change'));
+                })()"#,
+                )?;
+                self.advance(if self.step == 10 {
+                    "redirect bypassed all layers; re-enable from the shield menu"
+                } else {
+                    "shield menu re-enabled all layers; disable the same host again"
+                });
+            }
+            12 => {
+                if !a.blocker.excluded("127.0.0.1") {
+                    return Err("Shield did not persist the exact exception".into());
+                }
                 a.save()?;
-                self.advance(
-                    "HTTP 302 into the exempt exact hostname bypasses all layers; settings saved",
-                );
+                self.advance("shield menu disabled all layers and refreshed the document");
                 return Ok(true);
             }
             _ => {}

@@ -6,156 +6,1644 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-rustle-shell'; img-src data:; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Rustle</title>
 <style>
-* { box-sizing: border-box }
-html, body { width: 100%; height: 100%; margin: 0; overflow: hidden }
-body { position: relative }
-body { background: #162e26; color: #f3faeb; font: 13px system-ui, sans-serif; color-scheme: dark }
-[hidden] { display: none !important }
-button, input, select { font: inherit; min-width: 0 }
-button, select { border: 0; border-radius: 6px; min-height: 27px; color: inherit; background: #2c4c3e; padding: 3px 7px }
-button { cursor: pointer }
-button:not(:disabled):hover, select:hover { background: #3c604e }
-button:disabled, select:disabled { opacity: .45; cursor: default }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #b8f88c; outline-offset: -2px }
-input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background: #ecf6e7; color: #14352a }
-#chrome { display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 0; padding: 5px 8px; gap: 4px }
-#toolbar, #tabsrow, #tabactions, #site, #nav, #finder { display: flex; align-items: center; gap: 4px; min-width: 0 }
-#toolbar, #tabsrow { flex: 0 0 34px }
-#tabsrow { overflow: hidden }
-#brand { color: #b8f88c; font-weight: 800; flex-shrink: 0 }
-#nav, #finder { flex: 1 1 0 }
-#finder input { flex: 1 1 0 }
-#matches, #hint { font-size: 11px; color: #cae0ce; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-#matches { max-width: 42px }
-#hint { max-width: 106px }
-#tabstrip { display: flex; flex: 1 1 auto; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin }
-.tab { display: flex; align-items: center; flex: 0 0 auto; width: clamp(92px, 21vw, 176px); min-width: 0; height: 29px; border: 1px solid transparent; border-radius: 6px; background: #213d32 }
-.tab[data-active="true"] { border-color: #8fcd70; background: #375646 }
-.tab button { background: transparent; min-height: 25px }
-.tab .tabname { display: flex; align-items: center; gap: 5px; flex: 1 1 0; text-align: left }
-.tabtext { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext }
-.icon { display: grid; place-items: center; width: 16px; height: 16px; flex: 0 0 16px; color: #bcddbe }
-.icon img { width: 16px; height: 16px; object-fit: contain }
-.tab[data-private="true"] { background: #39314d }
-.tab[data-private="true"][data-active="true"] { border: 2px solid #d3bbfa }
-.private-mark { color: #ead9ff; font-size: 10px; font-weight: 750; white-space: nowrap; flex: 0 0 auto }
-#private-state { color: #ead9ff; background: #46355d; border-radius: 4px; padding: 2px 5px; flex-shrink: 0; font-size: 11px; font-weight: 650; white-space: nowrap }
-#newPrivateTab { color: #ead9ff }
-.unloaded { flex: 0 0 auto; font-size: 10px; color: #bcddbe }
-.tab .tabclose { flex: 0 0 auto; padding: 2px 6px; color: #f3faeb }
-#tabactions, #site { flex: 0 0 auto }
-#shield { max-width: 105px; font-size: 12px }
-#shield[data-disabled="true"] { opacity: .72 }
-#placement, #zoom { padding-inline: 4px }
-#library { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 5px; padding: 8px; min-height: 0; background: #172d25 }
-.library-top, .library-actions { display: flex; align-items: center; gap: 5px; min-width: 0; flex: none }
-.library-top h1 { font-size: 14px; margin: 0; margin-right: 6px; color: #c5f0ad; white-space: nowrap }
-#library-close { margin-inline-start: auto }
-#library [aria-pressed="true"] { background: #b8f88c; color: #152e23; font-weight: 650 }
-.library-actions { flex-wrap: wrap }
-#library-search { flex: 1 1 105px; min-width: 85px; width: auto; min-height: 27px; align-self: stretch }
-#book-tools { display: flex; gap: 5px; align-items: center; flex-wrap: wrap }
-#library-list { flex: 1 1 0; min-height: 0; overflow: auto; scrollbar-width: thin }
-.librow { display: flex; gap: 4px; align-items: stretch; margin-bottom: 4px; border: 1px solid #3d5a4a; border-radius: 6px; background: #1f3a2f }
-.librow > button { text-align: left; background: transparent }
-.librow .lib-open { flex: 1 1 0; min-width: 0; padding-block: 4px }
-.lib-title, .lib-url, .lib-time { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; unicode-bidi: plaintext }
-.lib-title { font-weight: 650 }
-.lib-url, .lib-time { color: #c4daca; font-size: 11px }
-.lib-remove { flex: 0 0 auto; font-size: 16px }
-#library-empty, #library-status { color: #c4daca; font-size: 12px; margin: 0; unicode-bidi: plaintext }
-#library-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none }
-#library-status:empty { display: none }
-@media(max-width: 420px) { .library-top h1 { display:none } #library-search { flex-basis:100% } }
-@media(max-height: 140px) {
-  #library { gap:3px; padding:3px 6px }
-  #library-search { flex-basis:80px }
-  #library button, #library input { min-height:23px }
-  #library-list .lib-url, #library-list .lib-time { display:none }
-  .librow { margin-bottom:2px }
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --tab-h: 31px;
+  --control-h: 28px;
+  --omnibox-h: 38px;
+  --nav-size: 34px;
+  --nav-icon: 20px;
+  --chrome-pad-x: 10px;
+  --chrome-pad-y: 5px;
+  --chrome-gap: 6px;
+  --tab-gap: 4px;
+  --font-size: 13px;
+  --font-size-sm: 11px;
+
+  --glass-blur: blur(18px) saturate(160%);
+  --transition-fast: 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Default dark palette inspired by clean modern midnight-slate chrome */
+  --bg-app: #131718;
+  --bg-chrome: #181c1e;
+  --bg-surface: #1d2224;
+  --bg-elevated: #262c2e;
+  --bg-control: rgba(255, 255, 255, 0.06);
+  --bg-control-hover: rgba(255, 255, 255, 0.115);
+  --bg-input: rgba(11, 13, 20, 0.65);
+  --bg-input-focus: #111517;
+  --text-primary: #f1f2f7;
+  --text-secondary: #b2bcbe;
+  --text-muted: #929fa3;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --glass-bg: rgba(24, 28, 39, 0.84);
+  --glass-tab: transparent;
+  --glass-tab-hover: rgba(255, 255, 255, 0.065);
+  --glass-tab-active: rgba(255, 255, 255, 0.115);
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --shadow-tab: 0 2px 8px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --shadow-popup: 0 12px 28px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+
+  /* Default warm peach-copper accent */
+  --accent: #f0a587;
+  --accent-hover: #f5b79e;
+  --accent-soft: rgba(240, 165, 135, 0.17);
+  --accent-ring: rgba(240, 165, 135, 0.42);
+  --on-accent: #1d120e;
+
+  --private-accent: #c1a6f5;
+  --private-soft: rgba(193, 166, 245, 0.16);
+  --private-border: rgba(193, 166, 245, 0.42);
+  --danger: #e27870;
+  --danger-soft: rgba(226, 120, 112, 0.16);
+  --warn: #e5b772;
+  color-scheme: dark;
 }
-#keepLoaded[aria-pressed="true"], #ai-open[aria-pressed="true"] { color: #152e23; background: #b8f88c }
-[data-placement="bottom"] #tabsrow { order: -1 }
-:is([data-placement="left"], [data-placement="right"]) #chrome { justify-content: flex-start; padding: 6px; gap: 5px }
-:is([data-placement="left"], [data-placement="right"]) #brand,
-:is([data-placement="left"], [data-placement="right"]) #hint { display: none }
-:is([data-placement="left"], [data-placement="right"]) #toolbar { display: grid; grid-template-columns: repeat(4, min-content) 1fr; grid-template-rows: 27px 29px; flex-basis: 60px }
-:is([data-placement="left"], [data-placement="right"]) #downloads { grid-row: 1; grid-column: 5; justify-self: end }
-:is([data-placement="left"], [data-placement="right"]) #private-state { grid-row: 1; grid-column: 4 }
-:is([data-placement="left"], [data-placement="right"]) :is(#nav,#finder) { grid-row: 2; grid-column: 1 / -1 }
-:is([data-placement="left"], [data-placement="right"]) #tabsrow { flex: 1 1 0; flex-direction: column; align-items: stretch; order: 0 }
-:is([data-placement="left"], [data-placement="right"]) #tabactions { flex-wrap: wrap; order: -1 }
-:is([data-placement="left"], [data-placement="right"]) #site { margin-left: auto }
-:is([data-placement="left"], [data-placement="right"]) #tabstrip { flex-direction: column; flex: 1 1 0; align-items: stretch; overflow: hidden auto; min-height: 0 }
-:is([data-placement="left"], [data-placement="right"]) .tab { width: auto }
-@media (max-width: 600px) { #brand, #hint, .keep-text { display: none } }
-@media (max-width: 380px) { #private-state span { display:none } #chrome { padding-inline: 5px } #toolbar, #tabsrow { gap: 3px } }
+
+@media (prefers-color-scheme: light) {
+  body[data-theme="system"] {
+    --bg-app: #e9eeee;
+    --bg-chrome: #f1f4f4;
+    --bg-surface: #f8faf9;
+    --bg-elevated: #e5ebeb;
+    --bg-control: rgba(28, 27, 24, 0.055);
+    --bg-control-hover: rgba(28, 27, 24, 0.10);
+    --bg-input: rgba(255, 255, 255, 0.82);
+    --bg-input-focus: #ffffff;
+    --text-primary: #1c1b18;
+    --text-secondary: #5c5850;
+    --text-muted: #656f73;
+    --border-subtle: rgba(28, 27, 24, 0.09);
+    --border-strong: rgba(28, 27, 24, 0.18);
+    --glass-bg: rgba(248, 246, 241, 0.86);
+    --glass-tab: transparent;
+    --glass-tab-hover: rgba(28, 27, 24, 0.06);
+    --glass-tab-active: rgba(255, 255, 255, 0.94);
+    --glass-border: rgba(28, 27, 24, 0.12);
+    --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --shadow-tab: 0 1px 4px rgba(24, 22, 18, 0.10), 0 0 0 1px rgba(24, 22, 18, 0.06);
+    --shadow-popup: 0 10px 26px rgba(24, 22, 18, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --accent: #c4623c;
+    --accent-hover: #ab522f;
+    --accent-soft: rgba(196, 98, 60, 0.13);
+    --accent-ring: rgba(196, 98, 60, 0.36);
+    --on-accent: #ffffff;
+    --private-accent: #6d46b8;
+    --private-soft: rgba(109, 70, 184, 0.12);
+    --private-border: rgba(109, 70, 184, 0.36);
+    --danger: #b93d34;
+    --danger-soft: rgba(185, 61, 52, 0.12);
+    --warn: #a66f1f;
+    color-scheme: light;
+  }
+}
+
+body[data-theme="light"] {
+  --bg-app: #e9eeee;
+  --bg-chrome: #f1f4f4;
+  --bg-surface: #f8faf9;
+  --bg-elevated: #e5ebeb;
+  --bg-control: rgba(28, 27, 24, 0.055);
+  --bg-control-hover: rgba(28, 27, 24, 0.10);
+  --bg-input: rgba(255, 255, 255, 0.82);
+  --bg-input-focus: #ffffff;
+  --text-primary: #1c1b18;
+  --text-secondary: #5c5850;
+  --text-muted: #656f73;
+  --border-subtle: rgba(28, 27, 24, 0.09);
+  --border-strong: rgba(28, 27, 24, 0.18);
+  --glass-bg: rgba(248, 246, 241, 0.86);
+  --glass-tab: transparent;
+  --glass-tab-hover: rgba(28, 27, 24, 0.06);
+  --glass-tab-active: rgba(255, 255, 255, 0.94);
+  --glass-border: rgba(28, 27, 24, 0.12);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-tab: 0 1px 4px rgba(24, 22, 18, 0.10), 0 0 0 1px rgba(24, 22, 18, 0.06);
+  --shadow-popup: 0 10px 26px rgba(24, 22, 18, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --accent: #c4623c;
+  --accent-hover: #ab522f;
+  --accent-soft: rgba(196, 98, 60, 0.13);
+  --accent-ring: rgba(196, 98, 60, 0.36);
+  --on-accent: #ffffff;
+  --private-accent: #6d46b8;
+  --private-soft: rgba(109, 70, 184, 0.12);
+  --private-border: rgba(109, 70, 184, 0.36);
+  --danger: #b93d34;
+  --danger-soft: rgba(185, 61, 52, 0.12);
+  --warn: #a66f1f;
+  color-scheme: light;
+}
+
+/* Accent presets */
+body[data-accent="pine"] {
+  --accent: #85d6bf;
+  --accent-hover: #9ae5cf;
+  --accent-soft: rgba(133, 214, 191, 0.18);
+  --accent-ring: rgba(133, 214, 191, 0.44);
+  --on-accent: #0e1c16;
+}
+body[data-theme="light"][data-accent="pine"] {
+  --accent: #116652;
+  --accent-hover: #245c45;
+  --accent-soft: rgba(45, 112, 85, 0.13);
+  --accent-ring: rgba(45, 112, 85, 0.36);
+  --on-accent: #ffffff;
+}
+@media (prefers-color-scheme: light) {
+  body[data-theme="system"][data-accent="pine"] {
+    --accent: #116652;
+    --accent-hover: #245c45;
+    --accent-soft: rgba(45, 112, 85, 0.13);
+    --accent-ring: rgba(45, 112, 85, 0.36);
+    --on-accent: #ffffff;
+  }
+}
+
+body[data-accent="slate"] {
+  --accent: #7aa3e5;
+  --accent-hover: #8fb4ee;
+  --accent-soft: rgba(122, 163, 229, 0.18);
+  --accent-ring: rgba(122, 163, 229, 0.44);
+  --on-accent: #0c1726;
+}
+body[data-theme="light"][data-accent="slate"] {
+  --accent: #3161a8;
+  --accent-hover: #274f8a;
+  --accent-soft: rgba(49, 97, 168, 0.12);
+  --accent-ring: rgba(49, 97, 168, 0.36);
+  --on-accent: #ffffff;
+}
+@media (prefers-color-scheme: light) {
+  body[data-theme="system"][data-accent="slate"] {
+    --accent: #3161a8;
+    --accent-hover: #274f8a;
+    --accent-soft: rgba(49, 97, 168, 0.12);
+    --accent-ring: rgba(49, 97, 168, 0.36);
+    --on-accent: #ffffff;
+  }
+}
+
+body[data-density="compact"] {
+  --tab-h: 27px;
+  --control-h: 25px;
+  --omnibox-h: 31px;
+  --nav-size: 28px;
+  --nav-icon: 17px;
+  --chrome-pad-x: 8px;
+  --chrome-pad-y: 4px;
+  --chrome-gap: 4px;
+  --tab-gap: 3px;
+  --font-size: 12px;
+}
+
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body {
+  position: relative;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font: var(--font-size)/1.35 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+[hidden] { display: none !important; }
+
+button, input, select { font: inherit; min-width: 0; color: inherit; }
+button, select {
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  min-height: var(--control-h);
+  background: var(--bg-control);
+  padding: 0 8px;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+select { cursor: pointer; }
+button:not(:disabled):hover:where(:not(.wall-options button)), select:not(:disabled):hover {
+  background: var(--bg-control-hover);
+}
+button:disabled, select:disabled { opacity: 0.40; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+svg.ico {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+svg.ico-sm { width: 13px; height: 13px; }
+
+/* Main Chrome container */
+#chrome {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  min-height: 0;
+  padding: var(--chrome-pad-y) var(--chrome-pad-x);
+  gap: var(--chrome-gap);
+  background: var(--bg-chrome);
+}
+body[data-placement="top"] #chrome { border-bottom: 1px solid var(--border-subtle); }
+body[data-placement="bottom"] #chrome { border-top: 1px solid var(--border-subtle); }
+body[data-placement="left"] #chrome { border-right: 1px solid var(--border-subtle); }
+body[data-placement="right"] #chrome { border-left: 1px solid var(--border-subtle); }
+
+body[data-placement="top"] #tabsrow { order: -1; }
+body[data-placement="bottom"] #tabsrow { order: 1; }
+
+/* Leave the native macOS buttons in the top row. Keep a drag target
+   between + and the right-side controls even when the strip is full. */
+body[data-window-controls="true"][data-placement="top"] #tabsrow {
+  padding-left: calc(88px - var(--chrome-pad-x));
+  margin-top: calc(-1 * var(--chrome-pad-y));
+  padding-top: calc(1px + var(--chrome-pad-y));
+  min-height: calc(33px + var(--chrome-pad-y));
+}
+body[data-window-controls="true"] #tabactions { padding-left: 32px; }
+@media (max-width: 580px) {
+  body[data-window-controls="true"] #tabactions .btn-label { display: none; }
+  body[data-window-controls="true"] #tabactions { padding-left: 16px; }
+}
+
+/* Seamless Browser Tab Strip with delicate Liquid Glass on tabs */
+#tabsrow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 0 auto;
+  min-height: calc(var(--tab-h) + 2px);
+  padding: 1px 0;
+  overflow: hidden;
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+
+#tabstrip {
+  width: max-content;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--tab-gap);
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+#tabstrip::-webkit-scrollbar { display: none; }
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 196px;
+  flex: 0 1 196px;
+  min-width: 104px;
+  height: var(--tab-h);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--glass-tab);
+}
+.tab:hover { background: var(--glass-tab-hover); }
+.tab[data-active="true"] {
+  background: var(--glass-tab-active);
+  border-color: var(--glass-border);
+  box-shadow: var(--shadow-tab);
+}
+.tab[data-private="true"] {
+  background: var(--private-soft);
+}
+.tab[data-private="true"][data-active="true"] {
+  border-color: var(--private-border);
+  box-shadow: 0 0 0 1px var(--private-border), var(--shadow-tab);
+}
+
+.tab button {
+  background: transparent;
+  border: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+}
+.tab .tabname {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 4px 0 9px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+.tab[data-active="true"] .tabname {
+  color: var(--text-primary);
+  font-weight: 560;
+}
+.tabtext {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  unicode-bidi: plaintext;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+}
+.icon img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+.tab-glyph {
+  width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center;
+  background: #6382a0 center/contain no-repeat; color: white; font: bold 11px/1 var(--font-sans);
+}
+.tab-glyph[data-symbol="rustle"] { background: transparent url("data:image/png;base64,@@rustle@@") center/contain no-repeat; }
+.tab-glyph[data-symbol="private"] { background-color: var(--private-accent); color: var(--bg-chrome); }
+.tab-glyph[data-symbol="video"] { background-color: transparent; background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%221%22 y=%226%22 width=%2230%22 height=%2220%22 rx=%226%22 fill=%22%23f21b32%22/%3E%3Cpath fill=%22white%22 d=%22M13 11l9 5-9 5Z%22/%3E%3C/svg%3E"); }
+.tab-glyph[data-symbol="code"] { background-color: transparent; background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22 fill=%22none%22 stroke=%22%2317181b%22 stroke-width=%222.4%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2216%22 stroke=%22none%22 fill=%22white%22/%3E%3Cpath d=%22m10 9-7 7 7 7M22 9l7 7-7 7M19 5l-6 22%22/%3E%3C/svg%3E"); }
+.tab-glyph[data-symbol="wiki"] { background-color: transparent; background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2215%22 fill=%22%23f6f5ef%22/%3E%3Ctext x=%2216%22 y=%2223%22 font-size=%2222%22 text-anchor=%22middle%22 font-family=%22Georgia,serif%22 fill=%22%23202122%22%3EW%3C/text%3E%3C/svg%3E"); }
+.tab-glyph[data-symbol="duck"] { background-color: transparent; background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2215%22 fill=%22%23de5833%22/%3E%3Cpath fill=%22white%22 d=%22M9 7Q23 4 20 16L17 21L22 29Q17 32 12 29L13 19Q6 15 9 7Z%22/%3E%3Ccircle cx=%2216%22 cy=%2212%22 r=%221.6%22/%3E%3Cpath d=%22M16 15l11-1q-3 7-11 4Z%22 fill=%22%23ffcc35%22/%3E%3Cpath d=%22M11 22l9 4v-5l-9 5Z%22 fill=%22%2352ad61%22/%3E%3C/svg%3E"); }
+.tab-glyph[data-symbol="rust"] { background-color: transparent; background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2212%22 stroke=%22%23ea7953%22 stroke-width=%222%22 fill=%22none%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2214%22 stroke=%22%23ea7953%22 stroke-width=%223%22 stroke-dasharray=%222 2%22 fill=%22none%22/%3E%3Ctext x=%2216%22 y=%2222%22 fill=%22%23ea7953%22 text-anchor=%22middle%22 font-size=%2218%22 font-weight=%22800%22 font-family=%22Georgia,serif%22%3ER%3C/text%3E%3C/svg%3E"); }
+.tab-glyph[data-symbol="google"] { background-color: transparent; background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22 fill=%22none%22 stroke-width=%224%22%3E%0A    %3Ccircle cx=%2216%22 cy=%2216%22 r=%2216%22 fill=%22white%22/%3E%0A    %3Cpath stroke=%22%234285f4%22 d=%22M16 16h9a9 9 0 0 1-3.1 6.8%22/%3E%0A    %3Cpath stroke=%22%2334a853%22 d=%22M22 22.7A9 9 0 0 1 8 20%22/%3E%0A    %3Cpath stroke=%22%23fbbc04%22 d=%22M8 20a9 9 0 0 1 0-8%22/%3E%0A    %3Cpath stroke=%22%23ea4335%22 d=%22M8 12a9 9 0 0 1 14.4-2.4%22/%3E%0A  %3C/svg%3E"); }
+
+.private-mark {
+  color: var(--private-accent);
+  background: var(--private-soft);
+  border: 1px solid var(--private-border);
+  border-radius: var(--radius-pill);
+  padding: 0 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.unloaded {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+.tab .tabclose {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+}
+.tabclose::before, .tabclose::after, #customize-close::before, #customize-close::after {
+  content:""; position:absolute; top:50%; left:50%; width:9px; height:1.4px; border-radius:1px;
+  background:currentColor; transform:translate(-50%,-50%) rotate(45deg); pointer-events:none;
+}
+.tabclose::after, #customize-close::after { transform:translate(-50%,-50%) rotate(-45deg); }
+.tab .tabclose, #customize-close { position:relative; }
+.tab:hover .tabclose,
+.tab:focus-within .tabclose,
+.tab[data-active="true"] .tabclose {
+  opacity: 1;
+}
+.tab .tabclose:hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+
+/* Chrome-style + right next to last tab in horizontal layout */
+#newTab {
+  width: var(--tab-h);
+  height: var(--tab-h);
+  min-height: var(--tab-h);
+  align-self: center;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  flex: 0 0 auto;
+}
+#newTab .ico { display: block; width: 17px; height: 17px; flex: none; }
+#newTab:not(:disabled):hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+
+#tabactions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.tab-action-btn {
+  height: var(--tab-h);
+  min-height: var(--tab-h);
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.tab-action-btn:not(:disabled):hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+#newPrivateTab { color: var(--private-accent); }
+.btn-label { font-size: var(--font-size-sm); font-weight: 600; }
+
+/* Toolbar & Omnibox */
+#toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--chrome-gap);
+  min-width: 0;
+  flex: 0 0 auto;
+  min-height: calc(var(--omnibox-h) + 4px);
+}
+#nav-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.nav-btn, #toolbar-right .tool-icon-only {
+  width: var(--nav-size);
+  height: var(--nav-size);
+  min-height: var(--nav-size);
+}
+.nav-btn svg.ico, #toolbar-right .tool-icon-only svg.ico {
+  width: var(--nav-icon);
+  height: var(--nav-icon);
+  stroke-width: 1.45;
+}
+#url-status svg.ico { width: 17px; height: 17px; }
+.nav-btn {
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.nav-btn:not(:disabled):hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+#brand { display: none; }
+
+#omnibox-wrap {
+  display: flex;
+  align-items: center;
+  flex: 1 1 260px;
+  min-width: 120px;
+  height: var(--omnibox-h);
+}
+#nav, #finder {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: var(--omnibox-h);
+  padding: 0 11px;
+  border-radius: 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+#nav:focus-within, #finder:focus-within {
+  background: var(--bg-input-focus);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+#url-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+#nav[data-url-kind="https"] #url-status { color: var(--accent); }
+#nav[data-url-kind="local"] #url-status { color: var(--warn); }
+#nav[data-url-kind="file"] #url-status { color: var(--text-secondary); }
+#nav[data-url-kind="http"] #url-status { color: var(--danger); }
+
+#address, #term {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text-primary);
+  font-size: var(--font-size);
+  outline: none;
+  user-select: text;
+}
+#address:focus-visible, #term:focus-visible { outline: none; }
+#address::placeholder, #term::placeholder { color: var(--text-muted); }
+
+#matches {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+#finder button {
+  min-height: 20px;
+  height: 20px;
+  width: 20px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+}
+#finder button:hover { background: var(--bg-control-hover); color: var(--text-primary); }
+
+#private-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-h);
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  color: var(--private-accent);
+  background: var(--private-soft);
+  border: 1px solid var(--private-border);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+#hint {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+#hint:empty { display: none; }
+
+/* Right toolbar cluster */
+#toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+.tool-slot { display: inline-flex; align-items: center; }
+[data-order="0"] { order: 0; }
+[data-order="1"] { order: 1; }
+[data-order="2"] { order: 2; }
+[data-order="3"] { order: 3; }
+[data-order="4"] { order: 4; }
+[data-order="5"] { order: 5; }
+
+.tool-btn {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: 560;
+}
+.tool-btn:not(:disabled):hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+.tool-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.tool-icon-only { width: var(--control-h); padding: 0; }
+
+/* Keep the native menu, with the same hit area as its neighbours. */
+#shield-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+#shield-wrap:has(select:enabled:hover) { background: var(--bg-control-hover); color: var(--text-primary); }
+#shield-wrap:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+#shield-wrap[data-shield-disabled="true"] { color: var(--text-muted); opacity: .6; }
+#shield-wrap .shield-off { display: none; }
+#shield-wrap[data-shield-disabled="true"] .shield-off { display: inline; }
+#shield-wrap[data-state="pending"] { color: var(--warn); }
+#shield-wrap[data-state="failed"] { color: var(--danger); }
+#shield {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  opacity: 0;
+}
+
+#site {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+#zoom {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+#keepLoaded {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 7px;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+#keepLoaded[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  color: var(--accent);
+}
+#placement {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 6px;
+  font-size: var(--font-size-sm);
+}
+
+/* Liquid Glass Overlays: Customization & Command Palette */
+.glass-overlay {
+  position: absolute;
+  inset: 4px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-popup);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  overflow: hidden;
+}
+.overlay-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.overlay-title {
+  font-size: var(--font-size);
+  font-weight: 680;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.overlay-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+.overlay-tabs button {
+  min-height: 21px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+.overlay-tabs button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 620;
+}
+.overlay-close {
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+}
+.cust-groups {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+.cust-groups::-webkit-scrollbar { display: none; }
+.cust-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.cust-label {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  font-weight: 560;
+  white-space: nowrap;
+}
+.seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+.seg button {
+  min-height: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: transparent;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+.seg button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 620;
+}
+.swatch {
+  width: 18px !important;
+  min-width: 18px !important;
+  height: 18px !important;
+  min-height: 18px !important;
+  padding: 0 !important;
+  border-radius: var(--radius-pill) !important;
+  border: 2px solid transparent !important;
+}
+.swatch[data-swatch="copper"] { background: #f0a587 !important; }
+.swatch[data-swatch="pine"] { background: #85d6bf !important; }
+.swatch[data-swatch="slate"] { background: #7aa3e5 !important; }
+.swatch[aria-pressed="true"] {
+  border-color: var(--text-primary) !important;
+  box-shadow: 0 0 0 1px var(--bg-app);
+}
+.tool-chip {
+  min-height: 22px;
+  height: 22px;
+  padding: 0 7px;
+  font-size: var(--font-size-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+}
+.tool-chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  color: var(--text-primary);
+}
+.order-step {
+  min-height: 22px;
+  height: 22px;
+  width: 22px;
+  padding: 0;
+  font-size: 11px;
+  border-radius: var(--radius-xs);
+}
+.sp-range {
+  width: 78px;
+  accent-color: var(--accent);
+}
+.sp-mini-in {
+  height: 22px;
+  min-height: 22px;
+  width: 78px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+}
+.sp-mini-url { width: 112px; }
+.sp-tile-sel {
+  height: 22px;
+  min-height: 22px;
+  max-width: 100%;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+}
+
+/* Command Palette */
+.palette-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#palette-search {
+  flex: 0 1 250px;
+  min-width: 140px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: var(--font-size);
+}
+#palette-search:focus { border-color: var(--accent); outline: none; }
+#palette-list {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#palette-list::-webkit-scrollbar { display: none; }
+.pal-cmd {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--font-size-sm);
+  color: var(--text-primary);
+  flex: 0 0 auto;
+}
+.pal-cmd:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+}
+
+/* Vertical Sidebars: Left & Right Placements (240px width x full height) */
+body:is([data-placement="left"], [data-placement="right"]) #chrome {
+  justify-content: flex-start;
+  padding: 8px;
+  gap: 8px;
+}
+body:is([data-placement="left"], [data-placement="right"]) #toolbar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+body:is([data-placement="left"], [data-placement="right"]) #nav-controls {
+  justify-content: space-between;
+  width: 100%;
+}
+body:is([data-placement="left"], [data-placement="right"]) #omnibox-wrap {
+  flex: 0 0 auto;
+  width: 100%;
+}
+body:is([data-placement="left"], [data-placement="right"]) #toolbar-right {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+}
+body:is([data-placement="left"], [data-placement="right"]) #private-state {
+  justify-content: center;
+}
+body:is([data-placement="left"], [data-placement="right"]) #hint {
+  max-width: 100%;
+}
+body:is([data-placement="left"], [data-placement="right"]) #tabsrow {
+  order: 1;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+  padding: 6px;
+  gap: 6px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+body:is([data-placement="left"], [data-placement="right"]) #tabactions {
+  order: -1;
+  margin-left: 0;
+  justify-content: space-between;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+body:is([data-placement="left"], [data-placement="right"]) #newTab {
+  order: -1;
+  width: 100%;
+  height: var(--tab-h);
+  border-radius: var(--radius-sm);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  padding: 0 8px;
+}
+body:is([data-placement="left"], [data-placement="right"]) #newTab::after {
+  content: "Новая вкладка";
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+body:is([data-placement="left"], [data-placement="right"]) #tabstrip {
+  width: 100%;
+  flex-direction: column;
+  flex: 1 1 0;
+  align-items: stretch;
+  overflow-x: hidden;
+  overflow-y: auto;
+  gap: 3px;
+}
+body:is([data-placement="left"], [data-placement="right"]) .tab {
+  width: 100%;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+body:is([data-placement="left"], [data-placement="right"]) .btn-text-hide-vertical {
+  display: none;
+}
+
+/* Overlays inside 240px vertical sidebar */
+body:is([data-placement="left"], [data-placement="right"]) .glass-overlay {
+  inset: 8px;
+  justify-content: flex-start;
+  padding: 12px;
+  gap: 10px;
+  overflow-y: auto;
+}
+body:is([data-placement="left"], [data-placement="right"]) .overlay-head {
+  flex-wrap: wrap;
+}
+body:is([data-placement="left"], [data-placement="right"]) .cust-groups {
+  flex-direction: column;
+  align-items: stretch;
+  overflow-x: hidden;
+  overflow-y: auto;
+  gap: 10px;
+}
+body:is([data-placement="left"], [data-placement="right"]) .cust-group {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+body:is([data-placement="left"], [data-placement="right"]) .seg {
+  flex-wrap: wrap;
+  width: 100%;
+}
+body:is([data-placement="left"], [data-placement="right"]) .palette-bar {
+  flex-direction: column;
+  align-items: stretch;
+  height: 100%;
+}
+body:is([data-placement="left"], [data-placement="right"]) #palette-search {
+  flex: 0 0 auto;
+  width: 100%;
+}
+body:is([data-placement="left"], [data-placement="right"]) #palette-list {
+  flex-direction: column;
+  align-items: stretch;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* Library (Opaque, high-contrast reading surface — NO heavy blur) */
+#library {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  min-height: 0;
+  background: var(--bg-surface);
+}
+.library-top, .library-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: none;
+}
+.library-top h1 {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 0 6px 0 0;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.library-top button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 620;
+}
+#library-close {
+  margin-inline-start: auto;
+  width: 28px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+}
+.library-actions { flex-wrap: wrap; }
+#library-search {
+  flex: 1 1 140px;
+  min-width: 90px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+#library-search:focus { border-color: var(--accent); outline: none; }
+#book-tools { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+#book-tools button {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+#book-tools button:not(:disabled):hover {
+  background: var(--bg-control-hover);
+  border-color: var(--border-strong);
+}
+#library-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.librow {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+.librow:hover { border-color: var(--border-strong); }
+.librow > button { text-align: left; background: transparent; border: 0; }
+.librow .lib-open {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.lib-title, .lib-url, .lib-time {
+  display: block;
+  width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  unicode-bidi: plaintext;
+}
+.lib-title { font-weight: 600; color: var(--text-primary); }
+.lib-url, .lib-time { color: var(--text-secondary); font-size: var(--font-size-sm); }
+.lib-remove {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  margin-right: 2px;
+  font-size: 16px;
+  color: var(--text-muted);
+  border-radius: var(--radius-xs);
+}
+.lib-remove:hover { color: var(--danger); background: var(--danger-soft); }
+#library-empty, #library-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 0;
+  unicode-bidi: plaintext;
+}
+#library-empty {
+  padding: 18px 12px;
+  text-align: center;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+#library-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+#library-status:empty { display: none; }
+
+@media (max-width: 720px) {
+  .keep-text { display: none; }
+}
+@media (max-width: 440px) {
+  .library-top h1 { display: none; }
+  #library-search { flex-basis: 100%; }
+}
+@media (max-height: 140px) {
+  #library { gap: 4px; padding: 5px 8px; }
+  #library-search { flex-basis: 80px; height: 24px; }
+  #library button, #library input { min-height: 23px; }
+  #library-list .lib-url, #library-list .lib-time { display: none; }
+  .librow .lib-open { padding: 3px 6px; }
+}
+
+#sp-clock-value { min-width: 4ch; font-variant-numeric: tabular-nums; }
+#tabsrow { -webkit-backdrop-filter: none; backdrop-filter: none; }
+.tab[data-active="true"]:not([data-private="true"]) {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 3px #0001;
+}
+.tab[data-active="true"] .tabtext { font-weight: 590; }
+#address, #term { font-size: 15px; }
+body[data-density="compact"] :is(#address, #term) { font-size: 14px; }
+#nav, #finder { border-radius: 10px; }
+body:is([data-placement="left"], [data-placement="right"]) .overlay-tabs { flex-wrap: wrap; }
+body:is([data-placement="left"], [data-placement="right"]) #tabsrow {
+  padding: 5px 0; background: transparent; border: none;
+}
+@media (max-width: 850px) {
+  body:is([data-placement="top"], [data-placement="bottom"]) #toolbar-right {
+    flex: 0 1 auto; min-width: 0; overflow-x: auto;
+  }
+  #toolbar-right > * { flex-shrink: 0; }
+  #private-state span { display: none; }
+  .overlay-title { display: none; }
+  .overlay-tabs { overflow-x: auto; min-width: 0; }
+}
+@media (max-width: 480px) {
+  body:is([data-placement="top"], [data-placement="bottom"]) #toolbar {
+    --nav-size: 28px;
+    --nav-icon: 17px;
+    gap: 3px;
+  }
+  #omnibox-wrap { min-width: 88px; }
+  body:is([data-placement="top"], [data-placement="bottom"]) #private-state { padding: 0 4px; font-size: 0; gap: 0; }
+  #private-state b { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* EVA uses the same tab and toolbar geometry as the standard themes. */
+body[data-eva="true"][data-theme] {
+  color-scheme: dark;
+  --bg-app:#0d0b0d; --bg-chrome:#110e0f; --bg-elevated:#2c1c15; --bg-surface:#1c1616;
+  --bg-control:#ffac6514; --bg-control-hover:#ffa05126; --bg-input:#080709; --bg-input-focus:#15100f;
+  --glass-bg:#140f10f5; --glass-border:#f9a35a53; --glass-tab-hover:#ed8c3624;
+  --accent:#ffa14c; --accent-hover:#ffb265; --accent-soft:#ff8e3424; --accent-ring:#ff903b6e; --on-accent:#150e0b;
+  --text-primary:#fff4e5; --text-secondary:#ddc8b7; --text-muted:#b8a397;
+  --border-strong:#d67d3d83; --border-subtle:#efa26436;
+  --radius-xs:3px; --radius-sm:4px; --radius-md:5px; --radius-lg:6px; --radius-pill:5px;
+}
+[data-eva="true"] .tab[data-active="true"]:not([data-private="true"]) {
+  border-color:#d8803b88; box-shadow:inset 0 -2px var(--accent);
+}
+[data-eva="true"] #nav-controls .chevron, body:not([data-eva="true"]) #nav-controls .arrow { display:none; }
+[data-eva="true"] #nav, [data-eva="true"] #finder { border-radius:9px; }
+[data-eva="true"] #newTab { color:var(--accent); background:var(--bg-control); }
+
+#theme-night::before,#theme-edge::before { content:""; width:12px; height:10px; transform:skewX(-26deg); background:linear-gradient(90deg,#22d3ee 50%,#ff2e88 50%); }
+#theme-edge::before { background:linear-gradient(90deg,#fce300 50%,#22f5b0 50%); }
+#theme-porcelain, #theme-tokyo { font-weight:600; }
+#theme-tokyo::before { content:""; width:7px; height:7px; background:#d84549; border-radius:50%; }
+#theme-eva { font-family:var(--font-mono); font-weight:800; letter-spacing:1px; }
+#sp-photo { font-weight:650; }
+body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin="night"],[data-skin="edge"]) #customize-panel .cust-group:has(#accent-copper) { display:none; }
+.tab { container-type:inline-size; }
+@container (max-width: 150px) { .private-mark { display:none; } }
+
+/* Right-hand editor. Only present while its space is reserved by TabLayout. */
+#customize-panel {
+  position:absolute; display:flex; flex-direction:column; min-height:0; padding:14px; gap:12px; container-type:inline-size;
+  background:var(--bg-chrome); color:var(--text-primary); border-left:1px solid var(--border-strong);
+  overflow:hidden; font-size:13px;
+}
+#customize-panel .overlay-title { display:block; margin:0; font-size:18px; letter-spacing:-.03em; }
+#customize-panel .overlay-head { justify-content:space-between; }
+#customize-close { width:26px; height:26px; border-radius:6px; }
+#customize-close::before, #customize-close::after { width:13px; }
+#customize-panel .overlay-tabs { flex:none; display:grid; grid-template-columns:1fr 1fr 1.65fr 1fr; overflow:visible; }
+#customize-panel .overlay-tabs button { height:30px; min-width:0; font-size:12px; padding-inline:2px; }
+#customize-panel .cust-groups {
+  display:flex; flex-direction:column; gap:16px; align-items:stretch; overflow:auto; min-height:0;
+  padding:3px 3px 15px; margin-inline:-3px; scrollbar-width:thin;
+}
+#customize-panel .cust-group {
+  display:flex; flex-flow:row wrap; align-items:center; gap:7px; justify-content:flex-start;
+}
+#customize-panel .cust-label { font-size:12px; font-weight:600; }
+#customize-panel span.cust-label:not(:has(+ input[type=range])) { flex:0 0 100%; }
+#customize-panel .seg { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); width:100%; }
+#customize-panel .seg button { min-width:0; padding-inline:2px; }
+#customize-panel .seg:has(.swatch) { display:flex; justify-content:space-around; }
+#customize-panel .cust-group:has(.sp-range) { display:grid; grid-template-columns:84px minmax(0,1fr) 43px; }
+#customize-panel .cust-group .sp-range { width:100%; min-width:0; margin:0; }
+#customize-panel .cust-group:has(#sp-tile-title) { display:grid; grid-template-columns:minmax(0,1fr) 32px; }
+#customize-panel .cust-group:has(#sp-tile-title) :is(.cust-label,#sp-tile-title) { grid-column:1/-1; }
+#customize-panel :is(.sp-mini-in,.sp-tile-sel) { width:100%; }
+#customize-panel .cust-group:has(#vis-ai) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+#customize-panel .cust-group:has(#vis-ai) .cust-label { grid-column:1/-1; }
+#customize-panel #order-cycle { width:auto; font-size:12px; }
+#customize-panel .tool-chip { white-space:normal; min-width:0; }
+#customize-panel button[aria-pressed] { transition:none; }
+#customize-panel :is(.overlay-tabs,.seg) button[aria-pressed="true"]:not(.swatch) {
+  background:var(--accent); color:var(--on-accent); border-color:transparent;
+}
+#customize-panel button:active:not(:disabled) { filter:brightness(.88); }
+#customize-panel .tool-chip[aria-pressed="true"] { color:var(--accent); background:var(--accent-soft); border-color:var(--accent-ring); }
+#customize-panel .tool-chip[aria-pressed="true"]::before { content:"✓"; }
+#customize-panel .tool-chip:hover:enabled { border-color:var(--accent); }
+#customize-panel .cust-group:has(#sp-clock-date) { display:grid; grid-template-columns:1fr 1.2fr 1fr; }
+#customize-panel .cust-group:has(#sp-clock-date) .cust-label { grid-column:1/-1; }
+#customize-panel .order-step { font-size:17px; }
+#customize-panel .cust-group:has(#sp-clock-date) button { padding-inline:2px; }
+@container (max-width: 275px) {
+  #customize-panel .overlay-tabs { grid-template-columns:1fr 1fr; }
+  #customize-panel .seg:has(button:nth-child(4)) { grid-template-columns:1fr 1fr; grid-auto-flow:row; }
+}
+@container (max-width: 210px) {
+  #customize-panel .wall-options, #customize-panel .cust-group:has(#sp-clock-date), #customize-panel .cust-group:has(#vis-ai) { grid-template-columns:1fr; }
+  #customize-panel .cust-group:has(.sp-range) { grid-template-columns:minmax(0,1fr) 42px; }
+  #customize-panel .cust-group:has(.sp-range) > span { grid-column:1/-1; }
+}
+#customize-panel .seg button { height:30px; flex:auto; border-radius:var(--radius-xs); font-size:12px; }
+#customize-panel .seg button.swatch { flex:none; margin:6px; }
+#customize-panel .tool-chip { height:32px; flex:auto; font-size:12px; }
+#customize-panel .sp-range { width:auto; flex:1 1 60px; accent-color:var(--accent); }
+#customize-panel output { color:var(--accent); min-width:4ch; text-align:right; font:600 12px var(--font-mono); }
+#customize-panel :is(.sp-mini-in,.sp-tile-sel) { flex:1 1 68%; height:32px; min-width:0; font-size:13px; }
+#customize-panel #sp-tile-title { flex-basis:100%; }
+#customize-panel .order-step { width:32px; height:32px; }
+#appearance-status:empty { display:none; }
+#appearance-status { font-size:12px; color:var(--text-secondary); }
+#sp-photo { flex:none; min-height:36px; border:1px solid var(--accent-ring); background:var(--accent-soft); color:var(--accent); }
+.wall-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+.wall-options button {
+  position:relative; justify-content:flex-start; align-items:flex-end; height:66px; color:#fff;
+  font-weight:600; font-size:12px; padding:8px; border:1px solid #ffffff33;
+  background-position:center; background-size:cover; background-color:#09090b;
+  box-shadow:inset 0 -42px 30px -18px #000c; text-shadow:0 1px 4px #000;
+}
+.wall-options button[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:1px; }
+.wall-options button[aria-pressed="true"]::after {
+  content:"✓"; position:absolute; top:6px; right:6px; display:grid; place-items:center;
+  width:17px; height:17px; color:var(--on-accent); background:var(--accent); border-radius:50%; text-shadow:none;
+}
+/* Avoid resetting the picture via the generic button hover shorthand. */
+.wall-options button:not(:disabled):hover { border-color:var(--accent); background-size:cover; background-position:center; }
+#sp-wall-white:not(:disabled):hover { background:#f4f4f4; }
+#sp-wall-minimal:not(:disabled):hover { background:#090909; }
+#sp-wall-sakura { background-image:url(data:image/jpeg;base64,@@sakura@@); }
+#sp-wall-mountains { background-image:url(data:image/jpeg;base64,@@mountains@@); }
+#sp-wall-forest { background-image:url(data:image/jpeg;base64,@@forest@@); }
+#sp-wall-eva { background-image:radial-gradient(circle at 73% 42%,#ffaf58 0 15%,transparent 16%),linear-gradient(173deg,#211321,#db4534 64%,#281322 65%); }
+#sp-wall-circuit { background-image:repeating-linear-gradient(135deg,transparent 0 5px,#ff9d3255 5px 6px,transparent 6px 12px),linear-gradient(45deg,#100905 30%,#813817 30% 34%,#0a0806 34%); }
+#sp-wall-white { background:white; box-shadow:none; text-shadow:none; color:black; }
+#sp-wall-minimal { background:black; }
+#sp-wall-custom { background:linear-gradient(145deg,#54455d,#252334); }
+[data-eva="true"] #customize-panel { background:#120f10; border-color:#ff9e424d; }
+[data-eva="true"] #customize-panel .overlay-title::before {
+  content:""; display:inline-block; width:22px; height:14px; margin-right:8px;
+  background:repeating-linear-gradient(-56deg,var(--accent) 0 4px,transparent 4px 6px);
+}
 </style>
+<style id="glass-style"></style>
 </head>
-<body data-surface="shell" data-placement="top">
+<body data-surface="shell" data-placement="top" data-theme="system" data-accent="pine" data-density="comfortable">
 <main id="chrome">
   <div id="toolbar" role="group" aria-label="Навигация">
     <span id="brand">Rustle</span>
-    <button id="back" title="Назад" aria-label="Назад" disabled>←</button>
-    <button id="forward" title="Вперёд" aria-label="Вперёд" disabled>→</button>
-    <button id="reload" title="Обновить" aria-label="Обновить">↻</button>
-    <form id="nav">
-      <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Адрес или поиск" aria-label="Адрес или поиск">
-    </form>
-    <form id="finder" hidden>
-      <input id="term" aria-label="Найти на странице" placeholder="Найти на странице" autocomplete="off">
-      <span id="matches" aria-live="polite"></span>
-      <button type="button" id="prev" title="Предыдущее совпадение" aria-label="Предыдущее совпадение">↑</button>
-      <button type="button" id="next" title="Следующее совпадение" aria-label="Следующее совпадение">↓</button>
-      <button type="button" id="hidefind" title="Закрыть поиск" aria-label="Закрыть поиск">×</button>
-    </form>
+    <div id="nav-controls">
+      <button id="back" class="nav-btn" title="Назад" aria-label="Назад" disabled>
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path class="chevron" d="M10 2.7 4.7 8 10 13.3"/><path class="arrow" d="M8 2.7 2.7 8 8 13.3M3 8h10.5"/></svg>
+      </button>
+      <button id="forward" class="nav-btn" title="Вперёд" aria-label="Вперёд" disabled>
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path class="chevron" d="M6 2.7 11.3 8 6 13.3"/><path class="arrow" d="M8 2.7 13.3 8 8 13.3M13 8H2.5"/></svg>
+      </button>
+      <button id="reload" class="nav-btn" title="Обновить" aria-label="Обновить">
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.42"/><path d="M13 2.75v2.75h-2.75"/></svg>
+      </button>
+    </div>
+    <div id="omnibox-wrap">
+      <form id="nav" data-url-kind="blank">
+        <span id="url-status" aria-hidden="true">
+          <svg id="url-ico-search" class="ico ico-sm" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="m10.3 10.3 3 3"/></svg>
+          <svg id="url-ico-https" class="ico ico-sm" viewBox="0 0 16 16" hidden><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+          <svg id="url-ico-local" class="ico ico-sm" viewBox="0 0 16 16" hidden><rect x="2.5" y="3" width="11" height="7.5" rx="1.5"/><path d="M5.5 13h5M8 10.5V13"/></svg>
+          <svg id="url-ico-file" class="ico ico-sm" viewBox="0 0 16 16" hidden><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg>
+          <svg id="url-ico-http" class="ico ico-sm" viewBox="0 0 16 16" hidden><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 11h.01"/></svg>
+        </span>
+        <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Поиск или адрес сайта" aria-label="Адрес или поиск">
+      </form>
+      <form id="finder" hidden>
+        <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m10.3 10.3 3 3"/></svg>
+        <input id="term" aria-label="Найти на странице" placeholder="Найти на странице" autocomplete="off">
+        <span id="matches" aria-live="polite"></span>
+        <button type="button" id="prev" title="Предыдущее совпадение" aria-label="Предыдущее совпадение">↑</button>
+        <button type="button" id="next" title="Следующее совпадение" aria-label="Следующее совпадение">↓</button>
+        <button type="button" id="hidefind" title="Закрыть поиск" aria-label="Закрыть поиск">×</button>
+      </form>
+    </div>
     <span id="private-state" title="Эта вкладка изолирована от других вкладок, не попадает в историю или сессию. Сайты и ваша сеть всё ещё могут видеть активность." hidden><b aria-hidden="true">●</b> Приватно<span> · без истории</span></span>
-    <button id="downloads" aria-label="Загрузки" title="Загрузки">⇩</button>
     <span id="hint" aria-live="polite"></span>
+    <div id="toolbar-right" role="group" aria-label="Инструменты">
+      <div id="slot-shield" class="tool-slot" data-order="0">
+        <div id="shield-wrap" class="tool-btn tool-icon-only" data-shield-disabled="false">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 3 4.2v3.6c0 3.2 2.1 5.4 5 6.2 2.9-.8 5-3 5-6.2V4.2z"/><path class="shield-off" d="M2 2l12 12"/></svg>
+          <select id="shield" aria-label="Блокировщик рекламы и трекеров" title="Блокировка рекламы и трекеров">
+            <option id="shieldStatus" value="" selected disabled>Щит</option>
+            <option id="shieldSite" value="site" disabled>Отключить на этом сайте</option>
+            <option id="shieldNetwork" value="network">Сетевые фильтры</option>
+            <option id="shieldCosmetic" value="cosmetic">Косметические фильтры</option>
+            <option id="shieldYoutube" value="youtube" hidden disabled>Видеореклама YouTube</option>
+            <option id="shieldScriptlets" value="scriptlets">Скриптлеты</option>
+            <option value="refresh">Обновить списки</option>
+          </select>
+        </div>
+      </div>
+      <div id="slot-library" class="tool-slot" data-order="1">
+        <button id="library-open" class="tool-btn tool-icon-only" aria-label="Закладки и история" title="Закладки и история">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14l-3.5 1.84.67-3.9-2.84-2.76 3.92-.57z"/></svg>
+        </button>
+      </div>
+      <div id="slot-downloads" class="tool-slot" data-order="2">
+        <button id="downloads" class="tool-btn tool-icon-only" aria-label="Загрузки" title="Загрузки">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8m0 0-3-3m3 3 3-3M3 13.5h10"/></svg>
+        </button>
+      </div>
+      <div id="slot-ai" class="tool-slot" data-order="3">
+        <button id="ai-open" class="tool-btn tool-icon-only" aria-pressed="false" aria-label="Боковая панель ИИ-чата" title="Боковая панель ИИ">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2"/><path d="M9.8 2.8v10.4"/></svg>
+        </button>
+      </div>
+      <div id="slot-site" class="tool-slot" data-order="4">
+        <div id="site" role="group" aria-label="Настройки сайта" hidden>
+          <select id="zoom" aria-label="Масштаб сайта" title="Масштаб сайта">
+            <option value="0.5">50%</option>
+            <option value="0.67">67%</option>
+            <option value="0.75">75%</option>
+            <option value="0.8">80%</option>
+            <option value="0.9">90%</option>
+            <option value="1" selected>100%</option>
+            <option value="1.1">110%</option>
+            <option value="1.2">120%</option>
+            <option value="1.25">125%</option>
+            <option value="1.33">133%</option>
+            <option value="1.5">150%</option>
+            <option value="1.75">175%</option>
+            <option value="2">200%</option>
+          </select>
+          <button id="keepLoaded" class="tool-btn" aria-label="Не выгружать сайт" title="Не выгружать сайт" aria-pressed="false">
+            <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5h6l-1 4.5 2 2v1H8.5v3.5L8 14.5l-.5-1V10H4V9l2-2z"/></svg>
+            <span class="keep-text">Закрепить</span>
+          </button>
+        </div>
+      </div>
+      <button id="palette-open" class="tool-btn tool-icon-only" aria-pressed="false" aria-label="Командная палитра (⌘K)" title="Командная палитра (⌘K)" hidden>
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 5 7.5 8l-3 3M8.5 11h3.5"/><rect x="2" y="2.5" width="12" height="11" rx="2"/></svg>
+      </button>
+    </div>
   </div>
+
   <div id="tabsrow">
     <div id="tabstrip" role="group" aria-label="Открытые вкладки"></div>
+    <button id="newTab" class="tab-action-btn" aria-label="Новая вкладка" title="Новая вкладка (⌘T)">
+      <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+    </button>
     <div id="tabactions" role="group" aria-label="Управление вкладками">
-      <button id="ai-open" aria-pressed="false" aria-label="Показать или скрыть ИИ-чат" title="Показать или скрыть ИИ-чат">ИИ</button>
-      <button id="newTab" aria-label="Новая вкладка" title="Новая вкладка">＋</button>
-      <button id="newPrivateTab" aria-label="Новая приватная вкладка" title="Новая приватная вкладка">●＋</button>
-      <button id="library-open" aria-label="Закладки и история" title="Закладки и история">★</button>
-      <button id="reopenTab" aria-label="Вернуть закрытую вкладку" title="Вернуть закрытую вкладку" disabled>↶</button>
-      <select id="placement" aria-label="Расположение вкладок" title="Расположение вкладок">
+      <button id="newPrivateTab" class="tab-action-btn" aria-label="Новая приватная вкладка" title="Новая приватная вкладка (⌘⇧N)">
+        <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8s2-4 5.5-4 5.5 4 5.5 4-2 4-5.5 4-5.5-4-5.5-4z"/><circle cx="8" cy="8" r="1.6"/></svg>
+        <span class="btn-label btn-text-hide-vertical">⌘⇧N</span>
+      </button>
+      <button id="reopenTab" class="tab-action-btn" aria-label="Вернуть закрытую вкладку" title="Вернуть закрытую вкладку" disabled>
+        <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H7.5"/><path d="M6.5 4 4 6.5 6.5 9"/></svg>
+      </button>
+      <select id="placement" aria-label="Расположение вкладок" title="Расположение вкладок" hidden>
         <option value="top">Сверху</option>
         <option value="left">Слева</option>
         <option value="right">Справа</option>
         <option value="bottom">Снизу</option>
       </select>
-      <select id="shield" aria-label="Блокировщик рекламы и трекеров" title="Блокировка рекламы и трекеров">
-        <option id="shieldStatus" value="" selected disabled>Щит</option>
-        <option id="shieldSite" value="site" disabled>Отключить на этом сайте</option>
-        <option id="shieldNetwork" value="network">Сетевые фильтры</option>
-        <option id="shieldCosmetic" value="cosmetic">Косметические фильтры</option>
-        <option id="shieldScriptlets" value="scriptlets">Скриптлеты</option>
-        <option value="refresh">Обновить списки</option>
-      </select>
-      <div id="site" role="group" aria-label="Настройки сайта" hidden>
-        <select id="zoom" aria-label="Масштаб сайта" title="Масштаб сайта">
-          <option value="0.5">50%</option>
-          <option value="0.67">67%</option>
-          <option value="0.75">75%</option>
-          <option value="0.8">80%</option>
-          <option value="0.9">90%</option>
-          <option value="1" selected>100%</option>
-          <option value="1.1">110%</option>
-          <option value="1.2">120%</option>
-          <option value="1.25">125%</option>
-          <option value="1.33">133%</option>
-          <option value="1.5">150%</option>
-          <option value="1.75">175%</option>
-          <option value="2">200%</option>
-        </select>
-        <button id="keepLoaded" aria-label="Не выгружать сайт" title="Не выгружать сайт" aria-pressed="false"><span aria-hidden="true">◆</span><span class="keep-text"> Не выгружать</span></button>
-      </div>
     </div>
   </div>
 </main>
+
+<!-- Host positions this drawer next to the content child. -->
+<section id="customize-panel" aria-label="Оформление" hidden>
+  <div class="overlay-head">
+    <h2 class="overlay-title">Оформление</h2>
+    <button type="button" id="customize-close" class="overlay-close" aria-label="Закрыть оформление" title="Закрыть (Esc)"></button>
+  </div>
+  <div class="overlay-tabs" role="group" aria-label="Разделы оформления">
+    <button type="button" id="cust-tab-start" aria-pressed="true">Фон</button>
+    <button type="button" id="cust-tab-clock" aria-pressed="false">Часы</button>
+    <button type="button" id="cust-tab-ui" aria-pressed="false">Интерфейс</button>
+    <button type="button" id="cust-tab-tools" aria-pressed="false">Ещё</button>
+  </div>
+  <div id="appearance-status" role="status"></div>
+  <div id="cust-pane-ui" class="cust-groups" hidden>
+    <div class="cust-group">
+      <span class="cust-label">Тема</span>
+      <div class="seg" role="group" aria-label="Тема">
+        <button type="button" id="theme-eva" aria-pressed="false">EVA</button>
+        <button type="button" id="theme-porcelain" aria-pressed="false">Porcelain</button>
+        <button type="button" id="theme-tokyo" aria-pressed="false">Tokyo Day</button>
+      </div>
+      <div class="seg" role="group" aria-label="Неоновые темы">
+        <button type="button" id="theme-night" aria-pressed="false">Night City</button>
+        <button type="button" id="theme-edge" aria-pressed="false">Edgerunner</button>
+      </div>
+      <div class="seg" role="group" aria-label="Стандартные темы">
+        <button type="button" id="theme-system" aria-pressed="true">Авто</button>
+        <button type="button" id="theme-dark" aria-pressed="false">Тёмная</button>
+        <button type="button" id="theme-light" aria-pressed="false">Светлая</button>
+      </div>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Акцент</span>
+      <div class="seg" role="group" aria-label="Цвет акцента">
+        <button type="button" id="accent-copper" class="swatch" data-swatch="copper" aria-label="Персиково-медный акцент" title="Персиковый" aria-pressed="true"></button>
+        <button type="button" id="accent-pine" class="swatch" data-swatch="pine" aria-label="Хвойный акцент" title="Хвойный" aria-pressed="false"></button>
+        <button type="button" id="accent-slate" class="swatch" data-swatch="slate" aria-label="Сланцевый акцент" title="Сланцевый" aria-pressed="false"></button>
+      </div>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Плотность</span>
+      <div class="seg" role="group" aria-label="Плотность">
+        <button type="button" id="density-comfortable" aria-pressed="true">Обычная</button>
+        <button type="button" id="density-compact" aria-pressed="false">Компакт</button>
+      </div>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Вкладки</span>
+      <div class="seg" role="group" aria-label="Позиция панели вкладок">
+        <button type="button" id="place-top" aria-pressed="true">Сверху</button>
+        <button type="button" id="place-left" aria-pressed="false">Слева</button>
+        <button type="button" id="place-right" aria-pressed="false">Справа</button>
+        <button type="button" id="place-bottom" aria-pressed="false">Снизу</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cust-pane-start" class="cust-groups">
+    <button type="button" id="sp-photo" title="Выбрать JPEG, PNG или WebP с диска">＋　Выбрать своё фото</button>
+    <div class="wall-options" role="group" aria-label="Обои новой вкладки">
+      <button id="sp-wall-custom" aria-pressed="false" hidden>Моё фото</button>
+      <button id="sp-wall-porcelain" aria-pressed="false" hidden>Туман</button>
+      <button id="sp-wall-tokyo" aria-pressed="false" hidden>Синдзюку</button>
+      <button id="sp-wall-night" aria-pressed="false" hidden>Неон</button>
+      <button id="sp-wall-edge" aria-pressed="false" hidden>Импульс</button>
+      <button id="sp-wall-eva" aria-pressed="false">Закат</button>
+      <button id="sp-wall-circuit" aria-pressed="false">Схема</button>
+      <button id="sp-wall-minimal" aria-pressed="false">Чёрный</button>
+      <button id="sp-wall-white" aria-pressed="false">Белый</button>
+      <button id="sp-wall-mountains" aria-pressed="false">Горы</button>
+      <button id="sp-wall-forest" aria-pressed="false">Лес</button>
+      <button id="sp-wall-sakura" aria-pressed="false">Сакура</button>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Масштаб</span>
+      <input id="sp-scale" class="sp-range" type="range" min="80" max="130" value="100" aria-label="Масштаб новой вкладки"><output id="sp-scale-value" for="sp-scale"></output>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Затемнение</span>
+      <input id="sp-dim" class="sp-range" type="range" min="0" max="75" value="10" aria-label="Затемнение фона"><output id="sp-dim-value" for="sp-dim"></output>
+    </div>
+
+  </div>
+
+  <div id="cust-pane-clock" class="cust-groups" hidden>
+    <label class="cust-group cust-label">Размер
+      <input id="sp-clock-size" aria-label="Размер часов" class="sp-range" type="range" min="60" max="180" step="5" value="100">
+      <output id="sp-clock-value" for="sp-clock-size">100%</output>
+    </label>
+    <div class="cust-group">
+      <span class="cust-label">Виджет</span>
+      <button type="button" id="sp-clock-toggle" class="tool-chip" aria-pressed="true">Показывать часы</button>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Стиль</span>
+      <div class="seg" role="group" aria-label="Стиль часов">
+        <button type="button" id="sp-style-orbit" aria-pressed="true">Орбита</button>
+        <button type="button" id="sp-style-glass" aria-pressed="false">Стекло</button>
+        <button type="button" id="sp-style-board" aria-pressed="false">Табло</button>
+        <button type="button" id="sp-style-contour" aria-pressed="false">Контур</button>
+      </div>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Детали</span>
+      <button type="button" id="sp-clock-date" class="tool-chip" aria-pressed="true">Дата</button>
+      <button type="button" id="sp-clock-seconds" class="tool-chip" aria-pressed="false">Секунды</button>
+      <button type="button" id="sp-clock-12h" class="tool-chip" aria-pressed="false">12 ч</button>
+    </div>
+  </div>
+
+  <div id="cust-pane-tools" class="cust-groups" hidden>
+    <div class="cust-group">
+      <span class="cust-label">Поиск</span>
+      <div class="seg" role="group" aria-label="Поиск на новой вкладке">
+        <button type="button" id="sp-search-duckduckgo" aria-pressed="true">DuckDuckGo</button>
+        <button type="button" id="sp-search-google" aria-pressed="false">Google</button>
+      </div>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Плитки</span>
+      <input id="sp-tile-title" class="sp-mini-in" maxlength="40" autocomplete="off" placeholder="Название" aria-label="Название плитки">
+      <input id="sp-tile-url" class="sp-mini-in sp-mini-url" maxlength="512" autocomplete="off" placeholder="https://..." aria-label="Адрес плитки">
+      <button type="button" id="sp-tile-add" class="order-step" title="Добавить плитку" aria-label="Добавить плитку">+</button>
+      <select id="sp-tile-list" class="sp-tile-sel" aria-label="Быстрые плитки"></select>
+      <button type="button" id="sp-tile-del" class="order-step" title="Удалить выбранную плитку" aria-label="Удалить выбранную плитку">×</button>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Панель</span>
+      <button type="button" id="vis-shield" class="tool-chip" aria-pressed="true">Щит</button>
+      <button type="button" id="vis-library" class="tool-chip" aria-pressed="true">Закладки</button>
+      <button type="button" id="vis-downloads" class="tool-chip" aria-pressed="true">Загрузки</button>
+      <button type="button" id="vis-ai" class="tool-chip" aria-pressed="true">Панель ИИ</button>
+      <button type="button" id="vis-site" class="tool-chip" aria-pressed="true">Сайт</button>
+      <button type="button" id="order-cycle" class="order-step" title="Сдвинуть порядок кнопок" aria-label="Сдвинуть порядок кнопок">⇄ Порядок</button>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Команды</span>
+      <button type="button" id="open-palette-from-cust" class="tool-chip">Палитра (⌘K)</button>
+    </div>
+  </div>
+</section>
+
+<!-- Command Palette Liquid Glass Overlay -->
+<section id="palette-panel" class="glass-overlay" aria-label="Командная палитра" hidden>
+  <div class="overlay-head">
+    <span class="overlay-title">Команды</span>
+    <button type="button" id="palette-close" class="overlay-close" aria-label="Закрыть палитру" title="Закрыть (Esc)">×</button>
+  </div>
+  <div class="palette-bar">
+    <input id="palette-search" type="search" autocomplete="off" placeholder="Быстрое действие…" aria-label="Поиск команды">
+    <div id="palette-list" role="group" aria-label="Доступные команды">
+      <button type="button" id="pal-new-tab" class="pal-cmd">Новая вкладка</button>
+      <button type="button" id="pal-private-tab" class="pal-cmd">Приватная вкладка (⌘⇧N)</button>
+      <button type="button" id="pal-ai" class="pal-cmd">Открыть / скрыть ИИ</button>
+      <button type="button" id="pal-library" class="pal-cmd">Закладки и история</button>
+      <button type="button" id="pal-downloads" class="pal-cmd">Загрузки</button>
+      <button type="button" id="pal-customize" class="pal-cmd">Оформление</button>
+      <button type="button" id="pal-place-top" class="pal-cmd">Вкладки: Сверху</button>
+      <button type="button" id="pal-place-left" class="pal-cmd">Вкладки: Слева</button>
+      <button type="button" id="pal-place-right" class="pal-cmd">Вкладки: Справа</button>
+      <button type="button" id="pal-place-bottom" class="pal-cmd">Вкладки: Снизу</button>
+    </div>
+  </div>
+</section>
+
+<!-- Library (Dense, opaque, high-contrast reading panel) -->
 <section id="library" aria-label="Закладки и история" hidden>
   <div class="library-top" role="group" aria-label="Раздел библиотеки">
     <h1>Библиотека</h1>
@@ -164,7 +1652,7 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
     <button id="library-close" title="Закрыть библиотеку" aria-label="Закрыть библиотеку">×</button>
   </div>
   <div class="library-actions">
-    <input id="library-search" type="search" maxlength="200" autocomplete="off" placeholder="Найти" aria-label="Поиск по названию и адресу">
+    <input id="library-search" type="search" maxlength="200" autocomplete="off" placeholder="Поиск по названию и адресу" aria-label="Поиск по названию и адресу">
     <div id="book-tools" role="group" aria-label="Управление закладками">
       <button id="bookmark-add" disabled title="Добавить текущую обычную HTTP(S)-страницу">＋ Текущую</button>
       <button id="bookmark-import" title="Выбрать HTML-файл для импорта закладок">Импорт HTML</button>
@@ -174,6 +1662,7 @@ input { border: 0; border-radius: 6px; padding: 5px 8px; width: 100%; background
   <div id="library-list" aria-label="Результаты"></div>
   <p id="library-status" role="status" aria-live="polite"></p>
 </section>
+
 <script nonce="rustle-shell">
 'use strict';
 
@@ -189,11 +1678,139 @@ const make = (tag, kind, value) => {
   if (value !== undefined) item.textContent = value;
   return item;
 };
+
 let current = '';
 let activeId = null;
 let site = null;
 let blocker = null;
 let activePrivate = false;
+
+// UI Customization state
+const themes = new Set(['system', 'dark', 'light']);
+const accents = new Set(['copper', 'pine', 'slate']);
+const densities = new Set(['comfortable', 'compact']);
+const toolKeys = ['shield', 'library', 'downloads', 'ai', 'site'];
+const slotMap = {
+  site: 'slot-site',
+  shield: 'slot-shield',
+  library: 'slot-library',
+  downloads: 'slot-downloads',
+  ai: 'slot-ai',
+};
+let prefs = {
+  theme: 'system',
+  accent: 'pine',
+  density: 'comfortable',
+  hidden: {},
+  order: [...toolKeys],
+};
+let startPage = {
+  wallpaper: 'eva',
+  eva: true,
+  skin: 'classic',
+  clock_visible: true,
+  clock_style: 'glass',
+  clock_size: 100,
+  clock_date: true,
+  clock_seconds: false,
+  clock_12h: false,
+  search_engine: 'duckduckgo',
+  scale_percent: 100,
+  dim_percent: 10,
+  tiles: [],
+};
+
+function preferences(parsed) {
+  if (!parsed || !themes.has(parsed.theme) || !accents.has(parsed.accent) ||
+      !densities.has(parsed.density) || !Array.isArray(parsed.order) ||
+      parsed.order.length !== toolKeys.length || !toolKeys.every(k => parsed.order.includes(k))) return;
+  prefs = {theme:parsed.theme, accent:parsed.accent, density:parsed.density, order:parsed.order.slice(), hidden:{}};
+  for (const key of toolKeys) prefs.hidden[key] = parsed.hidden?.[key] === true;
+  applyPrefs();
+}
+function savePrefs() {
+  if (!activePrivate) send('startPageSettings', {toolbar:prefs});
+}
+function applyPrefs() {
+  document.body.dataset.theme = prefs.theme;
+  document.body.dataset.accent = prefs.accent;
+  document.body.dataset.density = prefs.density;
+  syncTheme();
+  for (const a of accents) el('accent-' + a)?.setAttribute('aria-pressed', String(prefs.accent === a));
+  for (const d of densities) el('density-' + d)?.setAttribute('aria-pressed', String(prefs.density === d));
+  for (let i = 0; i < prefs.order.length; i++) {
+    const key = prefs.order[i];
+    const slot = el(slotMap[key]);
+    if (slot) {
+      slot.dataset.order = String(i);
+      slot.hidden = prefs.hidden[key] === true;
+    }
+    el('vis-' + key)?.setAttribute('aria-pressed', String(prefs.hidden[key] !== true));
+  }
+}
+function syncPlacementButtons(value) {
+  for (const p of placements) {
+    el('place-' + p)?.setAttribute('aria-pressed', String(p === value));
+  }
+}
+const customSkins = ['porcelain','tokyo','night','edge'];
+const wallpapers = [...customSkins, 'eva', 'custom', 'circuit', 'white', 'sakura', 'mountains', 'forest', 'minimal'];
+function syncTheme() {
+  document.body.dataset.eva = String(startPage.eva);
+  el('theme-eva').setAttribute('aria-pressed', String(startPage.eva));
+  const custom = customSkins.includes(startPage.skin);
+  document.body.dataset.skin = custom ? startPage.skin : 'classic';
+  for (const skin of customSkins) {
+    el('theme-' + skin).setAttribute('aria-pressed', String(startPage.skin === skin));
+    el('sp-wall-' + skin).hidden = startPage.skin !== skin;
+  }
+  for (const a of accents) el('accent-' + a).disabled = startPage.eva || custom;
+  for (const t of themes) el('theme-' + t)?.setAttribute('aria-pressed', String(!startPage.eva && !custom && prefs.theme === t));
+}
+function applyStartPageUi(sp) {
+  if (!sp || typeof sp !== 'object') return;
+  startPage = {...startPage, ...sp};
+  syncTheme();
+  for (const w of wallpapers) {
+    el('sp-wall-' + w)?.setAttribute('aria-pressed', String(startPage.wallpaper === w));
+  }
+  for (const s of ['duckduckgo', 'google']) {
+    el('sp-search-' + s)?.setAttribute('aria-pressed', String(startPage.search_engine === s));
+  }
+  for (const st of ['orbit', 'glass', 'board', 'contour']) {
+    el('sp-style-' + st)?.setAttribute('aria-pressed', String(startPage.clock_style === st));
+  }
+  el('sp-clock-toggle')?.setAttribute('aria-pressed', String(startPage.clock_visible === true));
+  el('sp-clock-date')?.setAttribute('aria-pressed', String(startPage.clock_date === true));
+  el('sp-clock-seconds')?.setAttribute('aria-pressed', String(startPage.clock_seconds === true));
+  el('sp-clock-12h')?.setAttribute('aria-pressed', String(startPage.clock_12h === true));
+  const size = Math.max(60, Math.min(180, Number(startPage.clock_size) || 100));
+  el('sp-clock-size').value = String(size);
+  el('sp-clock-value').textContent = size + '%';
+  if (el('sp-scale')) el('sp-scale').value = String(startPage.scale_percent ?? 100);
+  if (el('sp-dim')) el('sp-dim').value = String(startPage.dim_percent ?? 10);
+  for (const id of ['sp-scale','sp-dim']) el(id+'-value').textContent = el(id).value + '%';
+  el('sp-dim').disabled = ['white','minimal'].includes(startPage.wallpaper);
+  const tileSel = el('sp-tile-list');
+  if (tileSel && Array.isArray(startPage.tiles)) {
+    const prev = tileSel.value;
+    tileSel.replaceChildren();
+    startPage.tiles.forEach((t, idx) => {
+      const opt = make('option', '', t.title || t.url || String(idx + 1));
+      opt.value = String(idx);
+      tileSel.append(opt);
+    });
+    if (prev && Number(prev) < startPage.tiles.length) tileSel.value = prev;
+  }
+}
+function updateStartPage(patch) {
+  if (activePrivate) return;
+  // The native snapshot commits the stylesheet and the restored photo together.
+  if (patch.skin === undefined && patch.eva === undefined) applyStartPageUi(patch);
+  send('startPageSettings', patch);
+}
+
+applyPrefs();
 
 for (const action of ['back', 'forward', 'reload', 'downloads', 'newTab', 'newPrivateTab', 'reopenTab']) {
   el(action).onclick = () => send(action);
@@ -207,9 +1824,33 @@ el('nav').onsubmit = e => {
 el('address').onkeydown = e => {
   if (e.key === 'Escape') {
     el('address').value = current;
+    updateUrlKind(current);
     send('focusContent');
   }
 };
+el('address').oninput = () => updateUrlKind(el('address').value);
+
+function updateUrlKind(raw) {
+  const nav = el('nav');
+  if (!nav) return;
+  let kind = 'blank';
+  const v = typeof raw === 'string' ? raw.trim() : '';
+  if (v.startsWith('https://')) kind = 'https';
+  else if (v.startsWith('file://')) kind = 'file';
+  else if (v.startsWith('http://')) {
+    try {
+      const h = new URL(v).hostname;
+      kind = (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') ? 'local' : 'http';
+    } catch (_) { kind = 'http'; }
+  }
+  nav.dataset.urlKind = kind;
+  for (const name of ['search', 'https', 'local', 'file', 'http']) {
+    const icon = el('url-ico-' + name);
+    if (name === (kind === 'blank' ? 'search' : kind)) icon.removeAttribute('hidden');
+    else icon.setAttribute('hidden', '');
+  }
+}
+
 function search(action) {
   sendValue(action, el('term').value);
 }
@@ -224,7 +1865,187 @@ el('term').onkeydown = e => {
 el('prev').onclick = () => search('prev');
 el('next').onclick = () => search('next');
 el('hidefind').onclick = () => send('closeFind');
+
+// Overlays: Customization & Command Palette
+let customizeVisible = false;
+let paletteVisible = false;
+const custTabs = ['ui', 'start', 'clock', 'tools'];
+function setCustomizeTab(name) {
+  for (const t of custTabs) {
+    el('cust-tab-' + t)?.setAttribute('aria-pressed', String(t === name));
+    if (el('cust-pane-' + t)) el('cust-pane-' + t).hidden = t !== name;
+  }
+}
+for (const t of custTabs) {
+  if (el('cust-tab-' + t)) el('cust-tab-' + t).onclick = () => setCustomizeTab(t);
+}
+function closeOverlays(restoreFocus = false) {
+  if (customizeVisible) send('closeAppearance', {focus:restoreFocus});
+  if (paletteVisible) {
+    paletteVisible = false;
+    el('palette-panel').hidden = true;
+    el('palette-open').setAttribute('aria-pressed', 'false');
+    if (restoreFocus) el('palette-open').focus();
+  }
+}
+function appearance(areas) {
+  const panel = el('customize-panel');
+  const chrome = el('chrome');
+  if (!areas) {
+    chrome.removeAttribute('style');
+    panel.hidden = true;
+    customizeVisible = false;
+    return;
+  }
+  const place = (element,[x,y,width,height]) => {
+    element.setAttribute('style','position:absolute;left:'+x+'px;top:'+y+'px;width:'+width+'px;height:'+height+'px');
+  };
+  place(chrome,areas[0]);
+  place(panel,areas[1]);
+  panel.hidden = false;
+  if (!customizeVisible) {
+    el('appearance-status').textContent = '';
+    el('customize-close').focus();
+  }
+  customizeVisible = true;
+}
+function filterPalette() {
+  const q = el('palette-search').value.trim().toLocaleLowerCase();
+  const list = el('palette-list');
+  if (!list) return;
+  for (const btn of list.children) {
+    btn.hidden = !!q && !btn.textContent.toLocaleLowerCase().includes(q);
+  }
+}
+function togglePalette() {
+  if (libraryVisible) closeLibrary(false);
+  const next = !paletteVisible;
+  closeOverlays(false);
+  paletteVisible = next;
+  el('palette-panel').hidden = !next;
+  el('palette-open').setAttribute('aria-pressed', String(next));
+  if (next) {
+    el('palette-search').value = '';
+    filterPalette();
+    el('palette-search').focus();
+  }
+}
+el('customize-close').onclick = () => closeOverlays(true);
+el('palette-open').onclick = togglePalette;
+el('palette-close').onclick = () => closeOverlays(true);
+el('palette-search').oninput = filterPalette;
+el('open-palette-from-cust').onclick = togglePalette;
+
+for (const t of themes) {
+  el('theme-' + t).onclick = () => {
+    if (activePrivate) return;
+    prefs.theme = t;
+    applyPrefs();
+    updateStartPage({eva:false, toolbar:prefs});
+  };
+}
+for (const a of accents) {
+  el('accent-' + a).onclick = () => { prefs.accent = a; applyPrefs(); savePrefs(); };
+}
+for (const d of densities) {
+  el('density-' + d).onclick = () => { prefs.density = d; applyPrefs(); savePrefs(); };
+}
+for (const p of placements) {
+  el('place-' + p).onclick = () => {
+    el('placement').value = p;
+    syncPlacementButtons(p);
+    sendValue('placement', p);
+  };
+}
+for (const key of toolKeys) {
+  el('vis-' + key).onclick = () => {
+    prefs.hidden[key] = !prefs.hidden[key];
+    applyPrefs();
+    savePrefs();
+  };
+}
+el('order-cycle').onclick = () => {
+  const first = prefs.order.shift();
+  prefs.order.push(first);
+  applyPrefs();
+  savePrefs();
+};
+
+for (const skin of customSkins) el('theme-' + skin).onclick = () => updateStartPage({skin});
+el('theme-eva').onclick = () => updateStartPage({eva:true});
+el('sp-photo').onclick = () => {
+  if (activePrivate) return;
+  send('pickWallpaper');
+};
+// Start Page controls inside Customization
+for (const w of wallpapers) {
+  el('sp-wall-' + w).onclick = () => updateStartPage({wallpaper: w});
+}
+for (const s of ['duckduckgo', 'google']) {
+  el('sp-search-' + s).onclick = () => updateStartPage({search_engine: s});
+}
+for (const st of ['orbit', 'glass', 'board', 'contour']) {
+  el('sp-style-' + st).onclick = () => updateStartPage({clock_style: st});
+}
+el('sp-clock-size').oninput = () => {
+  el('sp-clock-value').textContent = el('sp-clock-size').value + '%';
+};
+el('sp-clock-size').onchange = () => updateStartPage({clock_size: Number(el('sp-clock-size').value)});
+el('sp-clock-toggle').onclick = () => updateStartPage({clock_visible: !startPage.clock_visible});
+el('sp-clock-date').onclick = () => updateStartPage({clock_date: !startPage.clock_date});
+el('sp-clock-seconds').onclick = () => updateStartPage({clock_seconds: !startPage.clock_seconds});
+el('sp-clock-12h').onclick = () => updateStartPage({clock_12h: !startPage.clock_12h});
+for (const id of ['sp-scale','sp-dim']) el(id).oninput = () => {
+  el(id+'-value').textContent = el(id).value + '%';
+};
+el('sp-scale').onchange = () => updateStartPage({scale_percent: Number(el('sp-scale').value)});
+el('sp-dim').onchange = () => updateStartPage({dim_percent: Number(el('sp-dim').value)});
+el('sp-tile-add').onclick = () => {
+  if (activePrivate) return;
+  const rawUrl = (el('sp-tile-url').value || '').trim();
+  const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : (rawUrl ? 'https://' + rawUrl : '');
+  const href = cleanUrl(normalized);
+  if (!href) { window.rustleUi.status('Укажите корректный http(s)-адрес для плитки.'); return; }
+  const rawTitle = (el('sp-tile-title').value || '').trim();
+  let label = title(rawTitle);
+  if (!label) { try { label = new URL(href).hostname; } catch (_) { label = 'Сайт'; } }
+  const next = Array.isArray(startPage.tiles) ? startPage.tiles.slice(0, 11) : [];
+  next.push({title: label.slice(0, 40), url: href});
+  el('sp-tile-title').value = '';
+  el('sp-tile-url').value = '';
+  updateStartPage({tiles: next});
+};
+el('sp-tile-del').onclick = () => {
+  if (activePrivate || !Array.isArray(startPage.tiles) || !startPage.tiles.length) return;
+  const idx = Number(el('sp-tile-list').value || 0);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= startPage.tiles.length) return;
+  const next = startPage.tiles.filter((_, i) => i !== idx);
+  updateStartPage({tiles: next});
+};
+
+// Command Palette bindings
+el('pal-new-tab').onclick = () => { closeOverlays(false); send('newTab'); };
+el('pal-private-tab').onclick = () => { closeOverlays(false); send('newPrivateTab'); };
+el('pal-ai').onclick = () => { closeOverlays(false); if (!activePrivate) send('aiToggle'); };
+el('pal-library').onclick = () => { closeOverlays(false); openLibrary(); };
+el('pal-downloads').onclick = () => { closeOverlays(false); if (!activePrivate) send('downloads'); };
+el('pal-customize').onclick = () => { closeOverlays(false); if (!activePrivate) send('openAppearance'); };
+el('pal-place-top').onclick = () => { closeOverlays(false); sendValue('placement', 'top'); };
+el('pal-place-left').onclick = () => { closeOverlays(false); sendValue('placement', 'left'); };
+el('pal-place-right').onclick = () => { closeOverlays(false); sendValue('placement', 'right'); };
+el('pal-place-bottom').onclick = () => { closeOverlays(false); sendValue('placement', 'bottom'); };
+
 document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault();
+    togglePalette();
+    return;
+  }
+  if (e.key === 'Escape' && (customizeVisible || paletteVisible)) {
+    e.preventDefault();
+    closeOverlays(true);
+    return;
+  }
   if (e.key === 'Escape' && libraryVisible) {
     e.preventDefault();
     closeLibrary();
@@ -235,7 +2056,11 @@ document.addEventListener('keydown', e => {
     send('closeFind');
   }
 });
-el('placement').onchange = () => sendValue('placement', el('placement').value);
+
+el('placement').onchange = () => {
+  syncPlacementButtons(el('placement').value);
+  sendValue('placement', el('placement').value);
+};
 el('zoom').onchange = () => {
   if (site) send('siteSettings', {host: site.host, zoom: Number(el('zoom').value)});
 };
@@ -251,7 +2076,8 @@ el('shield').onchange = () => {
   if (value === 'refresh') send('adblockRefresh');
   else if (value === 'site' && blocker.host) {
     send('adblockSite', {host: blocker.host, disabled: !blocker.siteDisabled});
-  } else if (['network', 'cosmetic', 'scriptlets'].includes(value)) {
+  } else if (['network', 'cosmetic', 'scriptlets'].includes(value) ||
+             (value === 'youtube' && blocker.platform === 'macos' && typeof blocker.youtube === 'boolean')) {
     send('adblockToggle', {layer: value, enabled: !blocker[value]});
   }
 };
@@ -262,26 +2088,33 @@ function renderBlocker(state) {
   blocker = {...state, host};
   const switches = [['network','shieldNetwork','Сетевые фильтры'],
     ['cosmetic','shieldCosmetic','Косметические фильтры'], ['scriptlets','shieldScriptlets','Скриптлеты']];
+  const hasYoutube = state.platform === 'macos' && typeof state.youtube === 'boolean';
+  el('shieldYoutube').hidden = !hasYoutube;
+  el('shieldYoutube').disabled = !hasYoutube;
+  if (hasYoutube) switches.push(['youtube','shieldYoutube','Видеореклама YouTube']);
   for (const [layer,id,name] of switches) {
     el(id).textContent = (state[layer] === true ? '✓ ' : '○ ') + name;
     el(id).disabled = state.state === 'off' || (state.platform === 'preview' && layer !== 'network');
   }
-  const site = el('shieldSite');
-  site.textContent = state.siteDisabled ? 'Включить на этом сайте' : 'Отключить на этом сайте';
-  site.disabled = !host || state.state === 'off';
+  const siteEl = el('shieldSite');
+  siteEl.textContent = state.siteDisabled ? 'Включить на этом сайте' : 'Отключить на этом сайте';
+  if (host) siteEl.textContent += ' · ' + host;
+  siteEl.disabled = !host || state.state === 'off';
   const n = state.platform === 'macos' && Number.isInteger(state.estimate)
     && state.estimate >= 0 && state.estimate <= 64 ? state.estimate : null;
-  const short = state.state === 'pending' ? 'Щит · …' : state.state === 'failed' ? 'Щит · !'
-    : state.siteDisabled ? 'Щит · выкл' : n === null ? 'Щит' : 'Щит · ≈' + n;
+  const short = state.siteDisabled ? 'Щит · выкл' : state.state === 'pending' ? 'Щит · …'
+    : state.state === 'failed' ? 'Щит · !' : n === null ? 'Щит' : 'Щит · ≈' + n;
   const message = state.state === 'pending' ? 'Правила подготавливаются; до готовности фильтрация может быть недоступна.'
-    : state.state === 'failed' ? 'Фильтры недоступны.' : state.state === 'cached' ? 'Обновление не удалось; действуют последние правила.'
+    : state.state === 'failed' ? 'Списки фильтров недоступны.' : state.state === 'cached' ? 'Обновление не удалось; действуют последние правила.'
     : state.state === 'off' ? 'Фильтры не используются в этой проверке.' : 'Правила готовы.';
   const estimate = n === null ? '' : ' Оценка: ' + n + ' совпадений в выборке ресурсов. Это не счётчик фактических блокировок.';
-  const bypass = state.siteDisabled ? ' Все слои отключены для ' + host + '.' : '';
+  const bypass = state.siteDisabled ? 'Все слои отключены для ' + host + '.' : '';
   const preview = state.platform === 'preview' ? ' WebView2: проверка запуском не проводилась.' : '';
   el('shield').disabled = state.state === 'off';
   el('shield').dataset.disabled = String(state.siteDisabled === true);
-  el('shield').title = message + bypass + estimate + preview;
+  el('shield-wrap').dataset.shieldDisabled = String(state.siteDisabled === true || state.state === 'off');
+  el('shield-wrap').dataset.state = state.state;
+  el('shield').title = bypass || (message + estimate + preview);
   el('shield').setAttribute('aria-label', 'Блокировщик. ' + el('shield').title);
   el('shieldStatus').textContent = short;
 }
@@ -359,7 +2192,7 @@ function renderLibraryRows() {
   const needle = el('library-search').value.trim().toLocaleLowerCase();
   const rows = libraryRows.filter(row => !needle || (row.title + ' ' + row.url).toLocaleLowerCase().includes(needle));
   if (rows.length === 0) {
-    let message = libraryKind === 'bookmarks' ? 'Закладок пока нет.' : 'История пока пуста.';
+    let message = libraryKind === 'bookmarks' ? 'Закладок пока нет. Добавьте текущую страницу или импортируйте HTML.' : 'История посещений пока пуста.';
     if (libraryLoading) message = 'Загрузка…';
     else if (needle) message = 'Ничего не найдено в загруженном списке.';
     list.append(make('p','',message));
@@ -432,6 +2265,7 @@ function setLibraryKind(kind) {
 }
 function openLibrary() {
   if (libraryVisible || activePrivate) return;
+  closeOverlays(false);
   libraryVisible = true;
   el('chrome').hidden = true; el('library').hidden = false;
   setLibraryKind('bookmarks'); el('library-search').focus();
@@ -453,13 +2287,14 @@ el('library-search').oninput = renderLibraryRows;
 el('bookmark-add').onclick = () => { if (!el('bookmark-add').disabled) send('bookmarkCurrent'); };
 el('bookmark-import').onclick = () => send('bookmarkImport');
 el('bookmark-export').onclick = () => send('bookmarkExport');
+
 function makeTab(id) {
   const row = make('div', 'tab');
   const select = make('button', 'tabname');
   select.type = 'button';
   const icon = make('span', 'icon');
   icon.setAttribute('aria-hidden', 'true');
-  const glyph = make('span', '', '◉');
+  const glyph = make('span', 'tab-glyph');
   const image = make('img');
   image.alt = '';
   image.decoding = 'async';
@@ -468,7 +2303,7 @@ function makeTab(id) {
   image.onerror = () => { image.hidden = true; glyph.hidden = false; };
   icon.append(glyph, image);
   const text = make('span', 'tabtext');
-  const privateMark = make('span', 'private-mark', 'Прив.');
+  const privateMark = make('span', 'private-mark', '⌘⇧N');
   privateMark.setAttribute('aria-hidden', 'true');
   privateMark.hidden = true;
   const sleep = make('span', 'unloaded', '◌');
@@ -476,7 +2311,7 @@ function makeTab(id) {
   sleep.setAttribute('aria-hidden', 'true');
   select.append(icon, privateMark, text, sleep);
   select.onclick = () => send('selectTab', {id});
-  const close = make('button', 'tabclose', '×');
+  const close = make('button', 'tabclose');
   close.type = 'button';
   close.onclick = () => send('closeTab', {id});
   row.append(select, close);
@@ -497,6 +2332,11 @@ function updateTab(node, tab) {
   node.close.title = 'Закрыть вкладку: ' + name;
   node.close.setAttribute('aria-label', node.close.title);
   node.sleep.hidden = !sleeping;
+  const symbol = privateTab ? 'private' : tab.symbol || 'rustle';
+  if (node.glyph.dataset.symbol !== symbol) {
+    node.glyph.dataset.symbol = symbol;
+    node.glyph.textContent = privateTab ? 'P' : /^[A-Z0-9]$/.test(symbol) ? symbol : '';
+  }
   if (tab.icon === node.iconInput) return;
   node.iconInput = typeof tab.icon === 'string' && tab.icon.length <= iconLimit ? tab.icon : null;
   const icon = raster(node.iconInput);
@@ -508,13 +2348,40 @@ function updateTab(node, tab) {
     node.icon = icon;
   }
 }
+const tabRow = el('tabsrow');
+let dragStart = null;
+tabRow.onpointerdown = event => {
+  dragStart = null;
+  if (document.body.dataset.windowControls !== 'true' || event.button !== 0 || event.ctrlKey) return;
+  if (!['tabsrow','tabstrip','tabactions'].includes(event.target.id)) return;
+  tabRow.setPointerCapture(event.pointerId);
+  dragStart = {x:event.screenX, y:event.screenY, id:event.pointerId};
+};
+tabRow.onpointerup = tabRow.onpointercancel = tabRow.onlostpointercapture = event => {
+  if (dragStart?.id === event.pointerId) dragStart = null;
+};
+tabRow.onpointermove = event => {
+  if (!dragStart || event.pointerId !== dragStart.id || !tabRow.hasPointerCapture(event.pointerId)) return;
+  const dx = event.screenX - dragStart.x, dy = event.screenY - dragStart.y;
+  if (Math.abs(dx) + Math.abs(dy) >= 3) send('dragWindow', {dx,dy});
+};
+tabRow.onmousedown = event => {
+  if (document.body.dataset.windowControls !== 'true' || event.button !== 0 || event.ctrlKey) return;
+  if (!['tabsrow','tabstrip','tabactions'].includes(event.target.id)) return;
+  event.preventDefault();
+  if (event.detail === 2) dragStart = null;
+  send(event.detail === 2 ? 'zoomWindow' : 'dragWindow');
+};
 function renderTabs(state) {
   if (!state || state.v !== 1 || !Array.isArray(state.tabs) || !placements.has(state.placement)) return;
   const oldActive = activeId;
   const reoriented = document.body.dataset.placement !== state.placement;
   activeId = tabId(state.activeId) ? state.activeId : null;
   document.body.dataset.placement = state.placement;
+  document.body.dataset.windowControls = String(state.placement === 'top' && state.windowControls === true);
   el('placement').value = state.placement;
+  syncPlacementButtons(state.placement);
+  if (state.startPage) applyStartPageUi(state.startPage);
   el('reopenTab').disabled = state.canReopen !== true;
   const list = el('tabstrip');
   const ids = new Set();
@@ -545,11 +2412,17 @@ function renderTabs(state) {
   }
   activePrivate = state.activePrivate === true || state.tabs.some(tab => tab && tab.id === activeId && tab.private === true);
   el('private-state').hidden = !activePrivate;
+  el('sp-clock-size').disabled = activePrivate;
+  el('sp-photo').disabled = activePrivate;
+  el('pal-customize').disabled = activePrivate;
+  el('theme-eva').disabled = activePrivate;
+  for (const skin of customSkins) el('theme-' + skin).disabled = activePrivate;
+  el('sp-wall-custom').hidden = activePrivate || state.hasWallpaper !== true;
   el('newPrivateTab').disabled = state.privateAvailable === false;
   el('newPrivateTab').title = state.privateAvailable === false
-    ? 'Изолированные приватные вкладки недоступны на этой платформе' : 'Новая приватная вкладка';
+    ? 'Изолированные приватные вкладки недоступны на этой платформе' : 'Новая приватная вкладка (⌘⇧N)';
   el('ai-open').disabled = activePrivate;
-  el('ai-open').title = activePrivate ? 'ИИ недоступен в приватной вкладке' : 'Показать или скрыть ИИ-чат';
+  el('ai-open').title = activePrivate ? 'ИИ недоступен в приватной вкладке' : 'Боковая панель ИИ';
   el('downloads').disabled = activePrivate;
   el('downloads').title = activePrivate ? 'Загрузки недоступны в приватной вкладке' : 'Загрузки';
   el('library-open').disabled = activePrivate;
@@ -562,15 +2435,19 @@ function renderTabs(state) {
   renderBlocker(state.adblock);
   if (activePrivate) {
     el('shield').disabled = true;
+    el('shield-wrap').dataset.state = 'off';
     el('shield').title = 'Настройки блокировщика недоступны в приватной вкладке';
+    el('shield').setAttribute('aria-label', el('shield').title);
+    el('shield-wrap').dataset.shieldDisabled = 'true';
   }
 }
 
 window.rustleUi = {
-  library, libraryStatus,
+  library, libraryStatus, appearance, preferences,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {
     closeLibrary(false);
+    closeOverlays(false);
     const find = which === 'find';
     el('finder').hidden = !find;
     el('nav').hidden = find;
@@ -584,14 +2461,22 @@ window.rustleUi = {
     el('matches').textContent = '';
   },
   status(value) {
+    if (customizeVisible) el('appearance-status').textContent = value;
     el('hint').textContent = value;
     el('hint').title = value;
   },
   matches(value) { el('matches').textContent = value; },
   page(url, back, forward) {
+    const address = el('address');
+    // A child webview may retain activeElement after focus moved to content.
+    const editing = document.activeElement === address && document.hasFocus()
+      && address.value !== current;
     current = url === 'about:blank' ? '' : url;
     updateLibraryActions();
-    if (document.activeElement !== el('address')) el('address').value = current;
+    if (!editing) {
+      address.value = current;
+      updateUrlKind(current);
+    }
     el('back').disabled = !back;
     el('forward').disabled = !forward;
   },

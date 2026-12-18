@@ -174,9 +174,8 @@ mod mac {
             &self,
             view: &WebView,
             installed: &mut MacAttachment,
-            network: bool,
-            cosmetic: bool,
-            scriptlets: bool,
+            ready: bool,
+            flags: &crate::storage::Config,
         ) -> Result<(), String> {
             let mtm = MainThreadMarker::new().ok_or("WK controller requires the main thread")?;
             let webview = view.webview();
@@ -195,23 +194,59 @@ mod mac {
                     p.lists
                         .iter()
                         .filter(|r| match r.layer {
-                            Layer::Network => network,
-                            Layer::Cosmetic => cosmetic,
+                            Layer::Network => ready && flags.adblock_network,
+                            Layer::Cosmetic => ready && flags.adblock_cosmetic,
                         })
                         .cloned()
                         .collect()
                 })
                 .unwrap_or_default();
-            let script = s
+            let bundle = s
                 .published
                 .as_ref()
-                .filter(|_| scriptlets)
-                .and_then(|p| wrap_script(p.rules.scriptlet_bundle(), &s.wanted_allow));
+                .filter(|_| ready && flags.adblock_scriptlets)
+                .map_or("", |p| p.rules.scriptlet_bundle());
+            let script = document_script(bundle, flags.adblock_youtube, &s.wanted_allow);
             drop(s);
             apply_lists(&controller, &mut installed.lists, wanted);
             apply_script(&controller, &mut installed.script, script, mtm);
             Ok(())
         }
+    }
+
+    // The bundled player filter needs no downloaded lists. Only pass the
+    // enabled YouTube hosts into the document, never unrelated exceptions.
+    fn document_script(bundle: &str, youtube: bool, allow: &BTreeSet<String>) -> Option<String> {
+        let mut script = wrap_script(bundle, allow).unwrap_or_default();
+        if youtube {
+            let hosts: Vec<_> = crate::blocker::YOUTUBE_HOSTS
+                .iter()
+                .copied()
+                .filter(|host| !allow.contains(*host))
+                .collect();
+            if !hosts.is_empty() {
+                script.push_str(include_str!("../assets/youtube.js"));
+                script.push_str(&format!("({});", serde_json::json!(hosts)));
+            }
+        }
+        (!script.is_empty()).then_some(script)
+    }
+
+    #[test]
+    fn player_filter_respects_toggle_and_exact_site_without_any_lists() {
+        let mut allow = BTreeSet::from(["www.youtube.com".to_owned(), "example.org".to_owned()]);
+        assert!(document_script("", false, &allow).is_none());
+        let source = document_script("", true, &allow).unwrap();
+        assert!(source.contains(r#""m.youtube.com""#));
+        assert!(!source.contains("www.youtube.com"));
+        assert!(!source.contains("example.org"));
+        allow.extend(crate::blocker::YOUTUBE_HOSTS.iter().map(|s| s.to_string()));
+        assert!(document_script("", true, &allow).is_none());
+        assert!(
+            document_script("void 0;", true, &allow)
+                .unwrap()
+                .contains("void 0;")
+        );
     }
 
     fn wrap_script(source: &str, allow: &BTreeSet<String>) -> Option<String> {

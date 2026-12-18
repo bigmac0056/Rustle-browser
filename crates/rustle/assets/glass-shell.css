@@ -1,0 +1,111 @@
+/* One toolbar geometry for the system palettes and both daylight themes. */
+body[data-surface="shell"] {
+  --chrome-edge:#ffffff24; --shine:#ffffff0e; --control-ink:#eeeef2;
+  --chrome-wash:#ffffff07; --chip:#ffffff0c; --selection:#ffffff25;
+  --bg-chrome:#222225; --bg-app:#1c1c1f; --bg-input:#17171a;
+  --text-primary:#f7f7f8; --text-secondary:#d2d2d7; --text-muted:#aaaab1;
+}
+body[data-surface="shell"]:is([data-theme="light"],[data-skin="porcelain"],[data-skin="tokyo"]) {
+  color-scheme:light;
+  --chrome-edge:#1a1a241f; --shine:#ffffffd6; --control-ink:#242427;
+  --chrome-wash:#fff9; --chip:#ffffff90; --selection:#15151b17;
+  --bg-app:#ececee; --bg-chrome:#f6f6f8; --bg-elevated:#fff; --bg-surface:#fafafc;
+  --bg-input:#ffffffb8; --bg-input-focus:white; --bg-control:#1818200a; --bg-control-hover:#18182012;
+  --text-primary:#1c1c1e; --text-secondary:#434347; --text-muted:#696970;
+  --border-strong:#1b1b272b; --border-subtle:#1b1b2719; --glass-bg:#fbfbfcf5;
+  --glass-tab-hover:#0000000a; --glass-border:#00000012;
+  --warn:#8c510f; --danger:#bc3636; --private-accent:#7845a2;
+}
+@media (prefers-color-scheme:light) {
+  body[data-theme="system"][data-skin="classic"] {
+    --chrome-edge:#1a1a241f; --shine:#ffffffd6; --control-ink:#242427;
+    --chrome-wash:#fff9; --chip:#ffffff90; --selection:#15151b17;
+    --bg-app:#ececee; --bg-chrome:#f6f6f8; --bg-elevated:#fff; --bg-surface:#fafafc;
+    --bg-input:#ffffffb8; --text-primary:#1c1c1e; --text-secondary:#434347; --text-muted:#696970;
+  }
+}
+body[data-surface][data-skin="porcelain"][data-accent] {
+  --bg-chrome:#f5f4f2; --accent:#426886; --accent-hover:#355974; --on-accent:#fff;
+  --accent-soft:#42688617; --accent-ring:#42688647;
+}
+body[data-surface][data-skin="tokyo"][data-accent] {
+  --bg-chrome:#edf4fb; --bg-app:#edf4fb; --accent:#b92f3c; --accent-hover:#982733; --on-accent:#fff;
+  --accent-soft:#ce354113; --accent-ring:#d13d4947;
+}
+#chrome { position:relative; background:linear-gradient(var(--chrome-wash),transparent),var(--bg-chrome); }
+#toolbar { gap:10px; }
+#nav-controls, #toolbar-right, #nav, #finder {
+  border:1px solid var(--chrome-edge); border-radius:999px;
+  background:linear-gradient(180deg,var(--shine),transparent 78%),var(--chip);
+  box-shadow:inset 0 1px var(--shine),0 2px 5px #00000006;
+}
+#nav-controls, #toolbar-right { gap:0; padding:1px 2px; }
+#nav-controls { position:relative; }
+#nav-controls::before {
+  content:""; position:absolute; left:calc(2px + var(--nav-size)); height:17px; width:1px;
+  background:var(--border-strong); pointer-events:none;
+}
+#nav-controls .nav-btn, #toolbar-right .tool-btn, #newTab, .tab-action-btn {
+  color:var(--control-ink); border-radius:999px;
+}
+#nav-controls .nav-btn svg, #toolbar-right .tool-btn svg { stroke-width:1.35; }
+#toolbar-right .tool-btn[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); }
+#toolbar-right:has(#site:not([hidden])) { padding-inline-end:6px; }
+#toolbar-right:has(#site[hidden]):not(:has(.tool-slot:not([hidden]) > :not([hidden]))) { display:none; }
+#nav, #finder { background:linear-gradient(180deg,#77777f10,transparent 90%),var(--bg-input); }
+#nav:focus-within, #finder:focus-within {
+  background:var(--bg-input-focus); border-color:var(--accent);
+  box-shadow:0 0 0 2px var(--accent-ring);
+}
+#address { font-size:14px; }
+#address:placeholder-shown:not(:focus) { text-align:center; padding-right:22px; }
+#address::placeholder { color:var(--text-muted); }
+.tab { border-radius:9px; }
+.tab[data-active="true"]:not([data-private="true"]) {
+  background:var(--bg-elevated); border-color:var(--glass-border);
+  box-shadow:0 1px 3px #00000010;
+}
+#newPrivateTab { color:var(--text-secondary); }
+#customize-panel { background:var(--bg-surface); border-color:var(--chrome-edge); }
+#customize-panel .seg, #customize-panel .overlay-tabs { background:var(--bg-control); border-radius:11px; }
+#customize-panel .seg button, #customize-panel .overlay-tabs button { border-radius:8px; }
+#sp-wall-porcelain { background:linear-gradient(175deg,#e9e8e7,#b7bcc2 54%,#737983); }
+#sp-wall-tokyo { background:linear-gradient(162deg,#96ceed,#729ab2 51%,#4b5c74 52%,#303440); }
+@media(min-width:860px) {
+  body:is([data-placement="top"],[data-placement="bottom"]) #toolbar { justify-content:space-between; }
+  body:is([data-placement="top"],[data-placement="bottom"]) #omnibox-wrap { max-width:clamp(460px,52vw,880px); margin-inline:auto; }
+}
+body:is([data-placement="left"],[data-placement="right"]) #chrome {
+  background:linear-gradient(150deg,var(--chrome-wash),transparent 32%),var(--bg-app);
+  padding:10px; gap:10px;
+}
+body:is([data-placement="left"],[data-placement="right"]) #nav-controls {
+  width:auto; align-self:flex-start; justify-content:flex-start;
+}
+body:is([data-placement="left"],[data-placement="right"]) #toolbar { gap:9px; }
+body:is([data-placement="left"],[data-placement="right"]) #toolbar-right {
+  justify-content:space-around; border-radius:19px; gap:0;
+}
+body:is([data-placement="left"],[data-placement="right"]) #tabactions {
+  position:absolute; top:13px; right:10px; border:none; padding:0;
+}
+body:is([data-placement="left"],[data-placement="right"]) #tabsrow {
+  position:static; padding-top:9px; border-top:1px solid var(--border-subtle); border-radius:0;
+}
+body:is([data-placement="left"],[data-placement="right"]) #newTab {
+  background:transparent; border:0; justify-content:flex-start; padding:0 10px; color:var(--accent); border-radius:9px;
+}
+body:is([data-placement="left"],[data-placement="right"]) #newTab:hover { background:var(--bg-control-hover); }
+body:is([data-placement="left"],[data-placement="right"]) #newTab::after { font-size:13px; font-weight:500; }
+body:is([data-placement="left"],[data-placement="right"]) .tab[data-active="true"]:not([data-private="true"]) {
+  background:var(--selection); border-color:transparent; box-shadow:none;
+}
+body:is([data-placement="left"],[data-placement="right"]) .tab { height:34px; }
+@media(max-width:560px) {
+  body:is([data-placement="top"],[data-placement="bottom"]) #toolbar { gap:4px; }
+  #address:placeholder-shown:not(:focus) { padding:0; text-align:left; }
+}
+@media(max-height:340px) {
+  body:is([data-placement="left"],[data-placement="right"]) #chrome { overflow-y:auto; }
+  body:is([data-placement="left"],[data-placement="right"]) #tabsrow { min-height:96px; }
+}

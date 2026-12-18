@@ -7,15 +7,18 @@ use crate::{
     blocker::Blocker,
     downloads::Downloads,
     native_ui::{Action, NativeUi},
-    storage::{self, BrowserStore, Config, Session, SessionTab, SitePrefs},
+    storage::{self, BrowserStore, Config, Session, SessionTab, SitePrefs, Skin},
     tabs::{ABOUT, CALLBACK_TIMEOUT, Pending, Tab, ViewKey, clip_title, safe_scroll},
     view::NavigationView,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rustle_core::{BrowserEngine, Surface, TabLayout, TabPlacement, TabView, parse_address};
+use rustle_core::{
+    BrowserEngine, SearchEngine, Surface, TabLayout, TabPlacement, TabView, parse_address,
+    parse_address_with_engine,
+};
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -52,7 +55,81 @@ pub struct Launch<'a> {
     pub memory: Option<&'a crate::memory_benchmark::Workload>,
 }
 
+#[derive(Clone, Copy)]
+struct StartCheck {
+    source: ViewKey,
+    target: u64,
+    focus: bool,
+    since: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct OpeningStart {
+    target: ViewKey,
+    backdrop: Option<ViewKey>,
+    since: Instant,
+}
+
+impl OpeningStart {
+    fn expired(self) -> bool {
+        // A hidden or occluded window may suspend animation callbacks.
+        let limit = if self.backdrop.is_some() {
+            Duration::from_millis(250)
+        } else {
+            CALLBACK_TIMEOUT
+        };
+        self.since.elapsed() >= limit
+    }
+}
+
+// Tao adds the vertical inset to the button height for the titlebar container.
+#[cfg(target_os = "macos")]
+pub const MAC_BUTTONS: tao::dpi::LogicalPosition<f64> = tao::dpi::LogicalPosition::new(13., 23.5);
+
+#[cfg(target_os = "macos")]
+fn set_tab_titlebar(window: &Window, integrated: bool) {
+    use tao::platform::macos::WindowExtMacOS;
+    // With any other placement the top left may belong to an untrusted site.
+    // Restore the system bar outside the WebViews before recomputing TabLayout.
+    window.set_traffic_light_inset(if integrated {
+        MAC_BUTTONS
+    } else {
+        tao::dpi::LogicalPosition::new(9., 18.)
+    });
+
+    window.set_fullsize_content_view(integrated);
+}
+
+#[cfg(target_os = "macos")]
+fn frame_color(window: &Window, config: &Config) {
+    let theme = config.toolbar.as_ref().and_then(|v| v["theme"].as_str());
+    let color = if config.start_page.eva {
+        (17, 14, 15, 255)
+    } else if config.start_page.skin.neon() {
+        if config.start_page.skin == Skin::Night {
+            (8, 14, 27, 255)
+        } else {
+            (14, 15, 15, 255)
+        }
+    } else if config.start_page.skin != Skin::Classic {
+        (248, 248, 250, 255)
+    } else if theme == Some("dark")
+        || (theme != Some("light") && window.theme() == tao::window::Theme::Dark)
+    {
+        (24, 28, 30, 255)
+    } else {
+        (241, 244, 244, 255)
+    };
+    window.set_background_color(Some(color));
+}
+
 pub struct App {
+    #[cfg(target_os = "macos")]
+    fullscreen: bool,
+    #[cfg(target_os = "macos")]
+    drag_origin: Option<tao::dpi::LogicalPosition<f64>>,
+    pub exit_requested: bool,
+    appearance: bool,
     menu: NativeUi,
     ai_view: Option<WryView>,
     ai: AiSession,
@@ -75,6 +152,11 @@ pub struct App {
     last_page: Option<PageUi>,
     store: Option<BrowserStore>,
     config: Config,
+    start_html: OnceCell<String>,
+    start_check: Option<StartCheck>,
+    opening_start: Option<OpeningStart>,
+    wallpaper_job: Option<(ViewKey, &'static str, Skin)>,
+    has_wallpaper: bool,
     dir: PathBuf,
     dirty: bool,
     last_save: Instant,
@@ -104,6 +186,73 @@ fn host(url: &str) -> Option<String> {
         return None;
     }
     crate::storage::normalized_host(url)
+}
+fn start_html<'a>(
+    cache: &'a OnceCell<String>,
+    config: &Config,
+    dir: &std::path::Path,
+    private: bool,
+) -> &'a str {
+    let wallpaper = config.start_page.wallpaper();
+    if private {
+        static PRIVATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return PRIVATE.get_or_init(|| {
+            backend::new_tab_html("minimal", None).replace(
+                "<body data-surface=\"content\"",
+                "<body data-surface=\"content\" data-private=\"true\"",
+            )
+        });
+    }
+    cache.get_or_init(|| {
+        let bytes = if wallpaper == "custom" {
+            crate::wallpaper::saved(dir, config.start_page.skin)
+        } else {
+            None
+        };
+        // A quoted HTML attribute is data, never executable source. Escape
+        // ampersands first so literal entities in tile titles survive parsing.
+        let settings = config
+            .start_page
+            .to_json()
+            .to_string()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('\'', "&#39;");
+        let mut html = backend::new_tab_html(wallpaper, bytes.as_deref());
+        if config.start_page.skin != Skin::Classic {
+            let css = if config.start_page.skin.neon() {
+                include_str!("../assets/neon-start.css")
+            } else {
+                include_str!("../assets/day-start.css")
+            };
+            html.insert_str(html.find("</style>").expect("start style"), css);
+        }
+        html.replacen(
+            "<body data-surface=\"content\"",
+            &format!("<body data-surface=\"content\" data-start='{settings}'"),
+            1,
+        )
+    })
+}
+
+fn tab_symbol(domain: Option<&str>) -> String {
+    let Some(domain) = domain else {
+        return "rustle".into();
+    };
+    let host = domain.strip_prefix("www.").unwrap_or(domain);
+    match host {
+        "google.com" | "google.kz" | "google.ru" => "google".into(),
+        "youtube.com" => "video".into(),
+        "github.com" => "code".into(),
+        "duckduckgo.com" => "duck".into(),
+        "rust-lang.org" => "rust".into(),
+        "wikipedia.org" | "ru.wikipedia.org" | "en.wikipedia.org" => "wiki".into(),
+        _ => host
+            .chars()
+            .next()
+            .filter(char::is_ascii_alphanumeric)
+            .map_or_else(|| "•".into(), |c| c.to_ascii_uppercase().to_string()),
+    }
 }
 fn icon_png(value: &str) -> Option<String> {
     if value.len() > 8192 {
@@ -199,6 +348,12 @@ impl App {
         let menu = NativeUi::install(&window, move |a| {
             let _ = p.send_event(Message::Native(a));
         })?;
+        #[cfg(target_os = "macos")]
+        if config.placement != TabPlacement::Top {
+            set_tab_titlebar(&window, false);
+        }
+        #[cfg(target_os = "macos")]
+        frame_color(&window, &config);
         let extent = window.inner_size().to_logical::<f64>(window.scale_factor());
         let l = TabLayout::new(extent.width, extent.height, config.placement);
         let shell = WryEngine {
@@ -207,6 +362,7 @@ impl App {
             files: Default::default(),
             downloads: downloads.clone(),
             initial: None,
+            start_html: None,
             private: false,
             memory_url: None,
             #[cfg(target_os = "windows")]
@@ -241,6 +397,8 @@ impl App {
         let active = tabs.get(saved.active.unwrap_or(0)).unwrap_or(&tabs[0]).id;
         let next = tabs.len() as u64 + 1;
         let mut app = Self {
+            exit_requested: false,
+            appearance: false,
             menu,
             ai_view: None,
             review: None,
@@ -248,6 +406,10 @@ impl App {
             ai: AiSession::new(&dir, normal, ai_mock),
             shell,
             tabs,
+            #[cfg(target_os = "macos")]
+            fullscreen: window.fullscreen().is_some(),
+            #[cfg(target_os = "macos")]
+            drag_origin: None,
             window,
             downloads,
             active,
@@ -262,8 +424,16 @@ impl App {
             poll_stamp: 0,
             shell_ready: false,
             last_page: None,
+            has_wallpaper: !testing
+                && dir
+                    .join(crate::wallpaper::file(config.start_page.skin))
+                    .is_file(),
             store,
             config,
+            start_html: OnceCell::new(),
+            start_check: None,
+            opening_start: None,
+            wallpaper_job: None,
             dir,
             dirty: true,
             last_save: Instant::now(),
@@ -359,24 +529,73 @@ impl App {
         TabLayout::new(s.width, s.height, self.config.placement)
             .with_library(self.config.placement, self.library.visible.is_some())
     }
+    fn set_appearance(&mut self, open: bool) -> AppResult<()> {
+        if self.appearance == open || (open && self.in_private()) {
+            return Ok(());
+        }
+        if open && self.library.visible.is_some() {
+            self.library_hide()?;
+        }
+        self.appearance = open;
+        if !open {
+            self.shell_js("window.rustleUi?.appearance(null)")?;
+        }
+        self.resize()?;
+        if open && self.accept_focus {
+            self.shell.focus()?;
+        }
+        Ok(())
+    }
+    fn window_controls(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.config.placement == TabPlacement::Top
+            && self.window.fullscreen().is_none()
+    }
+    pub fn window_resized(&mut self) -> AppResult<()> {
+        self.resize()?;
+        #[cfg(target_os = "macos")]
+        {
+            let fullscreen = self.window.fullscreen().is_some();
+            if self.fullscreen != fullscreen {
+                self.fullscreen = fullscreen;
+                self.tabs_ui()?;
+            }
+        }
+        Ok(())
+    }
     pub fn resize(&self) -> AppResult<()> {
         let l = self.layout();
-        let (page, side) = l.with_sidebar(self.ai.open);
+        let (mut page, side) = l.with_sidebar(self.ai.open && !self.appearance);
+        let mut shell = l.shell;
+        if self.appearance {
+            let (expanded, content, drawer) = l.appearance();
+            shell = expanded;
+            page = content;
+            let rect = |b: rustle_core::Bounds| [b.x, b.y, b.width, b.height];
+            let areas = json!([rect(l.shell), rect(drawer)]);
+            self.shell_js(&format!("window.rustleUi?.appearance({areas})"))?;
+        }
         if let Some(v) = &self.ai_view {
             if side.has_area() {
                 v.set_bounds(side)?;
             }
             v.set_visible(side.has_area())?;
         }
-        if l.shell.has_area() {
-            self.shell.set_bounds(l.shell)?;
+        if shell.has_area() {
+            self.shell.set_bounds(shell)?;
         }
-        self.shell.set_visible(l.shell.has_area())?;
+        self.shell.set_visible(shell.has_area())?;
+        let behind = self.opening_start.and_then(|o| o.backdrop);
         for t in &self.tabs {
             if let Some(v) = &t.view {
-                let shown = t.id == self.active && page.has_area();
+                let waiting = self.opening_start.is_some_and(|o| o.target == t.key());
+                let backdrop = behind == Some(t.key());
+                let active = t.id == self.active && (!waiting || behind.is_some());
+                let shown = page.has_area() && (active || backdrop);
                 if shown {
                     v.set_bounds(page)?;
+                    #[cfg(target_os = "macos")]
+                    v.prepare_start_frame(waiting);
                 }
                 v.set_visible(shown)?;
             }
@@ -478,7 +697,14 @@ impl App {
             .iter()
             .map(|t| {
                 let mut entry =
-                    json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none(),"private":t.private});
+                    json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none() && t.url()!=ABOUT,"private":t.private});
+                entry["symbol"] = if t.private {
+                    json!("private")
+                } else if let Some(domain) = t.prefs_host.as_deref() {
+                    json!(tab_symbol(Some(domain)))
+                } else {
+                    json!(tab_symbol(host(t.url()).as_deref()))
+                };
                 if let Some(icon) = &t.icon {
                     entry["icon"] = json!(icon);
                 }
@@ -507,11 +733,261 @@ impl App {
         };
         let adblock = json!({"host":bh,"siteDisabled":bypass,"network":self.config.adblock_network,
             "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
+            "youtube":cfg!(target_os="macos") && self.config.adblock_youtube,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
         let msg = json!({"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
-                       "canReopen":!current.private&&!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock,
-                       "activePrivate":current.private,"privateAvailable":self.private_available});
+                       "windowControls":self.window_controls(),"canReopen":!current.private&&!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock,
+                       "activePrivate":current.private,"privateAvailable":self.private_available,
+                       "hasWallpaper":self.has_wallpaper && !current.private,
+                       "startPage":self.config.start_page.to_json()});
         self.shell_js(&format!("window.rustleUi?.tabs({msg})"))
+    }
+    // Only the two trusted UI views receive local styles, once on ready or mode change.
+    fn shell_skin(&self) -> AppResult<()> {
+        let css = if self.config.start_page.skin.neon() {
+            include_str!("../assets/neon-shell.css")
+        } else if !self.config.start_page.eva {
+            include_str!("../assets/glass-shell.css")
+        } else {
+            ""
+        };
+        self.shell_js(&format!(
+            "document.getElementById('glass-style').textContent={}",
+            quoted(css)
+        ))
+    }
+    fn set_start_page(&mut self, obj: &Value) -> AppResult<()> {
+        if self.in_private() {
+            return Ok(());
+        }
+        let previous = self.config.clone();
+        if let Some(prefs) = storage::toolbar_preferences(&obj["toolbar"]) {
+            self.config.toolbar = Some(prefs);
+        }
+        self.config.start_page.merge_from_json(obj);
+        let skin_changed = self.config.start_page.skin != previous.start_page.skin;
+        let changed = skin_changed
+            || self.config.start_page.wallpaper() != previous.start_page.wallpaper()
+            || obj["action"] == "pickWallpaper";
+        if changed
+            && self.config.start_page.wallpaper() == "custom"
+            && crate::wallpaper::saved(&self.dir, self.config.start_page.skin).is_none()
+        {
+            if skin_changed && obj.get("wallpaper").is_none() {
+                // A removed photo must never trap the user in one theme.
+                self.config.start_page.reset_wallpaper();
+            } else {
+                self.config = previous;
+                self.tabs_ui()?;
+                return self.status("Выберите фотографию с диска.");
+            }
+        }
+        if self.store.is_some() && self.config.save(&self.dir).is_err() {
+            self.config = previous;
+            self.tabs_ui()?;
+            return self.status("Не удалось сохранить оформление.");
+        }
+        if skin_changed {
+            self.has_wallpaper = self.store.is_some()
+                && self
+                    .dir
+                    .join(crate::wallpaper::file(self.config.start_page.skin))
+                    .is_file();
+            self.ai_skin()?;
+        }
+        if previous.start_page.eva != self.config.start_page.eva
+            || previous.start_page.skin.neon() != self.config.start_page.skin.neon()
+        {
+            self.shell_skin()?;
+        }
+        #[cfg(target_os = "macos")]
+        if skin_changed
+            || self.config.toolbar != previous.toolbar
+            || self.config.start_page.eva != previous.start_page.eva
+        {
+            frame_color(&self.window, &self.config);
+        }
+        if changed || self.config.start_page != previous.start_page {
+            self.start_html.take();
+            self.push_start_page_to_blank_tabs(changed)?;
+        }
+        self.tabs_ui()
+    }
+    fn pick_wallpaper(&mut self) -> AppResult<()> {
+        if self.in_private() || self.store.is_none() || self.wallpaper_job.is_some() {
+            return Ok(());
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let path = rfd::FileDialog::new()
+            .set_parent(&self.window)
+            .set_title("Фон новой вкладки")
+            .add_filter("JPEG, PNG, WebP", &["jpg", "jpeg", "png", "webp"])
+            .pick_file();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let path: Option<PathBuf> = None;
+        let Some(path) = path else {
+            return Ok(());
+        };
+        let proxy = self.proxy.clone();
+        std::thread::Builder::new()
+            .name("wallpaper".into())
+            .spawn(move || {
+                let result = crate::wallpaper::import(&path);
+                let _ = proxy.send_event(Message::Wallpaper(result));
+            })?;
+        self.wallpaper_job = Some((
+            self.tabs[self.current()].key(),
+            self.config.start_page.wallpaper(),
+            self.config.start_page.skin,
+        ));
+        self.status("Подготовка фона…")
+    }
+    fn wallpaper_ready(&mut self, jpeg: Option<&[u8]>) -> AppResult<()> {
+        let Some((key, previous, skin)) = self.wallpaper_job.take() else {
+            return Ok(());
+        };
+        if key != self.tabs[self.current()].key()
+            || skin != self.config.start_page.skin
+            || previous != self.config.start_page.wallpaper()
+            || self.in_private()
+        {
+            return Ok(());
+        }
+        let Some(bytes) = jpeg else {
+            return self.status("Выберите JPEG, PNG или WebP до 20 МБ и 8192 пикселей по стороне.");
+        };
+        if storage::save_private(&self.dir, crate::wallpaper::file(skin), bytes).is_err() {
+            return self.status("Не удалось сохранить фон.");
+        }
+        self.has_wallpaper = true;
+        self.set_start_page(&json!({"action":"pickWallpaper","wallpaper":"custom"}))?;
+        self.status("Фон сохранён")
+    }
+    fn push_start_page_to_blank_tabs(&self, reload: bool) -> AppResult<()> {
+        let payload = self.config.start_page.to_json();
+        let script = format!("window.rustleStartPage?.apply?.({payload})");
+        for t in &self.tabs {
+            if t.url() == ABOUT
+                && let Some(v) = &t.view
+            {
+                if t.private {
+                    continue;
+                }
+                if reload && !t.busy && v.url().as_deref().is_ok_and(|url| url == ABOUT) {
+                    v.web.load_html(start_html(
+                        &self.start_html,
+                        &self.config,
+                        &self.dir,
+                        t.private,
+                    ))?;
+                } else {
+                    let _ = v.evaluate_script(&script);
+                }
+            }
+        }
+        Ok(())
+    }
+    // A boolean read from the local page is ordered after preceding input.
+    // While waiting, leave its owner visible and coalesce consecutive Cmd+T.
+    fn select(&mut self, id: u64, focus: bool) -> AppResult<()> {
+        let Some(target) = self.idx(id) else {
+            return Ok(());
+        };
+        self.start_check = None;
+        self.set_appearance(false)?;
+        let dest = &self.tabs[target];
+        if cfg!(target_os = "macos")
+            && !self.memory
+            && dest.view.is_none()
+            && !dest.private
+            && dest.url() == ABOUT
+            && dest.navigation == 0
+        {
+            let current = self.current();
+            for source in
+                std::iter::once(current).chain((0..self.tabs.len()).filter(|&i| i != current))
+            {
+                let t = &self.tabs[source];
+                if t.private || t.busy || t.navigation != 0 || t.url() != ABOUT {
+                    continue;
+                }
+                let Some(v) = t.view.as_ref().filter(|v| v.can_transfer_start()) else {
+                    continue;
+                };
+                let proxy = self.proxy.clone();
+                let since = Instant::now();
+                if v.evaluate_script_with_callback(
+                    "location.href==='about:blank' && window.rustleStartPage?.pristine?.()===true",
+                    move |answer| {
+                        let _ = proxy.send_event(Message::StartChecked(since, answer == "true"));
+                    },
+                )
+                .is_ok()
+                {
+                    self.start_check = Some(StartCheck {
+                        source: t.key(),
+                        target: id,
+                        focus,
+                        since,
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        self.select_ready(id, focus, None)
+    }
+
+    fn start_checked(&mut self, since: Instant, clear: bool) -> AppResult<()> {
+        let Some(check) = self.start_check.filter(|c| c.since == since) else {
+            return Ok(());
+        };
+        self.start_check = None;
+        let mut source = self.key_index(check.source);
+        if !clear
+            && let Some(i) = source.take()
+            && let Some(view) = &self.tabs[i].view
+        {
+            view.pin();
+        }
+        self.select_ready(check.target, check.focus, source)
+    }
+
+    fn reuse_start(&mut self, target: usize, source: usize) -> AppResult<bool> {
+        let mut key = self.tabs[target].key();
+        key.generation = key
+            .generation
+            .checked_add(1)
+            .ok_or("Too many renderer generations")?;
+        let t = &self.tabs[source];
+        if t.busy
+            || t.url() != ABOUT
+            || t.navigation != 0
+            || !t.view.as_ref().is_some_and(|v| v.transfer_start(key))
+        {
+            return Ok(false);
+        }
+        let old_key = self.tabs[source].key();
+        let view = self.tabs[source].view.take().expect("selected start child");
+        let files = std::mem::take(&mut self.tabs[source].files);
+        let applied = std::mem::take(&mut self.tabs[source].blocker_applied);
+        self.tabs[source].pending = None;
+        let t = &mut self.tabs[target];
+        t.generation = key.generation;
+        t.files = files;
+        t.blocker_applied = applied;
+        t.repaint = true;
+        // If this child was still painting, keep its previous backdrop.
+        if let Some(opening) = &mut self.opening_start
+            && opening.target == old_key
+        {
+            opening.target = key;
+            #[cfg(target_os = "macos")]
+            view.after_start_frame(key, self.proxy.clone());
+        } else {
+            self.opening_start = None;
+        }
+        t.view = Some(view);
+        Ok(true)
     }
     fn load(&mut self, id: u64) -> AppResult<()> {
         let i = self.idx(id).ok_or("Unknown tab")?;
@@ -535,6 +1011,9 @@ impl App {
             files: t.files.clone(),
             downloads: self.downloads.clone(),
             initial: Some(t.key()),
+            start_html: url
+                .is_none()
+                .then(|| start_html(&self.start_html, &self.config, &self.dir, t.private)),
             private: t.private,
             memory_url: if self.memory { url.clone() } else { None },
             #[cfg(target_os = "windows")]
@@ -632,6 +1111,9 @@ impl App {
         self.next = self.next.checked_add(1).ok_or("Too many tab identifiers")?;
         let mut t = Tab::new(id, state);
         t.private = private;
+        if private {
+            t.private_search = SearchEngine::from_name(&self.config.start_page.search_engine);
+        }
         if popup {
             t.history_skip_load = false;
         }
@@ -651,11 +1133,25 @@ impl App {
         }
         if private { Ok(()) } else { self.save() }
     }
-    fn select(&mut self, id: u64, focus_address: bool) -> AppResult<()> {
-        if self.idx(id).is_none() {
+    fn select_ready(
+        &mut self,
+        id: u64,
+        focus_address: bool,
+        source: Option<usize>,
+    ) -> AppResult<()> {
+        let Some(index) = self.idx(id) else {
             return Ok(());
+        };
+        let needs_start_frame =
+            self.tabs[index].view.is_none() && (focus_address || self.tabs[index].generation > 0);
+        let reused = if let Some(i) = source {
+            self.reuse_start(index, i)?
+        } else {
+            false
+        };
+        if !reused {
+            self.load(id)?;
         }
-        self.load(id)?;
         if self.active != id {
             self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
             let old = self.current();
@@ -663,6 +1159,40 @@ impl App {
             pending.inactive_since = Instant::now();
             self.active = id;
             let i = self.current();
+            // Only change compositing order. Wry appends the new child last,
+            // so AppKit still routes input to it while it paints behind the old one.
+            // A burst of Cmd+T keeps the last painted view, never an empty one.
+            if !reused {
+                let backdrop = if cfg!(target_os = "macos")
+                    && self.tabs[old].private == self.tabs[i].private
+                {
+                    self.opening_start
+                        .map_or(Some(self.tabs[old].key()), |o| o.backdrop)
+                } else {
+                    None
+                };
+                self.opening_start =
+                    (needs_start_frame && self.tabs[i].url() == ABOUT).then(|| OpeningStart {
+                        target: self.tabs[i].key(),
+                        backdrop,
+                        since: Instant::now(),
+                    });
+            }
+            if self.opening_start.is_some_and(|o| o.backdrop.is_none())
+                && (!cfg!(target_os = "macos") || self.config.placement == TabPlacement::Top)
+            {
+                let tone = if !self.tabs[i].private
+                    && matches!(
+                        self.config.start_page.wallpaper(),
+                        "white" | "porcelain" | "tokyo"
+                    ) {
+                    255
+                } else {
+                    9
+                };
+                self.window
+                    .set_background_color(Some((tone, tone, tone, 255)));
+            }
             if self.tabs[i].private {
                 if self.ai.open {
                     self.ai_close()?;
@@ -707,20 +1237,38 @@ impl App {
         let Some(i) = self.idx(id) else {
             return Ok(());
         };
-        if id == self.active {
-            if self.tabs.len() == 1 {
-                if let Some(t) = self.tabs.get_mut(i) {
-                    t.inactive_since = Instant::now();
+        if self.tabs.len() == 1 {
+            // Keep the live view until the native event loop exits. Commit the
+            // empty open set first, so the closed page won't reopen on launch.
+            if let Some(db) = &mut self.store {
+                let mut closed = self.closed.clone();
+                if !self.tabs[i].private {
+                    closed.push(self.tabs[i].state.clone());
+                    if closed.len() > storage::MAX_CLOSED_TABS {
+                        closed.remove(0);
+                    }
                 }
-                self.create(SessionTab::default(), true)?;
-            } else {
-                let j = if i + 1 < self.tabs.len() {
-                    i + 1
-                } else {
-                    i - 1
-                };
-                self.select(self.tabs[j].id, false)?;
+                db.save_session(&Session {
+                    closed,
+                    ..Session::default()
+                })?;
             }
+            self.dirty = false;
+            self.exit_requested = true;
+            return Ok(());
+        }
+        if id == self.active {
+            let j = if i + 1 < self.tabs.len() {
+                i + 1
+            } else {
+                i - 1
+            };
+            self.start_check = None;
+            self.set_appearance(false)?;
+            self.select_ready(self.tabs[j].id, false, None)?;
+        }
+        if self.start_check.is_some_and(|check| check.target == id) {
+            self.start_check = None;
         }
         let old = self.tabs.remove(i);
         if old.private {
@@ -754,6 +1302,18 @@ impl App {
     }
     fn set_placement(&mut self, value: &str) -> AppResult<()> {
         if let Ok(p) = value.parse::<TabPlacement>() {
+            #[cfg(target_os = "macos")]
+            if (p == TabPlacement::Top) != (self.config.placement == TabPlacement::Top) {
+                set_tab_titlebar(&self.window, p == TabPlacement::Top);
+                frame_color(&self.window, &self.config);
+                // AppKit relays out the buttons after the style change. Reapply
+                // Tao's inset with the next page title update, after layout.
+                self.last_page = None;
+                // Changing the AppKit style mask resets the first responder.
+                if self.accept_focus {
+                    self.shell.focus()?;
+                }
+            }
             self.config.placement = p;
             if self.store.is_some() {
                 self.config.save(&self.dir)?;
@@ -770,6 +1330,9 @@ impl App {
         Ok(())
     }
     pub fn native(&mut self, a: Action) -> AppResult<()> {
+        if matches!(a, Action::FocusAddress | Action::Find) {
+            self.set_appearance(false)?;
+        }
         match a {
             Action::FocusAddress | Action::Find => {
                 if !self.accept_focus {
@@ -834,13 +1397,19 @@ impl App {
                 self.create_tab(SessionTab::default(), true, self.in_private(), false)?
             }
             Action::NewPrivateTab => self.create_tab(SessionTab::default(), true, true, false)?,
-            Action::CloseTab => self.close(self.active)?,
+            Action::CloseTab => {
+                let id = self.start_check.map_or(self.active, |c| c.target);
+                self.close(id)?;
+            }
             Action::ReopenTab => self.reopen()?,
         }
         Ok(())
     }
     pub fn navigate(&mut self, text: &str) -> AppResult<()> {
-        let u = match parse_address(text) {
+        let engine = self.tabs[self.current()].private_search.unwrap_or_else(|| {
+            SearchEngine::from_name(&self.config.start_page.search_engine).unwrap_or_default()
+        });
+        let u = match parse_address_with_engine(text, engine) {
             Ok(u) => u,
             Err(e) => return self.status(&e.to_string()),
         };
@@ -908,6 +1477,12 @@ impl App {
             "ready" => {
                 if !self.shell_ready {
                     self.shell_ready = true;
+                    if !self.config.start_page.eva {
+                        self.shell_skin()?;
+                    }
+                    if let Some(prefs) = &self.config.toolbar {
+                        self.shell_js(&format!("window.rustleUi?.preferences?.({prefs})"))?;
+                    }
                     println!("Rustle: shell ready");
                 }
                 self.page()?;
@@ -931,6 +1506,7 @@ impl App {
             "newTab" => self.native(Action::NewTab)?,
             "newPrivateTab" => self.native(Action::NewPrivateTab)?,
             "libraryList" => {
+                self.set_appearance(false)?;
                 if let Some(k) = library::Kind::parse(obj["kind"].as_str().unwrap_or_default()) {
                     self.library_show(k)?;
                 }
@@ -956,9 +1532,49 @@ impl App {
                     self.close(id)?;
                 }
             }
+            #[cfg(target_os = "macos")]
+            "dragWindow" if self.window_controls() => match (obj.get("dx"), obj.get("dy")) {
+                (None, None) => {
+                    self.drag_origin = self
+                        .window
+                        .outer_position()
+                        .ok()
+                        .map(|p| p.to_logical(self.window.scale_factor()));
+                }
+                (Some(x), Some(y)) => {
+                    if let (Some(origin), Some(dx), Some(dy)) =
+                        (self.drag_origin, x.as_f64(), y.as_f64())
+                        && dx.abs() <= 32768.
+                        && dy.abs() <= 32768.
+                    {
+                        self.window
+                            .set_outer_position(tao::dpi::LogicalPosition::new(
+                                origin.x + dx,
+                                origin.y + dy,
+                            ));
+                    }
+                }
+                _ => {}
+            },
+            #[cfg(target_os = "macos")]
+            "zoomWindow" if self.window_controls() => {
+                self.window.set_maximized(!self.window.is_maximized())
+            }
             "placement" => self.set_placement(value)?,
+            "startPageSettings" => self.set_start_page(&obj)?,
+            "pickWallpaper" => self.pick_wallpaper()?,
+            "openAppearance" => self.set_appearance(true)?,
+            "closeAppearance" => {
+                self.set_appearance(false)?;
+                if obj["focus"] != false {
+                    self.focus_content()?;
+                }
+            }
             "siteSettings" => self.set_site(&obj)?,
-            "aiToggle" => self.ai_toggle()?,
+            "aiToggle" => {
+                self.set_appearance(false)?;
+                self.ai_toggle()?;
+            }
             "adblockSite" => self.set_adblock_site(&obj)?,
             "adblockToggle" => self.set_adblock_layer(&obj)?,
             "adblockRefresh" if !self.in_private() => {
@@ -992,6 +1608,21 @@ impl App {
         }
         store.set_adblock_disabled(&host, disabled)?;
         self.blocker.set_allow(store.adblock_allowlist()?);
+        if disabled {
+            // A changed allowlist detaches incompatible lists and scripts
+            // synchronously. Do not wait for the next subscription refresh.
+            self.pending_blocker_reload = None;
+            self.blocker_updated()?;
+            self.ai_navigation();
+            self.tabs[i].history_skip_load = true;
+            self.tabs[i].history_pending = None;
+            #[cfg(target_os = "macos")]
+            if self.content().reload_from_origin() {
+                return Ok(());
+            }
+            self.content().reload()?;
+            return Ok(());
+        }
         self.request_blocker_reload();
         self.blocker_updated()
     }
@@ -1007,6 +1638,8 @@ impl App {
             Some("network") => &mut cfg.adblock_network,
             Some("cosmetic") => &mut cfg.adblock_cosmetic,
             Some("scriptlets") => &mut cfg.adblock_scriptlets,
+            #[cfg(target_os = "macos")]
+            Some("youtube") => &mut cfg.adblock_youtube,
             _ => return Ok(()),
         };
         if *slot == enabled {
@@ -1017,6 +1650,18 @@ impl App {
             cfg.save(&self.dir)?;
         }
         self.config = cfg;
+        #[cfg(target_os = "macos")]
+        if obj["layer"] == "youtube" {
+            // The built-in filter is available before subscriptions finish.
+            // Never reload an unrelated tab just to update this preference.
+            self.blocker_updated()?;
+            if host(self.tabs[self.current()].url()).is_some_and(|h| {
+                crate::blocker::YOUTUBE_HOSTS.contains(&h.as_str()) && !self.blocker.excluded(&h)
+            }) {
+                self.native(Action::Reload)?;
+            }
+            return Ok(());
+        }
         self.request_blocker_reload();
         self.blocker_updated()
     }
@@ -1168,11 +1813,34 @@ impl App {
         self.refresh_site(i)?;
         Ok(true)
     }
+    pub(crate) fn start_pending(&self) -> bool {
+        self.start_check.is_some() || self.opening_start.is_some()
+    }
+    fn reveal_start(&mut self, key: ViewKey) -> AppResult<()> {
+        if self.opening_start.is_some_and(|o| o.target == key) {
+            self.opening_start = None;
+            self.resize()?;
+        }
+        Ok(())
+    }
     fn page_event(&mut self, key: ViewKey, started: bool, event_url: &str) -> AppResult<()> {
         let Some(i) = self.key_index(key) else {
             return Ok(());
         };
+        if key.id == self.active && event_url != ABOUT {
+            self.set_appearance(false)?;
+        }
         self.sync_url(i)?;
+        if let Some(opening) = self.opening_start.filter(|o| o.target == key)
+            && (!started || event_url != ABOUT)
+        {
+            if event_url == ABOUT && opening.backdrop.is_some() {
+                #[cfg(target_os = "macos")]
+                self.content().after_start_frame(key, self.proxy.clone());
+            } else {
+                self.reveal_start(key)?;
+            }
+        }
         let landing = self.review_landing(key, event_url);
         if !landing && started && key.id == self.active && event_url != ABOUT {
             self.ai_navigation();
@@ -1186,12 +1854,20 @@ impl App {
         if v.url()?.as_str() != event_url || (event_url == ABOUT && t.busy && t.url() != ABOUT) {
             return Ok(());
         }
-        t.busy = started;
+        t.busy = started && event_url != ABOUT;
         t.loading_since = Instant::now();
         t.pending = None;
         t.repaint = true;
         if started {
             t.history_pending = None;
+        } else if event_url == ABOUT {
+            if t.url() == ABOUT {
+                let mut payload = self.config.start_page.to_json();
+                if let Some(engine) = t.private_search {
+                    payload["search_engine"] = json!(engine.name());
+                }
+                let _ = v.evaluate_script(&format!("window.rustleStartPage?.apply?.({payload})"));
+            }
         } else if event_url != ABOUT {
             let skip = std::mem::take(&mut t.history_skip_load);
             if !skip
@@ -1208,7 +1884,11 @@ impl App {
                 self.estimate = None;
             }
             self.page()?;
-            self.status(if started { "Загрузка…" } else { "" })?;
+            self.status(if started && event_url != ABOUT {
+                "Загрузка…"
+            } else {
+                ""
+            })?;
             self.library_rows()?;
         }
         if landing && !started {
@@ -1347,6 +2027,16 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        if let Some(check) = self
+            .start_check
+            .filter(|c| c.since.elapsed() >= Duration::from_millis(250))
+        {
+            self.start_checked(check.since, false)?;
+        }
+        // Don't strand the active view if the platform drops a load event.
+        if let Some(o) = self.opening_start.filter(|o| o.expired()) {
+            self.reveal_start(o.target)?;
+        }
         self.review_tick()?;
         if self.ai.expire() {
             self.ai_event((
@@ -1413,6 +2103,35 @@ impl App {
         }
         match m {
             Message::Shell(body) => self.shell_command(body)?,
+            // An intercepted navigation is only a request to show trusted UI.
+            // Never honor it for a remote page, an inactive view or a private tab.
+            Message::Appearance(key)
+                if key.id == self.active
+                    && self.key_index(*key).is_some()
+                    && self.tabs[self.current()].url() == ABOUT
+                    && self.content().url()? == ABOUT
+                    && !self.in_private() =>
+            {
+                self.set_appearance(!self.appearance)?
+            }
+
+            Message::SearchChoice(key, engine)
+                if key.id == self.active
+                    && self.key_index(*key).is_some()
+                    && self.tabs[self.current()].url() == ABOUT
+                    && self.content().url()? == ABOUT =>
+            {
+                let i = self.current();
+                if self.tabs[i].private {
+                    self.tabs[i].private_search = Some(*engine);
+                } else if self.config.start_page.search_engine != engine.name() {
+                    self.set_start_page(&json!({"search_engine":engine.name()}))?;
+                    if self.config.start_page.search_engine != engine.name() {
+                        self.push_start_page_to_blank_tabs(false)?;
+                    }
+                }
+            }
+            Message::Wallpaper(bytes) => self.wallpaper_ready(bytes.as_deref())?,
             Message::AiShell(body) => self.ai_command(body)?,
             Message::LibraryIo(serial, result) => self.library_io(*serial, result)?,
             Message::AiCaptured(id, raw) => self.ai_capture_result(*id, raw)?,
@@ -1468,6 +2187,9 @@ impl App {
                 )?;
             }
             Message::Page(k, started, url) => self.page_event(*k, *started, url)?,
+            #[cfg(target_os = "macos")]
+            Message::StartPainted(key) => self.reveal_start(*key)?,
+            Message::StartChecked(stamp, clear) => self.start_checked(*stamp, *clear)?,
             Message::Title(k) => {
                 if let Some(i) = self.key_index(*k) {
                     self.tabs[i].repaint = true;
@@ -1510,6 +2232,88 @@ fn apply_blocker(blocker: &Blocker, cfg: &Config, view: &mut WryView) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn site_symbols_use_exact_domains() {
+        assert_eq!(tab_symbol(Some("www.google.com")), "google");
+        assert_eq!(tab_symbol(Some("google.com.example.org")), "G");
+        assert_eq!(tab_symbol(Some("duckduckgo.com")), "duck");
+        assert_eq!(tab_symbol(None), "rustle");
+    }
+    #[test]
+    fn only_the_selected_photo_and_style_reach_a_blank_tab() {
+        let mut config = Config::default();
+        let css = include_str!("../assets/day-start.css");
+        let render = |cfg: &Config, private| {
+            start_html(&OnceCell::new(), cfg, std::path::Path::new("."), private).to_owned()
+        };
+        let alpine = STANDARD.encode(include_bytes!("../assets/porcelain.jpg"));
+        let city = STANDARD.encode(include_bytes!("../assets/tokyo.jpg"));
+        let eva = render(&config, false);
+        assert!(!eva.contains(css) && !eva.contains(&alpine) && !eva.contains(&city));
+        let night = include_str!("../assets/night.svg");
+        let edge = include_str!("../assets/edge.svg");
+        assert!(!eva.contains(night) && !eva.contains(edge));
+        for (skin, selected, other) in [("night", night, edge), ("edge", edge, night)] {
+            config.start_page.merge_from_json(&json!({"skin":skin}));
+            let page = render(&config, false);
+            assert!(page.contains(selected) && !page.contains(other) && !page.contains(css));
+            assert!(page.contains(include_str!("../assets/neon-start.css")));
+            assert!(!render(&config, true).contains(selected));
+        }
+        for (skin, selected, other) in [("porcelain", &alpine, &city), ("tokyo", &city, &alpine)] {
+            config.start_page.merge_from_json(&json!({"skin":skin}));
+            let page = render(&config, false);
+            assert!(page.contains(css) && page.contains(selected) && !page.contains(other));
+            assert!(!page.contains(include_str!("../assets/eva.svg")));
+            assert!(page.contains(r#"<body data-surface="content" data-start='"#));
+            assert!(page.encode_utf16().count() * 2 < 2 * 1024 * 1024);
+            let private = render(&config, true);
+            assert!(!private.contains(css) && !private.contains(selected));
+            config
+                .start_page
+                .merge_from_json(&json!({"wallpaper":"minimal"}));
+            let plain = render(&config, false);
+            assert!(plain.contains(css) && !plain.contains(selected));
+        }
+    }
+
+    #[test]
+    fn first_frame_settings_round_trip_as_data() {
+        let mut config = Config::default();
+        config.start_page.tiles[0].title = "A' &amp; </body><b>test</b>".into();
+        config.start_page.eva = false;
+        let cache = OnceCell::new();
+        let html = start_html(&cache, &config, std::path::Path::new("."), false);
+        let parsed = scraper::Html::parse_document(html);
+        let body = scraper::Selector::parse("body").unwrap();
+        let data = parsed
+            .select(&body)
+            .next()
+            .unwrap()
+            .value()
+            .attr("data-start")
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(data).unwrap(),
+            config.start_page.to_json()
+        );
+        assert!(!html.contains("</body><b>test"));
+    }
+    #[test]
+    fn private_start_never_reads_the_custom_page_cache() {
+        let mut config = Config::default();
+        config
+            .start_page
+            .merge_from_json(&json!({"wallpaper":"custom"}));
+        let cache = OnceCell::from("personal".to_owned());
+        let dir = std::path::Path::new(".");
+        assert_eq!(start_html(&cache, &config, dir, false), "personal");
+        let private = start_html(&cache, &config, dir, true);
+        assert!(private.contains("data-private=\"true\""));
+        assert!(private.contains("data-wallpaper=\"minimal\""));
+        assert!(!private.contains("personal"));
+        assert!(!private.contains("data-start="));
+    }
     #[test]
     fn trusted_display_icon_format_is_bounded() {
         for invalid in [

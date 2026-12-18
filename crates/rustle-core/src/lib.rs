@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod address;
-pub use address::{AddressError, parse_address, safe_download_name};
+pub use address::{
+    AddressError, SearchEngine, parse_address, parse_address_with_engine, safe_download_name,
+};
 mod tab_layout;
 pub use tab_layout::{HORIZONTAL_CHROME_HEIGHT, TabLayout, TabPlacement, VERTICAL_CHROME_WIDTH};
 

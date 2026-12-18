@@ -16,6 +16,14 @@ use std::{cell::RefCell, rc::Rc};
 use std::{collections::HashSet, path::Path, sync::Arc};
 use tao::event_loop::EventLoopProxy;
 
+#[cfg(target_os = "macos")]
+pub const YOUTUBE_HOSTS: &[&str] = &[
+    "www.youtube.com",
+    "youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+];
+
 pub struct Blocker {
     worker: Option<Worker>,
     allow: HashSet<String>,
@@ -238,13 +246,7 @@ impl Blocker {
         let ready = self.usable();
         #[cfg(target_os = "macos")]
         if let Some(n) = &self.native {
-            n.apply(
-                &view.web,
-                &mut view.blocker,
-                ready && flags.adblock_network,
-                ready && flags.adblock_cosmetic,
-                ready && flags.adblock_scriptlets,
-            )?;
+            n.apply(&view.web, &mut view.blocker, ready, flags)?;
         }
         #[cfg(target_os = "windows")]
         if self.worker.is_some() {

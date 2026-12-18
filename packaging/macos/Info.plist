@@ -8,6 +8,8 @@
   <string>Rustle</string>
   <key>CFBundleExecutable</key>
   <string>Rustle</string>
+  <key>CFBundleIconFile</key>
+  <string>Rustle.icns</string>
   <key>CFBundleIdentifier</key>
   <string>com.github.bigmac0056.rustle-browser</string>
   <key>CFBundleInfoDictionaryVersion</key>

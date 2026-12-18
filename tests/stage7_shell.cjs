@@ -30,6 +30,7 @@ class Element {
   remove() { this.parent.nodes=this.parent.nodes.filter(n=>n!==this); }
   get textContent() { return this.nodes.map(n=>n.textContent).join(''); }
   set textContent(s) { this.replaceChildren(new Text(s)); }
+  setAttribute(key,value) { this[key]=String(value); }
   set innerHTML(_) { assert.fail('dynamic HTML is forbidden'); }
   set href(_) { assert.fail('model output and target metadata must not become live links'); }
   set src(_) { assert.fail('model output and target metadata must not become live resources'); }

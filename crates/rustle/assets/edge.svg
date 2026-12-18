@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <defs>
+  <pattern id="e-dot" patternUnits="userSpaceOnUse" width="10" height="10"><circle cx="4" cy="4" r="1.2" fill="#707467"/></pattern>
+  <pattern id="e-band" patternUnits="userSpaceOnUse" width="18" height="18" patternTransform="skewX(-36)"><path d="M0 0h11v18H0z" fill="#fce300"/></pattern>
+  <pattern id="e-scan" width="6" height="6" patternUnits="userSpaceOnUse"><path stroke="#0b0b0c" stroke-width="2" d="M0 1h6"/></pattern>
+  <linearGradient id="e-steel" x2="1" y2=".4"><stop stop-color="#232629"/><stop offset=".5" stop-color="#101213"/><stop offset="1" stop-color="#1c1f21"/></linearGradient>
+ </defs>
+ <path fill="#0a0b0c" d="M0 0h1600v900H0z"/>
+ <path fill="url(#e-steel)" d="M0 0h795L398 490h175L229 900H0zm861 900l402-503h-163L1420 0h180v900z"/>
+ <path fill="url(#e-dot)" opacity=".56" d="M0 0h780L352 527H0zm1600 900H840l376-467h384z"/>
+ <path fill="#fce300" d="M0 0h372L172 236h220L0 719zM1600 900h-382l244-298h-221l359-445z"/>
+ <path fill="#090b0c" d="M0 0h369L186 211H0zM0 411l205-1L0 648zm1600 489h-354l166-189h188zm0-495h-145l145-173z"/>
+ <path fill="#fce300" d="M0 189h53L210 0h80L90 231H0zm0 247h131L0 599zm1600 257h-103l-174 207h-53l222-260h108zM1600 296l-128 156h128z"/>
+ <path fill="url(#e-scan)" d="M0 328h296L0 684zm1600 222h-290l290-361z"/>
+ <path fill="#fce300" d="M490 0h115L267 410h-39zm131 0h21L247 483h-21zM979 900l399-491h42l-319 391h141l-83 100z"/>
+ <path fill="url(#e-band)" d="M337 124h252l-22 27H315zm712 616h283l-25 29h-283z"/>
+ <g fill="none" stroke="#fce300" stroke-width="2">
+  <path d="M0 842l345-421h-56L636 0M138 900l372-452h-86L790 0M1600 40l-355 434h64L958 900m542-900-391 481h54L827 900" opacity=".46"/>
+  <path d="M0 788h290l49-58h128m663-573h141l40-50h289"/>
+ </g>
+ <path d="M0 699h155l124-151h42L154 749H0zM1600 185h-133l-110 139h-42l153-186h132z" fill="#22f5b0"/>
+ <path stroke="#22f5b0" stroke-width="3" fill="none" d="M0 765h164l219-268m1217-377h-144l-183 225M511 167h149m309 552h129"/>
+ <path fill="#ff4656" d="M310 616h12l-53 65h-12zm22 0h13l-54 65h-13zm949-366h13l-56 68h-13zm22 0h12l-55 68h-13z"/>
+ <g fill="#fce300"><path d="M354 796h5v15h-5zm9 0h2v15h-2zm5 0h9v15h-9zm14 0h4v15h-4zm7 0h2v15h-2zm6 0h7v15h-7zm11 0h3v15h-3zm6 0h15v15h-15zm20 0h3v15h-3zm6 0h5v15h-5zm9 0h2v15h-2z"/>
+ <text x="1210" y="107" font-family="sans-serif" font-weight="900" font-size="37" letter-spacing="4">疾走</text></g>
+</svg>

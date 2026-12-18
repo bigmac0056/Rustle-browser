@@ -114,6 +114,33 @@ impl TabLayout {
         }
     }
 
+    /// While editing, the existing shell extends behind the content child.
+    /// Keep the toolbar at its normal position and reserve a right-hand drawer.
+    pub fn appearance(self) -> (Bounds, Bounds, Bounds) {
+        let c = self.content;
+        let width = if c.width < 480. {
+            c.width
+        } else {
+            338_f64.min(c.width - 210.)
+        };
+        let page = Bounds {
+            width: c.width - width,
+            ..c
+        };
+        let drawer = Bounds {
+            x: c.x + page.width,
+            width,
+            ..c
+        };
+        let shell = Bounds {
+            x: 0.,
+            y: 0.,
+            width: (self.shell.x + self.shell.width).max(c.x + c.width),
+            height: (self.shell.y + self.shell.height).max(c.y + c.height),
+        };
+        (shell, page, drawer)
+    }
+
     /// The adjacent AI child takes part of the content area, not the tab strip.
     /// Keep at least 125 points for the page; a very narrow window hides the side.
     pub fn with_sidebar(self, open: bool) -> (Bounds, Bounds) {
@@ -148,6 +175,22 @@ mod tests {
         TabPlacement::Right,
         TabPlacement::Bottom,
     ];
+
+    #[test]
+    fn drawer_keeps_the_toolbar_and_fits_all_placements() {
+        for placement in PLACEMENTS {
+            for w in [0., 210., 700., 932.5, 1500.] {
+                let layout = TabLayout::new(w, 560., placement);
+                let (shell, page, drawer) = layout.appearance();
+                assert_eq!(shell.width, w);
+                assert_eq!(shell.height, 560.);
+                assert_eq!(page.x + page.width, drawer.x);
+                assert_eq!(drawer.y, layout.content.y);
+                assert_eq!(drawer.width + page.width, layout.content.width);
+                assert!(drawer.x + drawer.width <= w && drawer.width <= 480.);
+            }
+        }
+    }
 
     #[test]
     fn library_reserves_no_overlay_and_keeps_the_page() {

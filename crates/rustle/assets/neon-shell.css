@@ -1,0 +1,30 @@
+body[data-surface][data-skin][data-theme] {
+  color-scheme:dark; --bg-app:#060a14; --bg-chrome:#080e1b; --bg-elevated:#152235; --bg-surface:#0d1626;
+  --bg-input:#040813; --bg-input-focus:#09182a; --bg-control:#1f324b66; --bg-control-hover:#203753;
+  --glass-bg:#09101ff7; --glass-tab-hover:#22d3ee1c; --glass-border:#27cde933;
+  --accent:#22d3ee; --accent-hover:#7bf3ff; --on-accent:#03121b; --accent-soft:#22d3ee1c; --accent-ring:#22d3ee70;
+  --text-primary:#f0f6ff; --text-secondary:#ccd7e6; --text-muted:#99abc2; --signal:#ff4897;
+  --border-subtle:#afdeff24; --border-strong:#68add861; --danger:#ff637e; --warn:#ffe481;
+  --radius-xs:2px; --radius-sm:3px; --radius-md:4px; --radius-lg:7px; --radius-pill:4px;
+  --cut:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
+}
+body[data-surface][data-skin="edge"][data-theme] {
+  --bg-app:#090a0b; --bg-chrome:#0e0f0f; --bg-surface:#151618; --bg-elevated:#232528;
+  --bg-input:#060707; --bg-input-focus:#17191a; --bg-control:#222426; --bg-control-hover:#333538;
+  --glass-bg:#121314fa; --glass-tab-hover:#fce3001c; --glass-border:#fce3003a;
+  --accent:#fce300; --accent-hover:#fff479; --on-accent:#0b0c0d; --accent-soft:#fce3001c; --accent-ring:#fce30077;
+  --text-primary:#f6f6f3; --text-secondary:#dadbd7; --text-muted:#b4b5ae; --signal:#22f5b0;
+  --border-subtle:#dbdfce29; --border-strong:#dadebf4a; --danger:#ff5b64;
+}
+#nav,#finder { border-radius:6px; }
+#nav:focus-within,#finder:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft); }
+.tab:not([data-private="true"]), #newTab, #customize-panel .seg button:not(.swatch) { clip-path:var(--cut); }
+.tab[data-active="true"]:not([data-private="true"]) {
+  background:var(--accent-soft); border-color:var(--accent-ring); color:var(--accent); box-shadow:inset 0 -2px var(--accent);
+}
+#newTab,.nav-btn:not(:disabled):hover,#toolbar-right .tool-btn:hover { color:var(--accent); background:var(--accent-soft); }
+.tab .tab-glyph[data-symbol="rustle"] { filter:grayscale(1) brightness(1.7); }
+#customize-panel .overlay-title { color:var(--accent); }
+#customize-panel .overlay-title::before { content:""; width:15px; height:12px; transform:skewX(-25deg); background:repeating-linear-gradient(90deg,var(--signal) 0 3px,transparent 3px 5px); }
+#sp-wall-night { background:radial-gradient(circle at 72% 27%,#ff4897 0 13%,transparent 14%),linear-gradient(159deg,#081226,#4d2357 51%,#040819 52%); }
+#sp-wall-edge { background:linear-gradient(129deg,#141619 18%,#fce300 18% 31%,#0a0d0f 31% 69%,#22f5b0 69% 73%,#0e1013 73%); }

@@ -31,6 +31,7 @@ class Element {
   remove() { this.parent.nodes = this.parent.nodes.filter(n => n !== this); }
   get textContent() { return this.nodes.map(n => n.textContent).join(''); }
   set textContent(s) { this.replaceChildren(new Text(s)); }
+  setAttribute(key,value) { this[key]=String(value); }
   set innerHTML(_) { assert.fail('HTML parsing is forbidden'); }
   insertAdjacentHTML() { assert.fail('HTML parsing is forbidden'); }
   click() { if (!this.disabled && this.onclick) this.onclick(); }
@@ -120,4 +121,79 @@ test('20-turn / 64 KiB UTF-16 display limits, clear, empty profiles, no-context 
   assert.equal(by('ai-submit').disabled,true); assert.match(by('ai-route').textContent,/Нет профилей/);
   assert.match(html,/connect-src 'none'/); assert.match(html,/img-src 'none'/);
   assert.doesNotMatch(script,/\b(fetch|XMLHttpRequest|WebSocket|eval|innerHTML|insertAdjacentHTML)\s*[(=]/);
+});
+test('in-UI profile CRUD and one-way key entry clear input immediately',() => {
+  const {ai,by,last,messages} = setup();
+  ai.profiles([{...defaults[1], stream:true, key_required:true, has_key:false, editable:true}]);
+  assert.equal(by('ai-key-banner').hidden,false);
+  by('ai-new-profile-btn').click();
+  by('ai-prof-name').value = 'My Claude';
+  by('ai-prof-provider').value = 'anthropic';
+  by('ai-prof-provider').onchange();
+  by('ai-prof-model').value = 'claude-sonnet-4-20250514';
+  by('ai-prof-save').click();
+  assert.equal(last().action,'aiSaveProfile');
+  assert.equal(last().provider_type,'anthropic');
+  assert.equal(last().base_url,'https://api.anthropic.com/v1');
+  const savedId = last().id;
+  ai.profiles([{id:savedId, name:'My Claude', provider_type:'anthropic', base_url:'https://api.anthropic.com/v1',
+    model:'claude-sonnet-4-20250514', max_context_chars:8000, agent_enabled:false, stream:true,
+    key_required:true, has_key:false, editable:true}]);
+  by('ai-key-input').value = '  secret-test-token  ';
+  by('ai-key-save').click();
+  assert.equal(by('ai-key-input').value,'');
+  assert.deepEqual(last(),{v:1,action:'aiSetKey',id:savedId,key:'secret-test-token'});
+  by('ai-key-delete').click();
+  assert.deepEqual(last(),{v:1,action:'aiDeleteKey',id:savedId});
+  by('ai-prof-delete').click();
+  assert.deepEqual(last(),{v:1,action:'aiDeleteProfile',id:savedId});
+  assert.ok(messages.every(m => m.action !== 'aiSetKey' || m.key === 'secret-test-token'));
+});
+
+test('model settings preserve the draft and cannot cover a review',()=>{
+  const {by,click,edit,ai,messages}=setup();
+  edit('question','Не потерять');
+  click('new-profile-btn');
+  assert.equal(by('ai-profile-toggle')['aria-expanded'],'true');
+  click('theme-light');
+  assert.equal(by('ai-theme-light')['aria-pressed'],'true');
+  click('theme-eva');
+  assert.equal(by('ai-theme-eva')['aria-pressed'],'true');
+  assert.equal(by('ai-theme-light')['aria-pressed'],'false');
+  by('ai-key-input').value='fixture-only';
+  click('drawer-close');
+  assert.equal(by('ai-profile-drawer').hidden,true);
+  assert.equal(by('ai-key-input').value,'');
+  assert.equal(by('ai-question').value,'Не потерять');
+  assert.equal(messages.length,0);
+  edit('mode','page');
+  click('submit');
+  ai.preview({token:'t1',profileId:'local',question:'Не потерять',mode:'page',text:'test',destination:'local'});
+  click('profile-toggle');
+  assert.equal(by('ai-profile-drawer').hidden,true);
+  assert.equal(by('ai-preview').hidden,false);
+  click('dismiss');
+  click('profile-toggle');
+  assert.equal(by('ai-profile-drawer').hidden,false);
+});
+
+test('Daylight styling is temporary in the AI panel and restores the independent theme',()=>{
+  const {ai,by,click,messages}=setup();
+  click('theme-dark');
+  ai.skin({name:'tokyo',css:'body {color:navy}'});
+  assert.equal(by('ai-theme-day').textContent,'Tokyo Day');
+  assert.equal(by('ai-day-style').textContent,'body {color:navy}');
+  assert.equal(by('ai-theme-day')['aria-pressed'],'true');
+  assert.equal(by('ai-theme-day').hidden,false);
+  ai.skin({name:'porcelain',css:'body {color:gray}'});
+  assert.equal(by('ai-theme-day').textContent,'Porcelain');
+  for (const [name,label] of [['night','Night City'],['edge','Edgerunner']]) {
+    ai.skin({name,css:'body {color:cyan}'});
+    assert.equal(by('ai-theme-day').textContent,label);
+  }
+  ai.skin({name:'classic',css:''});
+  assert.equal(by('ai-theme-dark')['aria-pressed'],'true');
+  assert.equal(by('ai-theme-day').hidden,true);
+  assert.equal(by('ai-day-style').textContent,'');
+  assert.equal(messages.length,0);
 });

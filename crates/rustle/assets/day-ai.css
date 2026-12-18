@@ -1,0 +1,13 @@
+body[data-theme="day"] {
+  color-scheme:light;
+  --bg-surface:#fafafc; --bg-header:#f4f4f6; --bg-card:#fff; --bg-elevated:#eeeef1;
+  --bg-user-bubble:#e4eef6; --bg-code:#212126; --bg-input:white; --bg-control:#eaeaec; --bg-control-hover:#dedee2;
+  --text-primary:#19191b; --text-secondary:#434348; --text-muted:#66666e; --border-strong:#c9c9ce; --border-subtle:#dedee3;
+  --accent:#426886; --accent-hover:#355974; --accent-soft:#42688617; --accent-ring:#42688647; --on-accent:white;
+  --danger:#ae2449; --danger-text:#721936; --danger-bg:#fff2f5; --danger-border:#cb627d;
+  --warn:#833b14; --warn-bg:#ffefe2; --warn-border:#b67348;
+}
+body[data-theme="day"][data-skin="tokyo"] {
+  --bg-header:#edf4fb; --accent:#b92f3c; --accent-hover:#982733; --accent-soft:#ce354113; --accent-ring:#d13d4947;
+}
+.theme-row #ai-theme-day { grid-column:1/-1; font-weight:600; }

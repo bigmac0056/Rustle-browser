@@ -91,6 +91,7 @@ pub type UiEvent = (&'static str, Value);
 pub struct AiSession {
     pub open: bool,
     pub ready: bool,
+    writable: bool,
     profiles: Vec<AiProfile>,
     pub profile_error: Option<String>,
     selected: Option<String>,
@@ -106,6 +107,7 @@ pub struct AiSession {
 }
 impl AiSession {
     pub fn new(dir: &Path, load: bool, mock: Option<&str>) -> Self {
+        let writable = load && mock.is_none();
         let loaded = if let Some(origin) = mock {
             Ok(qa_profiles(origin))
         } else if load {
@@ -121,6 +123,7 @@ impl AiSession {
         Self {
             open: false,
             ready: false,
+            writable,
             profiles,
             profile_error,
             selected,
@@ -172,8 +175,93 @@ impl AiSession {
     }
     pub fn profiles(&self) -> Value {
         // Separate schema: credentials never exist on a sidebar payload.
-        json!(self.profiles.iter().map(|p|json!({"id":p.id,"name":p.name,"provider_type":p.provider_type.as_str(),
-            "base_url":p.base_url,"model":p.model,"max_context_chars":p.max_context_chars,"agent_enabled":p.agent_enabled})).collect::<Vec<_>>())
+        json!(
+            self.profiles
+                .iter()
+                .map(|p| {
+                    let key_required = self.writable && ai_profiles::requires_key(p);
+                    let has_key = if self.writable {
+                        !key_required || ai_profiles::has_key(p)
+                    } else {
+                        true
+                    };
+                    json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "provider_type": p.provider_type.as_str(),
+                        "base_url": p.base_url,
+                        "model": p.model,
+                        "max_context_chars": p.max_context_chars,
+                        "agent_enabled": p.agent_enabled,
+                        "stream": p.stream,
+                        "key_required": key_required,
+                        "has_key": has_key,
+                        "editable": self.writable,
+                    })
+                })
+                .collect::<Vec<_>>()
+        )
+    }
+    pub fn save_profile(&mut self, dir: &Path, input: AiProfile) -> Result<(), String> {
+        if !self.writable {
+            return Err("Редактирование профилей недоступно в тестовом режиме.".into());
+        }
+        let id = input.id.clone();
+        let mut next = self.profiles.clone();
+        if let Some(slot) = next.iter_mut().find(|p| p.id == id) {
+            *slot = input;
+        } else {
+            next.push(input);
+        }
+        let saved = ai_profiles::save_profiles(dir, &next)?;
+        self.profiles = saved;
+        self.selected = Some(id.clone());
+        self.profile_error = None;
+        self.history.remove(&id);
+        self.invalidate();
+        Ok(())
+    }
+    pub fn delete_profile(&mut self, dir: &Path, id: &str) -> Result<(), String> {
+        if !self.writable {
+            return Err("Редактирование профилей недоступно в тестовом режиме.".into());
+        }
+        let Some(pos) = self.profiles.iter().position(|p| p.id == id) else {
+            return Err("Профиль не найден.".into());
+        };
+        let mut next = self.profiles.clone();
+        let removed = next.remove(pos);
+        let saved = ai_profiles::save_profiles(dir, &next)?;
+        let _ = ai_profiles::delete_key(&removed);
+        self.profiles = saved;
+        self.history.remove(id);
+        if self.selected.as_deref() == Some(id) {
+            self.selected = self.profiles.first().map(|p| p.id.clone());
+        }
+        self.profile_error = None;
+        self.invalidate();
+        Ok(())
+    }
+    pub fn set_profile_key(&self, id: &str, key: &str) -> Result<(), String> {
+        if !self.writable {
+            return Err("Сохранение ключей недоступно в тестовом режиме.".into());
+        }
+        let p = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or("Сначала сохраните профиль.")?;
+        ai_profiles::set_key(p, key)
+    }
+    pub fn delete_profile_key(&self, id: &str) -> Result<(), String> {
+        if !self.writable {
+            return Err("Удаление ключей недоступно в тестовом режиме.".into());
+        }
+        let p = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or("Профиль не найден.")?;
+        ai_profiles::delete_key(p)
     }
     pub fn chosen(&self, id: &str) -> Option<AiProfile> {
         (self.selected.as_deref() == Some(id))

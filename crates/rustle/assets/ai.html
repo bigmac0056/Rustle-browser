@@ -6,100 +6,970 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; img-src 'none'; frame-src 'none'; object-src 'none'; script-src 'nonce-rustle-ai'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>ИИ-чат · Rustle</title>
 <style>
-:root { color-scheme:dark; font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:#e7f2e8; background:#182c25; --lime:#b9ed9d; --dim:#acc1b3; --line:#41564b }
-* { box-sizing:border-box }
-html,body { margin:0; height:100%; min-width:0; overflow:hidden }
-body { display:flex; flex-direction:column; border-inline-start:1px solid var(--line) }
-[hidden] { display:none !important }
-header,footer,#settings { flex:none; padding:10px 13px }
-header { display:flex; gap:7px; align-items:center; border-bottom:1px solid var(--line) }
-h1 { font-size:17px; margin:0; flex:1 }
-.hint,small,label { color:var(--dim); font-size:12px }
-button,select,textarea { font:inherit; max-width:100%; color:inherit }
-button,select { cursor:pointer; background:#30483a; border:1px solid var(--line); border-radius:6px; min-height:29px; padding:4px 8px }
-button:disabled,select:disabled { cursor:default; opacity:.55 }
-button:not(:disabled):hover { background:#3e5844 }
-button.primary { background:var(--lime); color:#142a1d; border-color:transparent; font-weight:650 }
-button.primary:not(:disabled):hover { background:#d1f6ba }
-:focus-visible { outline:2px solid var(--lime); outline-offset:1px }
-#settings { display:grid; gap:3px; border-bottom:1px solid var(--line) }
-#ai-profile,#ai-mode { width:100% }
-#ai-route { overflow-wrap:anywhere; unicode-bidi:plaintext }
-#thread { min-height:48px; flex:1 1 40%; overflow:auto; padding:12px 13px; scrollbar-width:thin }
-#empty { margin:3vh 0 0; color:var(--dim) }
-#empty strong { display:block; font-size:16px; margin-bottom:5px; color:var(--lime) }
-#ai-history { display:grid; gap:12px }
-.turn { min-width:0; border-bottom:1px solid var(--line); padding-bottom:11px }
-.turn:last-child { border:0 }
-.speaker { margin:0 0 3px; font-size:11px; font-weight:650; color:var(--lime) }
-.question,.raw,#ai-preview-text,.body p,.body blockquote { white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext }
-.question { margin:0 0 10px }
-.body { overflow-wrap:anywhere; min-width:0; user-select:text }
-.body > :first-child { margin-top:0 }
-.body > :last-child { margin-bottom:0 }
-.body p,.body ul,.body ol,.body blockquote,.body pre { margin:5px 0 }
-.body h3,.body h4,.body h5 { margin:8px 0 4px; line-height:1.2 }
-.body ul,.body ol { padding-inline-start:22px }
-.body blockquote { padding-inline-start:8px; border-inline-start:2px solid #819b87; color:#c1d4c5 }
-.body code { background:#101e18; padding:1px 3px; border-radius:3px; font:12px/1.5 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere }
-.body pre { padding:8px; border-radius:6px; background:#101e18; overflow-x:auto }
-.body pre code { padding:0; white-space:pre; overflow-wrap:normal; direction:ltr; unicode-bidi:plaintext }
-.finish { color:var(--dim); margin:5px 0 0; font-size:12px; overflow-wrap:anywhere }
-footer { flex:0 1 auto; min-height:0; max-height:68%; overflow-y:auto; border-top:1px solid var(--line); display:grid; gap:6px }
-#ai-question { display:block; width:100%; min-height:52px; resize:vertical; border:1px solid var(--line); border-radius:6px; padding:7px; background:#10211a }
-.actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
-#ai-preview,#ai-action-proposal { border:1px solid #799765; padding:8px; border-radius:7px; display:grid; gap:5px }
-#ai-preview h2,#ai-action-proposal h2 { font-size:14px; margin:0 }
-#ai-agent-help { margin:0 }
-#ai-stop { background:#513b32; border-color:#a98574; color:#fff0e3 }
-#ai-action-proposal { background:#242f25; border-color:#d4b782 }
-#ai-action-proposal dl { margin:0; display:grid; gap:3px; min-width:0 }
-#ai-action-proposal dt { color:var(--dim); font-size:11px; font-weight:650 }
-#ai-action-proposal dd { margin:0; unicode-bidi:plaintext; overflow-wrap:anywhere; white-space:pre-wrap }
-#ai-action-proposal dd[dir="ltr"] { unicode-bidi:isolate }
-#ai-action-text { margin:0; padding:6px; background:#10211a; max-height:22vh; overflow:auto; font:12px/1.4 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext }
-#ai-action-warning { margin:0 }
-#ai-destination,#ai-status { overflow-wrap:anywhere; unicode-bidi:plaintext; margin:0 }
-#ai-preview-text { margin:0; padding:6px; background:#10211a; max-height:20vh; overflow:auto; font:12px/1.45 ui-monospace,monospace }
-#ai-status:empty { display:none }
-@media(max-height:420px){header,#settings,footer{padding:4px 8px} #thread{padding:5px 8px} #ai-question{min-height:32px} #settings label{display:none}}
-@media(max-height:260px){header{padding-block:0} #ai-route{display:none} #thread{min-height:0} footer{max-height:none}}
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --transition-fast: 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Dense, high-contrast warm graphite palette (no backdrop blur) */
+  --bg-surface: #1d2224;
+  --bg-header: #181c1e;
+  --bg-elevated: #24262b;
+  --bg-card: #212328;
+  --bg-user-bubble: #25332d;
+  --bg-code: #111215;
+  --bg-input: #141518;
+  --bg-control: #2a2c32;
+  --bg-control-hover: #34373e;
+
+  --text-primary: #f2f6f6;
+  --text-secondary: #b2bcbe;
+  --text-muted: #9da8ac;
+
+  --border-subtle: #31343b;
+  --border-strong: #434750;
+
+  --accent: #85d6bf;
+  --accent-hover: #9ae5cf;
+  --accent-soft: rgba(133, 214, 191, 0.16);
+  --accent-ring: rgba(133, 214, 191, 0.42);
+  --on-accent: #0e1c16;
+
+  --warn: #e0b068;
+  --warn-bg: #29241c;
+  --warn-border: #8b6a3b;
+  --danger: #e07268;
+  --danger-bg: #36201f;
+  --danger-border: #9a524b;
+  --danger-text: #ffebe8;
+
+  color-scheme: dark;
+  font: 13.5px/1.5 var(--font-sans);
+}
+
+@media (prefers-color-scheme: light) {
+  body[data-theme="system"] {
+    --bg-surface: #f8faf9;
+    --bg-header: #f1efe9;
+    --bg-elevated: #f0ede6;
+    --bg-card: #ffffff;
+    --bg-user-bubble: #eaf2ee;
+    --bg-code: #1c1e22;
+    --bg-input: #ffffff;
+    --bg-control: #ebe8e0;
+    --bg-control-hover: #e0dcd2;
+    --text-primary: #1c1b18;
+    --text-secondary: #59554d;
+    --text-muted: #656f73;
+    --border-subtle: #dedad0;
+    --border-strong: #c8c3b7;
+    --accent: #116652;
+    --accent-hover: #245c45;
+    --accent-soft: rgba(45, 112, 85, 0.11);
+    --accent-ring: rgba(45, 112, 85, 0.34);
+    --on-accent: #ffffff;
+    --warn: #945f14;
+    --warn-bg: #fbf6ec;
+    --warn-border: #d5ab66;
+    --danger: #b53d34;
+    --danger-bg: #fdf1ef;
+    --danger-border: #d98880;
+    --danger-text: #6e1c17;
+    color-scheme: light;
+  }
+}
+
+body[data-theme="light"] {
+  --bg-surface: #f8faf9;
+  --bg-header: #f1efe9;
+  --bg-elevated: #f0ede6;
+  --bg-card: #ffffff;
+  --bg-user-bubble: #eaf2ee;
+  --bg-code: #1c1e22;
+  --bg-input: #ffffff;
+  --bg-control: #ebe8e0;
+  --bg-control-hover: #e0dcd2;
+  --text-primary: #1c1b18;
+  --text-secondary: #59554d;
+  --text-muted: #656f73;
+  --border-subtle: #dedad0;
+  --border-strong: #c8c3b7;
+  --accent: #116652;
+  --accent-hover: #245c45;
+  --accent-soft: rgba(45, 112, 85, 0.11);
+  --accent-ring: rgba(45, 112, 85, 0.34);
+  --on-accent: #ffffff;
+  --warn: #945f14;
+  --warn-bg: #fbf6ec;
+  --warn-border: #d5ab66;
+  --danger: #b53d34;
+  --danger-bg: #fdf1ef;
+  --danger-border: #d98880;
+  --danger-text: #6e1c17;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; min-width: 0; overflow: hidden; }
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-inline-start: 1px solid var(--border-subtle);
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important; }
+
+svg.ico {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+button, select, textarea, input { font: inherit; max-width: 100%; color: inherit; }
+button, select {
+  cursor: pointer;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  min-height: 29px;
+  padding: 4px 9px;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+input[type="text"], input[type="number"], input[type="password"], input:not([type]) {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  min-height: 27px;
+  padding: 4px 8px;
+  font-size: 12px;
+  width: 100%;
+  min-width: 0;
+}
+input:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+button:disabled, select:disabled, textarea:disabled { cursor: default; opacity: 0.52; }
+button:not(:disabled):hover {
+  background: var(--bg-control-hover);
+  border-color: var(--border-strong);
+}
+button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  font-weight: 620;
+}
+button.primary:not(:disabled):hover {
+  background: var(--accent-hover);
+  border-color: transparent;
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.hint, small, label { color: var(--text-secondary); font-size: 11.5px; }
+
+/* Header */
+header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.head-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.head-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+h1 {
+  font-size: 14.5px;
+  font-weight: 700;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+#ai-stop {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+  font-weight: 650;
+  min-height: 28px;
+  padding: 0 10px;
+}
+#ai-stop:not(:disabled):hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+/* Profile Bar & Collapsible Profile Settings Drawer */
+#settings {
+  flex: none;
+  display: grid;
+  gap: 5px;
+  padding: 8px 12px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+#ai-profile {
+  flex: 1 1 0;
+  min-width: 0;
+  font-weight: 560;
+}
+#ai-route {
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+.drawer-head > span { margin-right: auto; }
+.mini-btn {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.danger-btn {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+.danger-btn:not(:disabled):hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+.prof-form {
+  display: grid;
+  gap: 6px;
+}
+.field-row {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.field-row label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.field-row select {
+  min-height: 27px;
+  padding: 3px 6px;
+  font-size: 12px;
+  background-color: var(--bg-input);
+}
+.chk-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+.chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.chk input { width: auto; accent-color: var(--accent); }
+.prof-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.prof-actions .primary { flex: 1 1 auto; min-height: 27px; font-size: 12px; }
+.prof-actions .danger-btn { min-height: 27px; font-size: 12px; }
+#ai-key-box {
+  display: grid;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-subtle);
+}
+.key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 620;
+}
+.key-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+.key-badge[data-state="ok"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.key-badge[data-state="missing"] {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.key-row input { flex: 1 1 0; min-width: 0; }
+.key-row button { min-height: 27px; padding: 2px 8px; font-size: 11.5px; }
+#ai-key-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+#ai-key-banner button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+.drawer-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.theme-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.theme-row span { font-size: 11.5px; color: var(--text-muted); margin-right: auto; }
+.theme-btn { min-height: 24px; padding: 2px 7px; font-size: 11px; }
+
+/* Thread & Messages */
+#thread {
+  min-height: 48px;
+  flex: 1 1 40%;
+  overflow-y: auto;
+  padding: 14px 12px;
+  scrollbar-width: thin;
+}
+#ai-history { display: grid; gap: 16px; }
+.turn {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.turn:last-child { border-bottom: 0; padding-bottom: 2px; }
+.speaker {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+}
+.turn > .speaker:first-child { color: var(--text-muted); }
+.question, .raw, #ai-preview-text, .body p, .body blockquote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+.question {
+  margin: 0 0 6px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
+  background: var(--bg-user-bubble);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+.body {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  user-select: text;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.body > :first-child { margin-top: 0; }
+.body > :last-child { margin-bottom: 0; }
+.body p, .body ul, .body ol, .body blockquote, .body pre { margin: 7px 0; }
+.body h3, .body h4, .body h5 {
+  margin: 11px 0 5px;
+  line-height: 1.25;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.body ul, .body ol { padding-inline-start: 20px; }
+.body li + li { margin-top: 2px; }
+.body blockquote {
+  padding: 4px 10px;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--bg-elevated);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  color: var(--text-secondary);
+}
+.body code {
+  background: var(--bg-code);
+  color: #e6edf3;
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  font: 12px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.body pre {
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  border: 1px solid #2b2f36;
+  color: #e6edf3;
+  overflow-x: auto;
+}
+.body pre code {
+  padding: 0;
+  background: transparent;
+  white-space: pre;
+  overflow-wrap: normal;
+  direction: ltr;
+  unicode-bidi: plaintext;
+}
+.finish {
+  color: var(--text-muted);
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+/* Streaming pill */
+#ai-streaming-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-ring);
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--text-primary);
+}
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+  margin-right: 6px;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+/* Footer: Preview, Action Proposal, Composer */
+footer {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 70%;
+  overflow-y: auto;
+  padding: 10px 12px 12px;
+  background: var(--bg-header);
+  border-top: 1px solid var(--border-subtle);
+  display: grid;
+  gap: 8px;
+}
+.composer-top {
+  display: grid;
+  gap: 4px;
+}
+
+#ai-agent-help {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+#ai-question {
+  display: block;
+  width: 100%;
+  min-height: 60px;
+  max-height: 160px;
+  resize: vertical;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  background: var(--bg-input);
+  line-height: 1.45;
+}
+#ai-question:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.actions .primary { flex: 1 1 auto; }
+.kbd-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Context Preview & Agent Proposal Cards */
+#ai-preview, #ai-action-proposal {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  display: grid;
+  gap: 6px;
+}
+#ai-preview {
+  background: var(--bg-card);
+  border: 1px solid var(--accent-ring);
+}
+#ai-preview h2, #ai-action-proposal h2 {
+  font-size: 13px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--text-primary);
+}
+#ai-destination {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+#ai-preview-info { color: var(--text-secondary); font-size: 11.5px; line-height: 1.35; }
+#ai-preview-text {
+  margin: 0;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  color: #e6edf3;
+  border: 1px solid #2b2f36;
+  max-height: 20vh;
+  overflow: auto;
+  font: 11.5px/1.45 var(--font-mono);
+}
+
+#ai-action-proposal {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+}
+#ai-action-proposal dl { margin: 0; display: grid; gap: 4px; min-width: 0; }
+#ai-action-proposal dt { color: var(--warn); font-size: 11px; font-weight: 700; }
+#ai-action-proposal dd {
+  margin: 0;
+  unicode-bidi: plaintext;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}
+#ai-action-proposal dd[dir="ltr"] { unicode-bidi: isolate; }
+#ai-action-text {
+  margin: 0;
+  padding: 7px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-code);
+  color: #e6edf3;
+  max-height: 22vh;
+  overflow: auto;
+  font: 12px/1.4 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+#ai-action-warning { margin: 0; color: var(--text-secondary); }
+#ai-approve-action {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  font-weight: 650;
+}
+#ai-approve-action:not(:disabled):hover { background: var(--accent-hover); }
+
+#ai-status {
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  margin: 0;
+  color: var(--text-secondary);
+}
+#ai-status:empty { display: none; }
+
+body[data-theme="eva"] {
+  --bg-surface:#0e0c0e; --bg-header:#141113; --bg-card:#1e1818;
+  --bg-elevated:#2d1e17; --bg-user-bubble:#271d18; --bg-code:#0a090b;
+  --bg-input:#0b090b; --bg-control:#241c19; --bg-control-hover:#36251f;
+  --text-primary:#fff4e8; --text-secondary:#decbba; --text-muted:#b8a598;
+  --border-subtle:#433026; --border-strong:#935b34;
+  --accent:#ffa34f; --accent-hover:#ffb871; --accent-soft:#ff90351c;
+  --accent-ring:#ff963856; --on-accent:#1b1009;
+  --warn:#ffbc75; --warn-bg:#271b11; --warn-border:#89532c;
+  --radius-xs:5px; --radius-sm:6px; --radius-md:9px; --radius-lg:10px;
+  color-scheme:dark;
+}
+header { padding:10px 12px; gap:4px; }
+header .icon-btn {
+  background:transparent; color:var(--text-secondary); border-color:transparent;
+  width:31px; height:31px; flex:none;
+}
+.icon-btn svg.ico { width:17px; height:17px; stroke-width:1.5; }
+#ai-profile-toggle[aria-expanded="true"], .theme-btn[aria-pressed="true"] {
+  background:var(--accent-soft); border-color:var(--accent-ring); color:var(--accent);
+}
+.theme-btn, #ai-profile-toggle { transition:none; }
+#ai-close, #ai-new-profile-btn { font:400 21px/1 var(--font-sans); }
+.head-icon { background:transparent; width:22px; }
+.head-icon svg { width:20px; height:20px; }
+h1 { font-size:15px; letter-spacing:-.02em; }
+body[data-theme="eva"] h1::after {
+  content:""; display:inline-block; width:23px; height:10px; margin-left:10px;
+  background:repeating-linear-gradient(-55deg,var(--accent) 0 3px,transparent 3px 5px);
+}
+#settings, footer, #ai-preview, #ai-action-proposal, .turn, .prof-form, #ai-key-box {
+  grid-template-columns:minmax(0,1fr); min-width:0;
+}
+#settings {
+  padding:12px 14px; gap:7px; overflow:auto; max-height:34%;
+  scrollbar-width:thin; align-content:start;
+}
+#settings > label, .composer-top label, .speaker, .theme-row span {
+  font:600 11px/1.3 var(--font-mono); text-transform:uppercase;
+  color:var(--text-muted); letter-spacing:.075em;
+}
+select, .field-row select {
+  min-width:0; width:100%; height:34px; font-size:13px;
+  padding:0 26px 0 10px; text-overflow:ellipsis;
+  appearance:none; -webkit-appearance:none;
+  background-image:linear-gradient(45deg,transparent 48%,currentColor 50% 68%,transparent 70%),
+                   linear-gradient(-45deg,transparent 48%,currentColor 50% 68%,transparent 70%);
+  background-size:6px 7px; background-position:right 14px center,right 9px center;
+  background-repeat:no-repeat;
+}
+#ai-profile, #ai-mode { background-color:var(--bg-input); }
+select:enabled:hover { border-color:var(--border-strong); }
+#ai-new-profile-btn { width:34px; height:34px; flex:none; color:var(--accent); }
+#ai-key-banner, .key-head, .prof-actions, .key-row { flex-wrap:wrap; overflow-wrap:anywhere; }
+#ai-key-banner-text { flex:1 1 100px; }
+#ai-key-banner button { min-height:28px; }
+#ai-route:empty, #settings:has(#ai-profile:empty) > :is(label,.profile-row,#ai-route) { display:none; }
+#settings:has(#ai-profile:empty) #ai-key-banner { background:transparent; border:0; padding:0; }
+#settings:has(#ai-profile:empty) #ai-key-banner-btn { color:var(--accent); border-color:var(--accent-ring); }
+#settings:has(#ai-profile:empty) #ai-key-banner-text { font-size:13px; }
+#empty p.short-help { display:none; }
+#ai-route { font-size:11.5px; line-height:1.5; }
+#thread { padding:16px 14px; min-height:0; flex:1 1 auto; }
+#empty {
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  min-height:100%; text-align:center; margin:0; padding:6px 0; gap:8px;
+}
+#empty strong { font-size:19px; font-weight:650; letter-spacing:-.04em; color:var(--text-primary); }
+#empty p { max-width:30ch; font-size:13px; line-height:1.5; margin:0; }
+.signal { width:min(100%,208px); height:64px; flex:none; color:var(--accent); }
+#ai-start-chat { margin-top:6px; color:var(--accent); background:transparent; border-color:var(--accent-ring); }
+#ai-start-chat:hover { background:var(--accent-soft); }
+#ai-history { grid-template-columns:minmax(0,1fr); }
+footer { max-height:65%; align-content:start; padding:12px 14px; gap:10px; scrollbar-width:thin; }
+footer:has(:is(#ai-preview,#ai-action-proposal):not([hidden])) { max-height:76%; }
+.actions button, .prof-actions button, .drawer-head button {
+  white-space:normal; overflow-wrap:anywhere; min-width:0; min-height:32px;
+}
+.actions > button { flex:1 1 auto; }
+.actions .primary { font-size:13px; }
+#ai-question { font-size:14px; min-height:76px; padding:10px 11px; }
+#ai-question::placeholder, input::placeholder { color:var(--text-muted); }
+#ai-question:focus { box-shadow:0 0 0 2px var(--accent-ring); }
+#ai-status { font-size:12px; line-height:1.45; }
+#ai-preview-text, #ai-action-text { min-height:52px; }
+button:active:not(:disabled) { filter:brightness(.9); }
+/* One scroll region for the editor. Keep feedback and the close controls reachable. */
+body:has(#ai-profile-drawer:not([hidden])) #settings {
+  display:flex; flex:1 1 auto; min-height:0; max-height:none; padding:0; overflow:hidden;
+}
+#settings:has(#ai-profile-drawer:not([hidden])) > :not(#ai-profile-drawer),
+body:has(#ai-profile-drawer:not([hidden])) :is(#thread,#ai-clear),
+body:has(#ai-profile-drawer:not([hidden])) footer > :not(#ai-status) { display:none; }
+body:has(#ai-profile-drawer:not([hidden])) footer { flex:none; max-height:24%; }
+body:has(#ai-profile-drawer:not([hidden])) footer:has(#ai-status:empty) { display:none; }
+#ai-profile-drawer {
+  margin:0; padding:0 14px 18px; display:grid; align-content:start;
+  width:100%; grid-template-columns:minmax(0,1fr); gap:15px;
+  scrollbar-width:thin; overflow:auto; overscroll-behavior:contain;
+  scroll-padding-top:60px; font-size:13px;
+}
+.drawer-head {
+  position:sticky; top:0; z-index:1; padding:10px 0;
+  background:var(--bg-header); border-bottom:1px solid var(--border-subtle);
+}
+.drawer-head > span { min-width:0; font-size:14px; }
+#ai-drawer-close { color:var(--accent); }
+#ai-profile-drawer:has(#ai-prof-delete[hidden]) #ai-prof-new { display:none; }
+.prof-form { gap:10px; }
+.field-row { grid-template-columns:80px minmax(0,1fr); gap:8px; }
+.field-row label, .chk { font-size:12px; color:var(--text-secondary); }
+.field-row input:is([type="number"],[type="text"]), .key-row input[type="password"] { min-height:34px; font-size:13px; }
+.chk-row { gap:8px 14px; }
+.chk input { margin:0; }
+#ai-key-box, .theme-row { padding-top:14px; gap:9px; }
+.key-row input { flex:1 1 105px; }
+.key-row button { min-height:32px; }
+.theme-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
+.theme-row span { grid-column:1/-1; margin-bottom:4px; }
+.theme-btn { padding:4px 1px; min-height:31px; }
+@media (max-width:319px) {
+  #settings, #thread, footer { padding-inline:10px; }
+  #ai-profile-drawer { padding-inline:10px; }
+  .field-row { grid-template-columns:minmax(0,1fr); gap:4px; }
+  .theme-row { grid-template-columns:1fr 1fr; }
+  .prof-actions button { flex:1 1 auto; }
+  #ai-prof-new { display:none; }
+  .kbd-hint, body[data-theme="eva"] h1::after { display:none; }
+  header { padding:7px 6px; gap:2px; }
+}
+@media (max-width:255px) {
+  .head-icon { display:none; }
+  header:has(#ai-stop:not([hidden])) .head-title { display:none; }
+  header:has(#ai-stop:not([hidden])) #ai-stop { margin-right:auto; }
+  .drawer-head { flex-wrap:wrap; }
+  .drawer-head span { flex-basis:100%; }
+  #ai-drawer-close { margin-left:auto; }
+  .key-row input { flex-basis:100%; }
+}
+@media (max-height:570px) {
+  header { padding-block:6px; }
+  #settings, footer, #thread { padding-block:8px; gap:6px; }
+  .signal { height:38px; }
+  #ai-question { min-height:50px; padding-block:6px; }
+  #empty { gap:4px; padding:0; }
+  #empty strong { font-size:16px; }
+  #ai-start-chat, #settings > label, .composer-top label { display:none; }
+}
+@media (max-height:400px) {
+  .signal, #empty p:not(.short-help) { display:none; }
+  #empty p.short-help { display:block; }
+  #settings { max-height:25%; }
+  footer { max-height:55%; }
+  #thread { flex:1 1 70px; }
+  #ai-question { min-height:38px; height:40px; }
+}
+@media (max-height:365px) {
+  #empty p.short-help { display:none; }
+  #settings { max-height:28%; }
+  #thread { padding-block:3px; }
+}
+@media (max-height:280px) {
+  #settings { padding-block:4px; }
+  header { padding-block:2px; }
+  #ai-route, #empty strong { display:none; }
+  #thread:has(#ai-history:empty) { display:none; }
+  footer { flex:1; max-height:none; }
+}
+@media (prefers-reduced-motion:reduce) {
+  *, *::before, *::after { animation:none !important; transition:none !important; }
+}
 </style>
+<style id="ai-day-style"></style>
 </head>
-<body data-surface="ai">
+<body data-surface="ai" data-theme="eva">
 <header>
-  <h1>ИИ-чат</h1>
+  <div class="head-title">
+    <span class="head-icon" aria-hidden="true">
+      <svg class="ico" viewBox="0 0 16 16"><path d="M8 2.2 9.4 6 13.2 7.4 9.4 8.8 8 12.6 6.6 8.8 2.8 7.4 6.6 6z"/></svg>
+    </span>
+    <h1>ИИ-чат</h1>
+  </div>
   <button id="ai-stop" title="Остановить подготовку или проверку действия" hidden>Стоп</button>
-  <button id="ai-clear" title="Очистить переписку">Очистить</button>
-  <button id="ai-close" aria-label="Закрыть ИИ-чат" title="Закрыть ИИ-чат">×</button>
+  <button id="ai-profile-toggle" aria-controls="ai-profile-drawer" aria-expanded="false" class="icon-btn" title="Настройки профиля и темы" aria-label="Настройки профиля и темы">
+    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h3m4 0h5M2 11h6m4 0h2"/><circle cx="7" cy="5" r="2"/><circle cx="10" cy="11" r="2"/></svg>
+  </button>
+  <button id="ai-clear" class="icon-btn" title="Очистить переписку" aria-label="Очистить переписку">
+    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M3.5 4l.8 10h7.4l.8-10M6.5 7v4M9.5 7v4"/></svg>
+  </button>
+  <button id="ai-close" class="icon-btn" aria-label="Закрыть ИИ-чат" title="Закрыть ИИ-чат">×</button>
 </header>
+
 <section id="settings" aria-label="Профиль ИИ">
-  <label for="ai-profile">Профиль</label>
-  <select id="ai-profile"></select>
+  <label for="ai-profile">Модель</label>
+  <div class="profile-row">
+    <select id="ai-profile"></select>
+    <button type="button" id="ai-new-profile-btn" class="icon-btn" title="Добавить модель" aria-label="Добавить модель">+</button>
+  </div>
   <small id="ai-route" dir="auto"></small>
+  <div id="ai-key-banner" hidden>
+    <span id="ai-key-banner-text">Для профиля не задан API-ключ</span>
+    <button type="button" id="ai-key-banner-btn">Настроить</button>
+  </div>
+  <div id="ai-profile-drawer" hidden>
+    <div class="drawer-head">
+      <span id="ai-drawer-title">Настройки</span>
+      <button type="button" id="ai-prof-new" class="mini-btn">+ Модель</button>
+      <button type="button" id="ai-drawer-close" class="mini-btn" aria-label="Вернуться в чат">К чату</button>
+    </div>
+    <div class="prof-form">
+      <div class="field-row">
+        <label for="ai-prof-provider">Провайдер</label>
+        <select id="ai-prof-provider">
+          <option value="ollama">Ollama (локально)</option>
+          <option value="openai_compat">OpenAI-compatible</option>
+          <option value="anthropic">Anthropic Claude</option>
+          <option value="gemini">Google Gemini</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <label for="ai-prof-id">ID</label>
+        <input id="ai-prof-id" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="например, openai-mini">
+      </div>
+      <div class="field-row">
+        <label for="ai-prof-name">Название</label>
+        <input id="ai-prof-name" type="text" maxlength="80" autocomplete="off" placeholder="OpenAI GPT-4o mini">
+      </div>
+      <div class="field-row">
+        <label for="ai-prof-model">Модель</label>
+        <input id="ai-prof-model" type="text" maxlength="256" spellcheck="false" autocomplete="off" placeholder="gpt-4o-mini">
+      </div>
+      <div class="field-row">
+        <label for="ai-prof-url">Адрес</label>
+        <input id="ai-prof-url" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1">
+      </div>
+      <div class="field-row">
+        <label for="ai-prof-context">Лимит знаков</label>
+        <input id="ai-prof-context" type="number" min="0" max="100000" step="500" value="8000">
+      </div>
+      <div class="chk-row">
+        <label class="chk"><input id="ai-prof-stream" type="checkbox" checked> Стриминг</label>
+        <label class="chk"><input id="ai-prof-agent" type="checkbox"> Агент (с проверкой)</label>
+      </div>
+      <div class="prof-actions">
+        <button type="button" id="ai-prof-save" class="primary">Сохранить</button>
+        <button type="button" id="ai-prof-delete" class="danger-btn">Удалить</button>
+      </div>
+    </div>
+    <div id="ai-key-box">
+      <div class="key-head">
+        <span>API-ключ (Keychain)</span>
+        <span id="ai-key-badge" class="key-badge">—</span>
+      </div>
+      <p id="ai-key-hint" class="drawer-note">Ключ записывается напрямую в системное хранилище и никогда не хранится в JSON.</p>
+      <div id="ai-key-controls" class="key-row">
+        <input id="ai-key-input" type="password" autocomplete="off" spellcheck="false" maxlength="1280" placeholder="Вставьте API-ключ">
+        <button type="button" id="ai-key-save">Сохранить</button>
+        <button type="button" id="ai-key-delete" class="danger-btn" title="Удалить ключ из Keychain" aria-label="Удалить ключ">×</button>
+      </div>
+    </div>
+    <div class="theme-row">
+      <span>Тема панели</span>
+      <button type="button" id="ai-theme-day" class="theme-btn" hidden>Porcelain</button>
+      <button type="button" id="ai-theme-eva" class="theme-btn">EVA</button>
+      <button type="button" id="ai-theme-system" class="theme-btn">Авто</button>
+      <button type="button" id="ai-theme-dark" class="theme-btn">Тёмная</button>
+      <button type="button" id="ai-theme-light" class="theme-btn">Светлая</button>
+    </div>
+  </div>
 </section>
+
 <main id="thread" aria-label="Переписка">
-  <div id="empty"><strong>С чего начнём?</strong>Обычный чат использует ваш вопрос и недавнюю переписку этого профиля, но не читает вкладку. Чтобы обсудить страницу или выделенный фрагмент, выберите источник ниже.</div>
+  <div id="empty">
+    <svg class="signal" viewBox="0 0 208 64" fill="none" stroke="currentColor" aria-hidden="true">
+      <g opacity=".5"><path d="M0 32h62l9-9h9m-75 16h61l6-6h6M16 25h29l8-8h14M208 32h-62l-9 9h-9m75-16h-61l-6 6h-6m62 8h-29l-8 8h-14"/>
+      <circle cx="69" cy="17" r="2"/><circle cx="139" cy="47" r="2"/></g>
+      <path d="M104 3l25 14.5v29L104 61 79 46.5v-29z" stroke-dasharray="4 3" opacity=".65"/>
+      <path d="M104 10l19 11v22l-19 11-19-11V21z" fill="var(--accent-soft)"/>
+      <path d="M104 18c1.8 9 4 12 13 14-9 2-11.2 5-13 14-2-9-4-12-13-14 9-2 11-5 13-14Z" fill="currentColor" stroke="none"/>
+    </svg>
+    <strong>Чем помочь?</strong>
+    <p>Чат не читает вкладку автоматически. Выберите страницу или выделение ниже и проверьте текст перед отправкой.</p>
+    <p class="short-help">Чат не читает вкладку без вашего согласия.</p>
+    <button type="button" id="ai-start-chat">Задать вопрос</button>
+  </div>
   <div id="ai-history"></div>
 </main>
+
 <footer>
-  <label for="ai-mode">Источник</label>
-  <select id="ai-mode" aria-describedby="ai-agent-help">
-    <option value="chat">Чат без страницы</option>
-    <option value="page">Спросить про эту страницу</option>
-    <option value="selection">Спросить про выделенный текст</option>
-    <option value="agent" id="ai-agent-mode" disabled hidden>Предложить действие</option>
-  </select>
-  <p id="ai-agent-help" class="hint" hidden>Сначала проверьте список элементов, который увидит модель. Потом отдельно подтвердите одно действие. Вход, платежи и отправка данных через формы выполняются вручную.</p>
-  <label for="ai-question">Сообщение</label>
-  <textarea id="ai-question" rows="2" maxlength="3000" placeholder="Ваш вопрос…" spellcheck="false"></textarea>
-  <div class="actions"><button id="ai-submit" class="primary" disabled>Отправить</button><button id="ai-cancel" hidden>Остановить</button></div>
+  <div id="ai-streaming-bar" hidden>
+    <span><span class="pulse-dot" aria-hidden="true"></span>Модель отвечает…</span>
+    <button id="ai-cancel" type="button" hidden>Остановить</button>
+  </div>
+
   <section id="ai-preview" aria-label="Проверка перед отправкой" hidden>
-    <h2>Перед отправкой</h2>
-    <div id="ai-destination" dir="auto"></div><small id="ai-preview-info"></small>
+    <h2>Предпросмотр отправки</h2>
+    <div id="ai-destination" dir="auto"></div>
+    <small id="ai-preview-info"></small>
     <pre id="ai-preview-text" dir="auto" tabindex="0"></pre>
-    <div class="actions"><button id="ai-confirm" class="primary">Отправить с этим текстом</button><button id="ai-dismiss">Отмена</button></div>
+    <div class="actions">
+      <button id="ai-confirm" class="primary">Отправить с этим текстом</button>
+      <button id="ai-dismiss">Отмена</button>
+    </div>
   </section>
+
   <section id="ai-action-proposal" aria-labelledby="ai-action-title" tabindex="-1" hidden>
     <h2 id="ai-action-title">Проверьте действие</h2>
     <dl>
@@ -111,10 +981,30 @@ footer { flex:0 1 auto; min-height:0; max-height:68%; overflow-y:auto; border-to
     <p id="ai-action-text-title" class="hint" hidden>Точный текст для ввода</p>
     <pre id="ai-action-text" dir="auto" tabindex="0" hidden></pre>
     <p id="ai-action-warning" class="hint">Будет выполнено только показанное действие. Стоп не отменяет то, что сайт уже сделал.</p>
-    <div class="actions"><button id="ai-approve-action" type="button">Подтвердить действие</button><button id="ai-reject-action" type="button">Отклонить</button></div>
+    <div class="actions">
+      <button id="ai-approve-action" type="button">Подтвердить действие</button>
+      <button id="ai-reject-action" type="button">Отклонить</button>
+    </div>
   </section>
+
+  <div class="composer-top">
+    <label for="ai-mode">Контекст</label>
+    <select id="ai-mode" aria-describedby="ai-agent-help">
+      <option value="chat">Чат без страницы</option>
+      <option value="page">Текущая страница</option>
+      <option value="selection">Выделенный текст</option>
+      <option value="agent" id="ai-agent-mode" disabled hidden>Предложить действие</option>
+    </select>
+  </div>
+  <p id="ai-agent-help" class="hint" hidden>Сначала проверьте список элементов, который увидит модель. Потом отдельно подтвердите одно действие. Вход, платежи и отправка данных через формы выполняются вручную.</p>
+  <textarea id="ai-question" rows="2" maxlength="3000" placeholder="Ваш вопрос…" spellcheck="false" aria-label="Сообщение"></textarea>
+  <div class="actions">
+    <button id="ai-submit" class="primary" disabled>Отправить</button>
+    <span class="kbd-hint">⌘/Ctrl + Enter</span>
+  </div>
   <p id="ai-status" class="hint" role="status" aria-live="polite"></p>
 </footer>
+
 <script nonce="rustle-ai">
 'use strict';
 const by = id => document.getElementById(id);
@@ -130,6 +1020,14 @@ const profileMap = new Map(), providerNames = {openai_compat:'OpenAI-compatible'
 const limit = 65536, turns = 20, pageLimit = 100000;
 let pending = false, preview = null, active = null;
 let agentAvailable = false, agentStart = null, waitingAction = null, actionProposal = null, actionSent = null;
+let creatingProfile = false, pendingSelectId = null, profilesEditable = true;
+const providerDefaults = {
+  ollama: { url: 'http://127.0.0.1:11434', model: 'qwen2.5:7b', name: 'Ollama (локально)' },
+  openai_compat: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', name: 'OpenAI' },
+  anthropic: { url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', name: 'Claude' },
+  gemini: { url: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', name: 'Gemini' },
+};
+const knownPresetUrls = new Set(Object.values(providerDefaults).map(d => d.url));
 const actionNames = {click:'Нажать', type:'Ввести текст', navigate:'Перейти по ссылке'};
 const agentModes = new Set(['page','selection','agent']);
 const status = text => { by('ai-status').textContent = typeof text === 'string' ? text.slice(0, 1500) : ''; };
@@ -138,6 +1036,248 @@ const draft = () => question.value.trim();
 const allowedAgent = p => agentAvailable && p?.agent_enabled === true && p.max_context_chars > 0;
 const reviewBusy = () => !!(waitingAction || actionProposal || actionSent);
 const actionToken = x => typeof x === 'string' && /^[1-9][0-9]{0,19}(?![\s\S])/.test(x);
+
+const panelThemes = ['eva','system','dark','light','day'];
+let panelSkin = false;
+function setTheme(theme) {
+  if (!panelThemes.includes(theme) || (theme === 'day' && !panelSkin)) return;
+  if (document.body) document.body.dataset.theme = theme;
+  for (const name of panelThemes) {
+    by('ai-theme-'+name).setAttribute('aria-pressed', String(name === theme));
+  }
+  if (theme !== 'day') {
+    savedTheme = theme;
+    try { localStorage.setItem('rustle.ai.theme.v1', theme); } catch (_) {}
+  }
+}
+function skin({name, css}) {
+  by('ai-theme-day').textContent = ({night:'Night City',edge:'Edgerunner',tokyo:'Tokyo Day'})[name] || 'Porcelain';
+  if (document.body) document.body.dataset.skin = name;
+  panelSkin = Boolean(css);
+  by('ai-day-style').textContent = css;
+  by('ai-theme-day').hidden = !panelSkin;
+  setTheme(panelSkin ? 'day' : savedTheme);
+}
+let savedTheme;
+try { savedTheme = localStorage.getItem('rustle.ai.theme.v1'); } catch (_) {}
+setTheme(savedTheme !== 'day' && panelThemes.includes(savedTheme) ? savedTheme : 'eva');
+
+function clearKeyInput() {
+  if (by('ai-key-input')) by('ai-key-input').value = '';
+}
+function applyProviderPreset(kind, forceUrl) {
+  const d = Object.hasOwn(providerDefaults, kind) ? providerDefaults[kind] : providerDefaults.openai_compat;
+  if (by('ai-prof-model')) by('ai-prof-model').placeholder = d.model;
+  if (by('ai-prof-name')) by('ai-prof-name').placeholder = d.name;
+  const urlEl = by('ai-prof-url');
+  if (urlEl) {
+    urlEl.placeholder = d.url;
+    const cur = (urlEl.value || '').trim();
+    if (forceUrl || !cur || knownPresetUrls.has(cur) || kind === 'anthropic' || kind === 'gemini') {
+      urlEl.value = d.url;
+    }
+  }
+}
+function slugId(raw, kind) {
+  let s = String(raw || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[^a-z0-9]+|[-_]+$/g, '');
+  if (!s) s = (kind || 'profile').replace(/[^a-z0-9_-]/g, '-');
+  let candidate = s.slice(0, 60), n = 1;
+  while (profileMap.has(candidate)) {
+    const suffix = '-' + (++n);
+    candidate = s.slice(0, 64 - suffix.length) + suffix;
+  }
+  return candidate;
+}
+function syncKeyBox(p) {
+  const box = by('ai-key-box'), badge = by('ai-key-badge'), hint = by('ai-key-hint'), controls = by('ai-key-controls');
+  if (!box) return;
+  if (creatingProfile || !p) {
+    if (badge) { badge.textContent = 'новый'; if (badge.dataset) badge.dataset.state = ''; }
+    if (hint) hint.textContent = 'Сначала сохраните профиль, затем задайте API-ключ для системного хранилища.';
+    if (controls) controls.hidden = true;
+    return;
+  }
+  const url = String(p.base_url || '');
+  const keyless = p.provider_type === 'ollama' || url.startsWith('http://');
+  if (keyless) {
+    if (badge) { badge.textContent = 'не нужен'; if (badge.dataset) badge.dataset.state = 'ok'; }
+    if (hint) hint.textContent = 'Локальный HTTP-профиль работает без API-ключа.';
+    if (controls) controls.hidden = true;
+    return;
+  }
+  if (controls) controls.hidden = false;
+  const hasKey = p.has_key === true;
+  if (badge) {
+    badge.textContent = hasKey ? 'сохранён' : (p.key_required ? 'не задан' : 'необязателен');
+    if (badge.dataset) badge.dataset.state = hasKey ? 'ok' : (p.key_required ? 'missing' : '');
+  }
+  if (hint) {
+    hint.textContent = hasKey
+      ? 'Ключ хранится в системном Keychain. Чтобы заменить его, введите новый ниже.'
+      : 'Ключ записывается односторонне в системный Keychain и никогда не попадает в JSON.';
+  }
+  if (by('ai-key-delete')) by('ai-key-delete').hidden = !hasKey;
+  const locked = !profilesEditable || !!active || !!pending || reviewBusy();
+  if (by('ai-key-input')) by('ai-key-input').disabled = locked;
+  if (by('ai-key-save')) by('ai-key-save').disabled = locked;
+  if (by('ai-key-delete')) by('ai-key-delete').disabled = locked;
+}
+function loadEditorFromProfile(p) {
+  if (!by('ai-prof-id')) return;
+  clearKeyInput();
+  if (creatingProfile || !p) {
+    if (by('ai-drawer-title')) by('ai-drawer-title').textContent = 'Новая модель';
+    by('ai-prof-id').value = '';
+    by('ai-prof-id').disabled = !profilesEditable;
+    by('ai-prof-name').value = '';
+    const kind = 'openai_compat';
+    by('ai-prof-provider').value = kind;
+    by('ai-prof-model').value = '';
+    applyProviderPreset(kind, true);
+    by('ai-prof-context').value = '8000';
+    by('ai-prof-stream').checked = true;
+    by('ai-prof-agent').checked = false;
+    if (by('ai-prof-delete')) by('ai-prof-delete').hidden = true;
+    syncKeyBox(null);
+    return;
+  }
+  by('ai-drawer-title').textContent = 'Настройки';
+  by('ai-prof-id').value = p.id || '';
+  by('ai-prof-id').disabled = true;
+  by('ai-prof-name').value = p.name || '';
+  by('ai-prof-provider').value = p.provider_type || 'openai_compat';
+  by('ai-prof-model').value = p.model || '';
+  by('ai-prof-url').value = p.base_url || '';
+  applyProviderPreset(p.provider_type || 'openai_compat', false);
+  by('ai-prof-context').value = String(p.max_context_chars ?? 8000);
+  by('ai-prof-stream').checked = p.stream !== false;
+  by('ai-prof-agent').checked = p.agent_enabled === true;
+  if (by('ai-prof-delete')) by('ai-prof-delete').hidden = false;
+  syncKeyBox(p);
+}
+function openProfileDrawer(asNew, focusKey) {
+  const d = by('ai-profile-drawer');
+  if (!d || active || pending || preview || reviewBusy()) return;
+  by('ai-profile-toggle').setAttribute('aria-expanded', 'true');
+  creatingProfile = !!asNew || !profileMap.size;
+  d.hidden = false;
+  d.scrollTop = 0;
+  loadEditorFromProfile(profileMap.get(profile.value));
+  if (focusKey && !creatingProfile && by('ai-key-input') && !by('ai-key-controls')?.hidden) {
+    by('ai-key-input').focus();
+  } else if (creatingProfile && by('ai-prof-name')) {
+    by('ai-prof-name').focus();
+  }
+}
+
+function closeProfileDrawer(restoreFocus = true) {
+  clearKeyInput();
+  creatingProfile = false;
+  by('ai-profile-drawer').hidden = true;
+  by('ai-profile-toggle').setAttribute('aria-expanded','false');
+  if (restoreFocus) by('ai-profile-toggle').focus();
+}
+for (const theme of panelThemes) by('ai-theme-'+theme).onclick = () => setTheme(theme);
+by('ai-profile-toggle').onclick = () => {
+  if (by('ai-profile-drawer').hidden) openProfileDrawer(false, false);
+  else closeProfileDrawer();
+};
+document.addEventListener?.('keydown', event => {
+  if (event.key === 'Escape' && !event.isComposing && !by('ai-profile-drawer').hidden) {
+    event.preventDefault();
+    closeProfileDrawer();
+  }
+});
+if (by('ai-new-profile-btn')) by('ai-new-profile-btn').onclick = () => openProfileDrawer(true, false);
+if (by('ai-prof-new')) by('ai-prof-new').onclick = () => openProfileDrawer(true, false);
+if (by('ai-key-banner-btn')) by('ai-key-banner-btn').onclick = () => openProfileDrawer(!profileMap.size, true);
+by('ai-drawer-close').onclick = () => closeProfileDrawer();
+if (by('ai-prof-provider')) by('ai-prof-provider').onchange = () => {
+  applyProviderPreset(by('ai-prof-provider').value, false);
+};
+if (by('ai-prof-save')) by('ai-prof-save').onclick = () => {
+  if (!profilesEditable || active || pending || reviewBusy()) return;
+  const provider_type = by('ai-prof-provider').value;
+  const name = (by('ai-prof-name').value || '').trim();
+  const model = (by('ai-prof-model').value || '').trim();
+  const base_url = (by('ai-prof-url').value || '').trim();
+  const idInput = (by('ai-prof-id').value || '').trim();
+  const id = creatingProfile ? (idInput || slugId(name || model, provider_type)) : idInput;
+  const ctxRaw = Number(by('ai-prof-context').value);
+  const max_context_chars = Number.isFinite(ctxRaw) ? Math.max(0, Math.min(100000, Math.round(ctxRaw))) : 8000;
+  if (!name || !model || !base_url) {
+    status('Заполните название, модель и адрес endpoint.');
+    return;
+  }
+  pendingSelectId = id;
+  send('aiSaveProfile', {
+    id,
+    name,
+    provider_type,
+    base_url,
+    model,
+    max_context_chars,
+    agent_enabled: by('ai-prof-agent').checked === true,
+    stream: by('ai-prof-stream').checked !== false,
+  });
+};
+if (by('ai-prof-delete')) by('ai-prof-delete').onclick = () => {
+  const p = profileMap.get(profile.value);
+  if (!p || creatingProfile || !profilesEditable || active || pending || reviewBusy()) return;
+  clearKeyInput();
+  send('aiDeleteProfile', {id: p.id});
+};
+if (by('ai-key-save')) by('ai-key-save').onclick = () => {
+  const p = profileMap.get(profile.value);
+  const keyEl = by('ai-key-input');
+  if (!p || !keyEl || creatingProfile || !profilesEditable) return;
+  const key = (keyEl.value || '').trim();
+  keyEl.value = '';
+  if (!key) { status('Вставьте непустой API-ключ.'); return; }
+  send('aiSetKey', {id: p.id, key});
+};
+if (by('ai-key-delete')) by('ai-key-delete').onclick = () => {
+  const p = profileMap.get(profile.value);
+  if (!p || creatingProfile || !profilesEditable) return;
+  clearKeyInput();
+  send('aiDeleteKey', {id: p.id});
+};
+if (by('ai-start-chat')) by('ai-start-chat').onclick = () => {
+  const p = profileMap.get(profile.value);
+  if (!p || (p.key_required && !p.has_key)) openProfileDrawer(!p, !!p);
+  else question.focus();
+};
+
+function updateProfileMeta(p) {
+  const banner = by('ai-key-banner'), bannerText = by('ai-key-banner-text'), bannerBtn = by('ai-key-banner-btn');
+  if (banner) {
+    if (!p) {
+      banner.hidden = false;
+      if (bannerText) bannerText.textContent = 'Подключите модель';
+      if (bannerBtn) bannerBtn.textContent = 'Добавить';
+    } else if (p.key_required && !p.has_key) {
+      banner.hidden = false;
+      if (bannerText) bannerText.textContent = 'Нужен API-ключ для ' + p.name;
+      if (bannerBtn) bannerBtn.textContent = 'Ввести ключ';
+    } else {
+      banner.hidden = true;
+    }
+  }
+  const busy = !!active || !!pending || !!preview || reviewBusy();
+  by('ai-profile-toggle').disabled = busy;
+  by('ai-key-banner-btn').disabled = busy;
+  by('ai-start-chat').hidden = !p || (p.key_required && !p.has_key) || busy;
+  if (busy && !by('ai-profile-drawer').hidden) closeProfileDrawer(false);
+  if (by('ai-prof-save')) by('ai-prof-save').disabled = !profilesEditable || busy;
+  if (by('ai-prof-delete')) by('ai-prof-delete').disabled = !profilesEditable || busy || creatingProfile || !p;
+  if (by('ai-new-profile-btn')) by('ai-new-profile-btn').disabled = !profilesEditable || busy;
+  if (by('ai-prof-new')) by('ai-prof-new').disabled = !profilesEditable || busy;
+  if (by('ai-profile-drawer') && !by('ai-profile-drawer').hidden) {
+    if (creatingProfile) syncKeyBox(null);
+    else syncKeyBox(p);
+  }
+}
+
 function redraw() {
   const p = profileMap.get(profile.value);
   const contextOff = p && p.max_context_chars === 0;
@@ -149,7 +1289,9 @@ function redraw() {
   by('ai-agent-help').hidden = mode.value !== 'agent';
   by('ai-submit').textContent = mode.value === 'chat' ? 'Отправить' : 'Показать, что отправится';
   by('ai-submit').disabled = !p || !draft() || !!pending || !!active || !!preview || reviewBusy();
-  by('ai-cancel').hidden = !active || active.reviewed;
+  const streamingNormal = !!active && !active.reviewed;
+  by('ai-cancel').hidden = !streamingNormal;
+  if (by('ai-streaming-bar')) by('ai-streaming-bar').hidden = !streamingNormal;
   by('ai-stop').hidden = !allow && !agentStart && !active?.reviewed && !reviewBusy();
   profile.disabled = !!active || (pending && pending !== 'preview') || reviewBusy() || !profileMap.size;
   mode.disabled = !!active || !!pending || reviewBusy();
@@ -158,6 +1300,7 @@ function redraw() {
   by('ai-preview').hidden = !preview;
   by('ai-action-proposal').hidden = !actionProposal;
   by('empty').hidden = historyBox.childElementCount !== 0;
+  updateProfileMeta(p);
 }
 function clearPreview(notify) {
   const old = preview;
@@ -181,6 +1324,7 @@ function route(p) {
 function profiles(rows) {
   if (!Array.isArray(rows)) return;
   const old = profile.value, oldRow = profileMap.get(old);
+  profilesEditable = rows.length === 0 ? true : rows.some(r => r && r.editable !== false);
   profileMap.clear();
   profile.replaceChildren();
   for (const p of rows.slice(0,128)) {
@@ -188,7 +1332,13 @@ function profiles(rows) {
     profileMap.set(p.id,p);
     const option = put('option',p.name); option.value = p.id; profile.append(option);
   }
-  if (profileMap.has(old)) profile.value = old;
+  if (pendingSelectId && profileMap.has(pendingSelectId)) {
+    profile.value = pendingSelectId;
+    pendingSelectId = null;
+    creatingProfile = false;
+  } else if (profileMap.has(old)) {
+    profile.value = old;
+  }
   const row = profileMap.get(profile.value);
   if (preview && (profile.value !== old || !oldRow || !row ||
       ['provider_type','model','base_url','max_context_chars','agent_enabled'].some(k => oldRow[k] !== row[k]))) {
@@ -199,6 +1349,9 @@ function profiles(rows) {
     clearReview(); send('aiStop');
     status('Профиль изменился. Запросите действие заново.');
   }
+  if (by('ai-profile-drawer') && !by('ai-profile-drawer').hidden && !creatingProfile) {
+    loadEditorFromProfile(row);
+  }
   route(row); redraw();
 }
 function changed() {
@@ -208,12 +1361,18 @@ function changed() {
 }
 profile.onchange = () => {
   if (pending === 'preview') pending = false;
+  creatingProfile = false;
+  clearKeyInput();
   changed();
+  if (by('ai-profile-drawer') && !by('ai-profile-drawer').hidden) {
+    loadEditorFromProfile(profileMap.get(profile.value));
+  }
   send('aiSelectProfile',{profileId:profile.value});
 };
 mode.onchange = changed;
 question.oninput = changed;
 by('ai-close').onclick = () => {
+  closeProfileDrawer(false);
   clearPreview(true); clearReview();
   if (mode.value === 'agent') mode.value = 'chat';
   redraw(); send('aiClose');
@@ -430,11 +1589,11 @@ by('ai-stop').onclick = () => {
   redraw(); send('aiStop');
 };
 function reset() {
-  active = null; pending = false; clearPreview(false); clearReview(); question.value = '';
+  active = null; pending = false; clearPreview(false); clearReview(); clearKeyInput(); question.value = '';
   if (mode.value === 'agent') mode.value = 'chat';
   historyBox.replaceChildren(); status(''); redraw();
 }
-window.rustleAi = Object.freeze({profiles,preview:showPreview,begin,delta,notice,end,reset,capabilities,proposal,proposalCleared});
+window.rustleAi = Object.freeze({skin,profiles,preview:showPreview,begin,delta,notice,end,reset,capabilities,proposal,proposalCleared});
 redraw(); send('aiReady');
 </script>
 </body>

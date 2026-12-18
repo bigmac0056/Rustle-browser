@@ -3,19 +3,21 @@
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write},
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
 const CONFIG: &str = "ai-profiles.json";
 const MAX_CONFIG_BYTES: u64 = 128 * 1024;
 const MAX_PROFILES: usize = 64;
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum ProviderType {
     #[serde(rename = "openai_compat")]
     OpenAiCompat,
@@ -38,7 +40,7 @@ impl ProviderType {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AiProfile {
     pub id: String,
@@ -57,7 +59,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ProfilesFile {
     profiles: Vec<AiProfile>,
@@ -134,15 +136,12 @@ fn canonical_endpoint(kind: ProviderType, raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn parse(bytes: &[u8]) -> Result<Vec<AiProfile>, String> {
-    // Do not include serde errors: a malformed or unknown field may contain a secret.
-    let mut file: ProfilesFile = serde_json::from_slice(bytes)
-        .map_err(|_| "Invalid ai-profiles.json schema; API keys are not config fields.")?;
-    if file.profiles.len() > MAX_PROFILES {
+pub fn validate_and_canonicalize(profiles: &mut [AiProfile]) -> Result<(), String> {
+    if profiles.len() > MAX_PROFILES {
         return Err("Too many AI profiles (maximum 64).".into());
     }
     let mut ids = HashSet::new();
-    for profile in &mut file.profiles {
+    for profile in profiles {
         if !valid_id(&profile.id) || !ids.insert(profile.id.clone()) {
             return Err("Invalid or duplicate profile id.".into());
         }
@@ -171,7 +170,49 @@ fn parse(bytes: &[u8]) -> Result<Vec<AiProfile>, String> {
         }
         profile.base_url = canonical_endpoint(profile.provider_type, &profile.base_url)?;
     }
+    Ok(())
+}
+
+fn parse(bytes: &[u8]) -> Result<Vec<AiProfile>, String> {
+    // Do not include serde errors: a malformed or unknown field may contain a secret.
+    let mut file: ProfilesFile = serde_json::from_slice(bytes)
+        .map_err(|_| "Invalid ai-profiles.json schema; API keys are not config fields.")?;
+    validate_and_canonicalize(&mut file.profiles)?;
     Ok(file.profiles)
+}
+
+pub fn save_profiles(state_dir: &Path, profiles: &[AiProfile]) -> Result<Vec<AiProfile>, String> {
+    let mut clean = profiles.to_vec();
+    validate_and_canonicalize(&mut clean)?;
+    crate::storage::check_directory(state_dir, true).map_err(|_| {
+        "Invalid profile directory (not a directory, symlink, or traversal).".to_owned()
+    })?;
+    let path = state_dir.join(CONFIG);
+    crate::storage::check_file(&path)
+        .map_err(|_| "ai-profiles.json must be a regular file.".to_owned())?;
+    let bytes = serde_json::to_vec_pretty(&ProfilesFile {
+        profiles: clean.clone(),
+    })
+    .map_err(|_| "Cannot serialize AI profiles.")?;
+    if bytes.len() as u64 + 1 > MAX_CONFIG_BYTES {
+        return Err("ai-profiles.json exceeds 128 KiB.".into());
+    }
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path = state_dir.join(format!(".ai-profiles-{}-{seq}.tmp", std::process::id()));
+    let mut temp = crate::storage::create_private_file(&temp_path)
+        .map_err(|_| "Cannot write temporary ai-profiles.json.")?;
+    let write = (|| -> std::io::Result<()> {
+        temp.write_all(&bytes)?;
+        temp.write_all(b"\n")?;
+        temp.sync_all()?;
+        drop(temp);
+        fs::rename(&temp_path, &path)
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(&temp_path);
+        return Err("Cannot save ai-profiles.json.".into());
+    }
+    Ok(clean)
 }
 
 pub fn load_profiles(state_dir: &Path) -> Result<Vec<AiProfile>, String> {
@@ -316,6 +357,40 @@ fn read_key(p: &AiProfile, store: &impl SecretStore) -> Result<Option<String>, S
 /// Call from a Rust background worker only, never on a webview IPC key request.
 pub fn get_key(p: &AiProfile) -> Result<Option<String>, String> {
     read_key(p, &NativeStore)
+}
+
+pub fn requires_key(p: &AiProfile) -> bool {
+    if p.provider_type == ProviderType::Ollama {
+        return false;
+    }
+    let Ok(base) = canonical_endpoint(p.provider_type, &p.base_url) else {
+        return true;
+    };
+    if base.starts_with("http:") {
+        return false;
+    }
+    !(p.provider_type == ProviderType::OpenAiCompat
+        && Url::parse(&base).is_ok_and(|u| loopback(&u)))
+}
+
+pub fn has_key(p: &AiProfile) -> bool {
+    let Ok(scope) = CredentialScope::new(p) else {
+        return false;
+    };
+    matches!(NativeStore.read(&scope), Ok(Some(key)) if valid_secret(&key))
+}
+
+pub fn set_key(p: &AiProfile, key: &str) -> Result<(), String> {
+    let scope = CredentialScope::new(p)?;
+    if !valid_secret(key) {
+        return Err("Invalid key; nothing saved.".into());
+    }
+    NativeStore.write(&scope, key)
+}
+
+pub fn delete_key(p: &AiProfile) -> Result<(), String> {
+    let scope = CredentialScope::new(p)?;
+    NativeStore.delete(&scope)
 }
 
 /// `args` excludes the binary name. Never accept a key via CLI arguments/pipes.
@@ -590,6 +665,20 @@ mod tests {
             assert!(load_profiles(&dir).is_err());
             fs::remove_file(&conf).unwrap();
         }
-        fs::remove_dir(&dir).unwrap();
+        let saved = save_profiles(&dir, &[local_default(), profile()]).unwrap();
+        assert_eq!(load_profiles(&dir).unwrap(), saved);
+        assert!(!requires_key(&local_default()));
+        assert!(requires_key(&profile()));
+        assert!(
+            save_profiles(
+                &dir,
+                &[AiProfile {
+                    id: "../bad".into(),
+                    ..profile()
+                }]
+            )
+            .is_err()
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

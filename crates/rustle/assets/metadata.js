@@ -7,9 +7,28 @@
     state = { key: '', icon: '', run: 0 };
     Object.defineProperty(window, stateKey, { value: state });
   }
-  const raw = document.querySelector('link[rel~="icon"][href]')?.href || '';
   const limit = 65536;
-  if (raw !== state.key && raw.length <= limit) {
+  // A site may list a CDN or SVG icon before the local raster version.
+  // Pick a single declared candidate. Never probe other hosts or guess URLs.
+  const icons = document.querySelectorAll('link[rel~="icon" i][href],link[rel~="apple-touch-icon" i][href]');
+  let raw = '';
+  for (let i = 0; i < Math.min(icons.length, 16); i++) {
+    const link = icons[i];
+    if (!link.href || link.href.length > limit || link.type?.toLowerCase() === 'image/svg+xml') continue;
+    try {
+      const u = new URL(link.href, location.href);
+      if (u.protocol === 'data:' && /^data:image\/(png|jpeg|gif|webp);base64,/i.test(u.href)) {
+        raw = u.href;
+        break;
+      }
+      if ((u.protocol === 'https:' || u.protocol === 'http:') && u.origin === location.origin
+          && !u.username && !u.password && !/\.svgz?$/i.test(u.pathname)) {
+        raw = u.href;
+        break;
+      }
+    } catch (_) {}
+  }
+  if (raw !== state.key) {
     state.key = raw;
     state.icon = '';
     const run = ++state.run;
@@ -25,7 +44,7 @@
         try {
           const res = await fetch(src.href, {mode:'same-origin', redirect:'error', credentials:'same-origin', signal:ctl.signal});
           const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-          if (!res.ok || !/^image\/(png|jpeg|gif|webp)$/.test(type || '') || !res.body) { ctl.abort(); return; }
+          if (!res.ok || !/^image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon)$/.test(type || '') || !res.body) { ctl.abort(); return; }
           const reader = res.body.getReader();
           const parts = [];
           let size = 0;
@@ -38,7 +57,10 @@
               parts.push(String.fromCharCode(...value.subarray(j,j+4096)));
             }
           }
-          image = 'data:' + type + ';base64,' + btoa(parts.join(''));
+          const bytes = parts.join('');
+          const ico = type === 'image/x-icon' || type === 'image/vnd.microsoft.icon';
+          if (ico && (bytes.length < 22 || !bytes.startsWith('\x00\x00\x01\x00'))) return;
+          image = 'data:' + (ico ? 'image/x-icon' : type) + ';base64,' + btoa(bytes);
         } finally {
           clearTimeout(timer);
         }

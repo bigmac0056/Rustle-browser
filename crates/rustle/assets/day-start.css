@@ -1,0 +1,74 @@
+/* Day skins use the photograph itself as the source for the frosted surfaces. */
+body[data-surface] {
+  color-scheme:light; color:#202329; --accent:#385874; --border:#26364933;
+  --surface-solid:#f5f6fa; --tint:rgba(255,255,255,.48);
+  --rim:inset 0 1px 0 #fffffff0,inset 0 -1px 0 #ffffff40,0 1px 2px #34415516,0 8px 24px #34415514;
+}
+body[data-skin="tokyo"] { --accent:#b12f40; --tint:rgba(255,255,255,.64); }
+body[data-wallpaper="porcelain"] #wallpaper { background-color:#eae8ea; }
+body[data-wallpaper="tokyo"] #wallpaper { background-color:#a4c7de; background-position:41% center; }
+body[data-wallpaper="porcelain"] #dim-layer { background:var(--dim); opacity:.65; }
+body[data-wallpaper="tokyo"] #dim-layer { background:var(--dim); }
+body[data-surface] :is(#search-form,.tile-box,#open-customize,#clock-widget) {
+  color:#202329; border:1px solid #ffffffad;
+  background:linear-gradient(145deg,#ffffff5c,#ffffff08 55%,#fff3),var(--tint);
+  box-shadow:var(--rim);
+  -webkit-backdrop-filter:blur(17px) saturate(140%); backdrop-filter:blur(17px) saturate(140%);
+}
+body .brand-row { gap:8px; }
+body .brand-name { font-size:17px; font-weight:610; letter-spacing:-.035em; }
+body .leaf-mark { width:22px; height:22px; filter:none; }
+body[data-surface] :is(.brand-name,.tile-label) { color:white; text-shadow:0 1px 4px #06142caa,0 1px 12px #0008; }
+body:is([data-wallpaper="white"],[data-wallpaper="porcelain"]) :is(.brand-name,.tile-label) {
+  color:#24262c; text-shadow:0 1px 5px white,0 0 10px white;
+}
+body[data-skin="tokyo"] .brand-row::after {
+  content:"ブラウザ"; border-left:1px solid #fff8; margin-left:4px; padding-left:11px;
+  font-size:12px; letter-spacing:.13em; color:white; text-shadow:0 1px 4px #142133c9;
+}
+body[data-skin="tokyo"][data-wallpaper="white"] .brand-row::after {
+  color:#24262c; text-shadow:none; border-color:#24262c45;
+}
+body[data-wallpaper="tokyo"] #stage::after {
+  content:"東京　／　新宿"; position:fixed; left:24px; bottom:26px; color:white;
+  font-weight:550; font-size:12px; letter-spacing:.1em; text-shadow:0 1px 5px #000;
+}
+body[data-surface] #clock-widget { border-radius:.42em; padding:.23em .4em .26em; text-shadow:none; }
+body #clock-time { font-weight:285; letter-spacing:-.057em; line-height:1.04; }
+body #clock-date { font-size:clamp(12px,.18em,18px); letter-spacing:-.012em; font-weight:520; }
+body[data-skin="tokyo"] #clock-date::before {
+  content:""; display:inline-block; height:.6em; width:.6em; margin-right:.55em; border-radius:50%; background:#cd3748;
+}
+body[data-skin="tokyo"] #clock-time { font-weight:355; }
+body[data-clock-style="board"] #clock-widget { background:#171c26e8; color:white; border-radius:.23em; }
+body[data-clock-style="contour"] #clock-widget { background:#ffffff42; border:1px solid white; }
+body[data-clock-style="orbit"] #clock-widget { border-radius:1em; }
+body[data-surface] #search-form { border-radius:40px; padding:7px 8px 7px 16px; gap:13px; background-color:#ffffffb0; }
+body[data-surface] #search-form:focus-within { background-color:#ffffffeb; box-shadow:var(--rim),0 0 0 2px var(--accent); }
+body #search-input { color:#191c22; }
+body #search-input::placeholder { color:#585961; }
+body #engine-btn { font-weight:560; font-size:13px; padding-right:14px; }
+body #search-go { background:var(--accent); color:white; border-radius:50%; width:38px; height:38px; flex:none; }
+body #search-go:hover { background:#252831; }
+body .tile-box { border-radius:30%; }
+body .tile-label { font-size:calc(11px * var(--scale)); font-weight:600; }
+body .tile:hover .tile-box,body #open-customize:hover { background-color:#fff; }
+.tile-box [stroke="white"] { stroke:#22252b; }
+.tile-box text[fill="white"] { fill:#22252b; }
+body #open-customize { border-radius:32px; padding:9px 14px; font-weight:500; }
+@media (max-width:460px) {
+  body[data-surface] #search-form { padding-inline:12px 6px; gap:8px; }
+  body #engine-btn { padding-right:9px; }
+  body #tiles { gap:8px; }
+  body .tile { width:calc(66px * var(--scale)); }
+}
+@media(max-height:390px) { body[data-skin="tokyo"][data-wallpaper="white"] .brand-row::after {
+  color:#24262c; text-shadow:none; border-color:#24262c45;
+}
+body[data-wallpaper="tokyo"] #stage::after { display:none; } }
+@media (prefers-reduced-transparency:reduce) {
+  body[data-surface] :is(#search-form,.tile-box,#open-customize,#clock-widget) {
+    background:#fafafa !important; -webkit-backdrop-filter:none; backdrop-filter:none;
+  }
+  body[data-clock-style="board"] #clock-widget { background:#171c26 !important; }
+}

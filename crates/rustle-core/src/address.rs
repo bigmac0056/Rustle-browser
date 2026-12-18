@@ -90,8 +90,36 @@ fn explicit_file(s: &str, rest: &str) -> Result<Url, AddressError> {
     Ok(u)
 }
 
-fn search(s: &str) -> Url {
-    let mut url = Url::parse("https://duckduckgo.com/").expect("static search endpoint");
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchEngine {
+    #[default]
+    DuckDuckGo,
+    Google,
+}
+
+impl SearchEngine {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "duckduckgo" => Some(Self::DuckDuckGo),
+            "google" => Some(Self::Google),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "duckduckgo",
+            Self::Google => "google",
+        }
+    }
+}
+
+fn search(s: &str, engine: SearchEngine) -> Url {
+    let endpoint = match engine {
+        SearchEngine::DuckDuckGo => "https://duckduckgo.com/",
+        SearchEngine::Google => "https://www.google.com/search",
+    };
+    let mut url = Url::parse(endpoint).expect("static search endpoint");
     url.query_pairs_mut().append_pair("q", s);
     url
 }
@@ -99,6 +127,11 @@ fn search(s: &str) -> Url {
 /// Parse **user-entered** input. Do not use this to authorize page navigation.
 /// Explicit HTTP(S) wins; bare DNS/IP defaults to HTTPS except loopback; words become a search.
 pub fn parse_address(input: &str) -> Result<Url, AddressError> {
+    parse_address_with_engine(input, SearchEngine::default())
+}
+
+/// Only free text uses the chosen provider. Never rewrite a URL the user entered.
+pub fn parse_address_with_engine(input: &str, engine: SearchEngine) -> Result<Url, AddressError> {
     if input.len() > 16_384 || input.chars().any(invisible) {
         return Err(AddressError::Invalid);
     }
@@ -148,7 +181,7 @@ pub fn parse_address(input: &str) -> Result<Url, AddressError> {
     if s.contains('/') {
         return Err(AddressError::LocalPath);
     }
-    Ok(search(s))
+    Ok(search(s, engine))
 }
 
 fn windows_reserved(name: &str) -> bool {
@@ -246,6 +279,29 @@ mod tests {
         ] {
             assert_eq!(parse_address(input).unwrap().as_str(), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn address_bar_respects_the_provider_only_for_queries() {
+        let google = SearchEngine::Google;
+        let q = "Rust + мир & q=#雪";
+        let url = parse_address_with_engine(q, google).unwrap();
+        assert_eq!(url.host_str(), Some("www.google.com"));
+        assert_eq!(url.path(), "/search");
+        assert_eq!(
+            url.query_pairs().collect::<Vec<_>>(),
+            vec![("q".into(), q.into())]
+        );
+        for raw in [
+            "https://duckduckgo.com/?q=test",
+            "example.org",
+            "localhost:8080",
+            "file:///tmp/test",
+        ] {
+            assert_eq!(parse_address_with_engine(raw, google), parse_address(raw));
+        }
+        assert!(parse_address_with_engine("javascript:alert(1)", google).is_err());
+        assert_eq!(SearchEngine::from_name("https://example.org"), None);
     }
 
     #[test]

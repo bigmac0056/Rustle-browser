@@ -24,6 +24,7 @@ mod smoke;
 mod storage;
 mod tabs;
 mod view;
+mod wallpaper;
 
 use app::{App, Launch};
 use native_ui::Action;
@@ -43,6 +44,9 @@ use tao::{
 type AppResult<T> = Result<T, Box<dyn Error>>;
 enum Message {
     Shell(String),
+    Appearance(tabs::ViewKey),
+    SearchChoice(ViewKey, rustle_core::SearchEngine),
+    Wallpaper(Option<Vec<u8>>),
     AiShell(String),
     LibraryIo(u64, app::library::IoResult),
     AiCaptured(u64, String),
@@ -61,6 +65,9 @@ enum Message {
     NativeFrom(ViewKey, Action),
     Popup(ViewKey, String),
     Page(ViewKey, bool, String),
+    #[cfg(target_os = "macos")]
+    StartPainted(ViewKey),
+    StartChecked(Instant, bool),
     Title(ViewKey),
     DownloadChanged(ViewKey),
     FindResult(ViewKey, u64, String),
@@ -185,12 +192,21 @@ fn run() -> AppResult<()> {
     } else {
         LogicalSize::new(920., 580.)
     };
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title("Rustle")
         .with_inner_size(size)
         .with_min_inner_size(LogicalSize::new(320., 220.))
-        .with_focused(!testing || memory_test)
-        .build(&event_loop)?;
+        .with_focused(!testing || memory_test);
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder
+            .with_title_hidden(true)
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
+            .with_traffic_light_inset(app::MAC_BUTTONS)
+    };
+    let window = builder.build(&event_loop)?;
     let mut app = App::new(
         window,
         proxy.clone(),
@@ -262,7 +278,7 @@ fn run() -> AppResult<()> {
                 Event::WindowEvent {
                     event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                     ..
-                } => app.resize()?,
+                } => app.window_resized()?,
                 Event::UserEvent(m) => {
                     if let Err(e) = app.message(&m) {
                         if testing {
@@ -270,6 +286,10 @@ fn run() -> AppResult<()> {
                         }
                         log_app_error(&app, e.as_ref());
                         let _ = app.status("Не удалось выполнить действие");
+                    }
+                    if app.exit_requested {
+                        *flow = ControlFlow::Exit;
+                        return Ok(());
                     }
                     if let Some(r) = &mut memory {
                         r.page(&m, &app);
@@ -305,7 +325,7 @@ fn run() -> AppResult<()> {
                         *flow = ControlFlow::Exit;
                     }
                     if let Some(c) = &mut smoke
-                        && c.handle(&m, &app, app.shell_ready)?
+                        && c.handle(&m, &mut app)?
                     {
                         if release_test {
                             println!("PASS release smoke");

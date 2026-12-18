@@ -18,7 +18,7 @@ pub const MAX_BOOKMARKS: usize = 5_000;
 pub const MAX_HISTORY: usize = 10_000;
 const MAX_IMPORT_ROWS: usize = 10_000;
 const MAX_RECORD_URL_BYTES: usize = 4_096;
-const MAX_CONFIG_BYTES: u64 = 16_384;
+const MAX_CONFIG_BYTES: u64 = 32_768;
 const MAX_TIMEOUT: u64 = 86_400;
 const MAX_SCROLL: f64 = 10_000_000.0;
 const MAX_URL_BYTES: usize = 16_384;
@@ -66,12 +66,331 @@ const STAGE5_SCHEMA: &str = "
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartTile {
+    pub title: String,
+    pub url: String,
+}
+
+// EVA and the standard palettes share the original user's wallpaper slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skin {
+    Classic,
+    Porcelain,
+    Tokyo,
+    Night,
+    Edge,
+}
+
+impl Skin {
+    const ALL: [Self; 5] = [
+        Self::Classic,
+        Self::Porcelain,
+        Self::Tokyo,
+        Self::Night,
+        Self::Edge,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Porcelain => "porcelain",
+            Self::Tokyo => "tokyo",
+            Self::Night => "night",
+            Self::Edge => "edge",
+        }
+    }
+
+    pub fn neon(self) -> bool {
+        matches!(self, Self::Night | Self::Edge)
+    }
+
+    pub fn default_wallpaper(self) -> &'static str {
+        if self == Self::Classic {
+            "eva"
+        } else {
+            self.name()
+        }
+    }
+
+    fn wallpaper(self, value: &Value) -> Option<&'static str> {
+        let w = StartPageConfig::normalized_wallpaper(value.as_str()?)?;
+        (!Self::ALL.into_iter().any(|skin| skin.name() == w) || self.name() == w).then_some(w)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartPageConfig {
+    pub eva: bool,
+    pub skin: Skin,
+    wallpapers: [&'static str; Skin::ALL.len()],
+    pub clock_visible: bool,
+    pub clock_style: String,
+    pub clock_size: u16,
+    pub clock_date: bool,
+    pub clock_seconds: bool,
+    pub clock_12h: bool,
+    pub search_engine: String,
+    pub scale_percent: u16,
+    pub dim_percent: u8,
+    pub tiles: Vec<StartTile>,
+}
+
+impl Default for StartPageConfig {
+    fn default() -> Self {
+        Self {
+            eva: true,
+            skin: Skin::Classic,
+            wallpapers: Skin::ALL.map(Skin::default_wallpaper),
+            clock_visible: true,
+            clock_style: "glass".into(),
+            clock_size: 100,
+            clock_date: true,
+            clock_seconds: false,
+            clock_12h: false,
+            search_engine: "duckduckgo".into(),
+            scale_percent: 100,
+            dim_percent: 10,
+            tiles: vec![
+                StartTile {
+                    title: "YouTube".into(),
+                    url: "https://www.youtube.com/".into(),
+                },
+                StartTile {
+                    title: "GitHub".into(),
+                    url: "https://github.com/".into(),
+                },
+                StartTile {
+                    title: "Wikipedia".into(),
+                    url: "https://ru.wikipedia.org/".into(),
+                },
+                StartTile {
+                    title: "DuckDuckGo".into(),
+                    url: "https://duckduckgo.com/".into(),
+                },
+                StartTile {
+                    title: "Rust".into(),
+                    url: "https://www.rust-lang.org/".into(),
+                },
+            ],
+        }
+    }
+}
+
+impl StartPageConfig {
+    pub fn normalized_wallpaper(value: &str) -> Option<&'static str> {
+        match value {
+            "sakura" => Some("sakura"),
+            "mountains" => Some("mountains"),
+            "forest" => Some("forest"),
+            "minimal" => Some("minimal"),
+            "white" => Some("white"),
+            "circuit" => Some("circuit"),
+            "porcelain" => Some("porcelain"),
+            "tokyo" => Some("tokyo"),
+            "night" => Some("night"),
+            "edge" => Some("edge"),
+            "eva" => Some("eva"),
+            "custom" => Some("custom"),
+            _ => None,
+        }
+    }
+
+    pub fn normalized_clock_style(value: &str) -> Option<&'static str> {
+        match value {
+            "orbit" => Some("orbit"),
+            "glass" => Some("glass"),
+            "board" => Some("board"),
+            "contour" => Some("contour"),
+            _ => None,
+        }
+    }
+
+    pub fn normalized_search_engine(value: &str) -> Option<&'static str> {
+        rustle_core::SearchEngine::from_name(value).map(|engine| engine.name())
+    }
+
+    pub fn clean_tile(title: &str, raw_url: &str) -> Option<StartTile> {
+        if raw_url.len() > 512 || raw_url.chars().any(char::is_control) {
+            return None;
+        }
+        let u = Url::parse(raw_url.trim()).ok()?;
+        if !matches!(u.scheme(), "http" | "https")
+            || u.host().is_none()
+            || !u.username().is_empty()
+            || u.password().is_some()
+        {
+            return None;
+        }
+        let clean_title: String = title
+            .trim()
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            .take(40)
+            .collect();
+        let final_title = if clean_title.is_empty() {
+            u.host_str()?.chars().take(40).collect()
+        } else {
+            clean_title
+        };
+        Some(StartTile {
+            title: final_title,
+            url: u.into(),
+        })
+    }
+
+    pub fn wallpaper(&self) -> &'static str {
+        self.wallpapers[self.skin as usize]
+    }
+
+    pub fn reset_wallpaper(&mut self) {
+        self.wallpapers[self.skin as usize] = self.skin.default_wallpaper();
+    }
+
+    // Inactive slots and the old Sakuga format are disk-only.
+    fn restore(&mut self, sp: &Value) {
+        if sp.get("skin").is_none() {
+            let old = sp["sakuga"] == true;
+            let inactive = if old { Skin::Classic } else { Skin::Porcelain };
+            if let Some(w) = inactive.wallpaper(&sp["other_wallpaper"]) {
+                self.wallpapers[inactive as usize] = w;
+            }
+            if old {
+                let mut migrated = sp.clone();
+                migrated["skin"] = json!("porcelain");
+                self.merge_from_json(&migrated);
+                return;
+            }
+        }
+        for skin in Skin::ALL {
+            if let Some(w) = skin.wallpaper(&sp["wallpapers"][skin.name()]) {
+                self.wallpapers[skin as usize] = w;
+            }
+        }
+        self.merge_from_json(sp);
+    }
+
+    pub fn merge_from_json(&mut self, value: &Value) {
+        let eva = value.get("eva").and_then(Value::as_bool);
+        if let Some(skin) = Skin::ALL.into_iter().find(|s| value["skin"] == s.name()) {
+            self.skin = skin;
+        } else if eva.is_some() {
+            self.skin = Skin::Classic;
+        }
+        self.eva = self.skin == Skin::Classic && eva.unwrap_or(self.eva);
+        if let Some(w) = self.skin.wallpaper(&value["wallpaper"]) {
+            self.wallpapers[self.skin as usize] = w;
+        }
+        if let Some(v) = value.get("clock_visible").and_then(Value::as_bool) {
+            self.clock_visible = v;
+        }
+        if let Some(s) = value
+            .get("clock_style")
+            .and_then(Value::as_str)
+            .and_then(Self::normalized_clock_style)
+        {
+            self.clock_style = s.to_owned();
+        }
+        if let Some(v) = value.get("clock_date").and_then(Value::as_bool) {
+            self.clock_date = v;
+        }
+        if let Some(v) = value.get("clock_seconds").and_then(Value::as_bool) {
+            self.clock_seconds = v;
+        }
+        if let Some(v) = value.get("clock_12h").and_then(Value::as_bool) {
+            self.clock_12h = v;
+        }
+        if let Some(e) = value
+            .get("search_engine")
+            .and_then(Value::as_str)
+            .and_then(Self::normalized_search_engine)
+        {
+            self.search_engine = e.to_owned();
+        }
+        if let Some(size) = value.get("clock_size").and_then(Value::as_u64) {
+            self.clock_size = size.clamp(60, 180) as u16;
+        }
+        if let Some(s) = value.get("scale_percent").and_then(Value::as_u64) {
+            self.scale_percent = s.clamp(80, 130) as u16;
+        }
+        if let Some(d) = value.get("dim_percent").and_then(Value::as_u64) {
+            self.dim_percent = d.clamp(0, 80) as u8;
+        }
+        if let Some(arr) = value.get("tiles").and_then(Value::as_array) {
+            let mut parsed = Vec::new();
+            for item in arr.iter().take(12) {
+                let Some(t) = item.get("title").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(u) = item.get("url").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Some(tile) = Self::clean_tile(t, u) {
+                    parsed.push(tile);
+                }
+            }
+            self.tiles = parsed;
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "wallpaper": self.wallpaper(),
+            "eva": self.eva,
+            "skin": self.skin.name(),
+            "clock_visible": self.clock_visible,
+            "clock_style": self.clock_style,
+            "clock_size": self.clock_size,
+            "clock_date": self.clock_date,
+            "clock_seconds": self.clock_seconds,
+            "clock_12h": self.clock_12h,
+            "search_engine": self.search_engine,
+            "scale_percent": self.scale_percent,
+            "dim_percent": self.dim_percent,
+            "tiles": self.tiles.iter().map(|t| json!({"title": t.title, "url": t.url})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+// Only the trusted toolbar receives these preferences. Never include them in
+// the start page JSON sent to a content renderer.
+pub fn toolbar_preferences(value: &Value) -> Option<Value> {
+    let keys = ["site", "shield", "library", "downloads", "ai"];
+    let order = value["order"].as_array()?;
+    if order.len() != keys.len()
+        || !keys
+            .iter()
+            .all(|key| order.iter().any(|v| v.as_str() == Some(key)))
+    {
+        return None;
+    }
+    let mut hidden = json!({});
+    for key in keys {
+        hidden[key] = json!(value["hidden"][key].as_bool().unwrap_or(false));
+    }
+    let theme = value["theme"]
+        .as_str()
+        .filter(|v| matches!(*v, "system" | "dark" | "light"))?;
+    let density = value["density"]
+        .as_str()
+        .filter(|v| matches!(*v, "compact" | "comfortable"))?;
+    let accent = value["accent"]
+        .as_str()
+        .filter(|v| matches!(*v, "pine" | "slate" | "copper"))?;
+    Some(json!({"theme":theme,"density":density,"accent":accent,"order":order,"hidden":hidden}))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub inactivity_seconds: u64,
     pub placement: TabPlacement,
     pub adblock_network: bool,
     pub adblock_cosmetic: bool,
     pub adblock_scriptlets: bool,
+    pub adblock_youtube: bool,
+    pub start_page: StartPageConfig,
+    pub toolbar: Option<Value>,
 }
 
 impl Default for Config {
@@ -82,6 +401,9 @@ impl Default for Config {
             adblock_network: true,
             adblock_cosmetic: true,
             adblock_scriptlets: false,
+            adblock_youtube: true,
+            start_page: StartPageConfig::default(),
+            toolbar: None,
         }
     }
 }
@@ -109,6 +431,10 @@ impl Config {
             return Self::default();
         };
         let default = Self::default();
+        let mut start_page = default.start_page.clone();
+        if let Some(sp) = value.get("start_page") {
+            start_page.restore(sp);
+        }
         Self {
             inactivity_seconds: value
                 .get("inactivity_seconds")
@@ -128,39 +454,57 @@ impl Config {
                 .get("adblock_cosmetic")
                 .and_then(Value::as_bool)
                 .unwrap_or(default.adblock_cosmetic),
+            adblock_youtube: value
+                .get("adblock_youtube")
+                .and_then(Value::as_bool)
+                .unwrap_or(default.adblock_youtube),
             adblock_scriptlets: value
                 .get("adblock_scriptlets")
                 .and_then(Value::as_bool)
                 .unwrap_or(default.adblock_scriptlets),
+            start_page,
+            toolbar: toolbar_preferences(&value["toolbar"]),
         }
     }
 
     pub fn save(&self, project_local_dir: &Path) -> io::Result<()> {
-        check_directory(project_local_dir, true)?;
-        let path = project_local_dir.join(CONFIG_FILE);
-        check_file(&path)?;
-        let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp_path = project_local_dir.join(format!(".config-{}-{seq}.tmp", std::process::id()));
-        let mut temp = create_private_file(&temp_path)?;
+        let mut start_page = self.start_page.to_json();
+        for skin in Skin::ALL {
+            start_page["wallpapers"][skin.name()] =
+                json!(self.start_page.wallpapers[skin as usize]);
+        }
         let value = json!({
             "inactivity_seconds": self.inactivity_seconds.min(MAX_TIMEOUT),
             "placement": self.placement.as_str(),
             "adblock_network": self.adblock_network,
             "adblock_cosmetic": self.adblock_cosmetic,
             "adblock_scriptlets": self.adblock_scriptlets,
+            "adblock_youtube": self.adblock_youtube,
+            "start_page": start_page,
+            "toolbar": self.toolbar,
         });
-        let write = (|| -> io::Result<()> {
-            serde_json::to_writer_pretty(&mut temp, &value).map_err(io::Error::other)?;
-            temp.write_all(b"\n")?;
-            temp.sync_all()?;
-            drop(temp);
-            fs::rename(&temp_path, &path)
-        })();
-        if write.is_err() {
-            let _ = fs::remove_file(temp_path);
-        }
-        write
+        let mut bytes = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        save_private(project_local_dir, CONFIG_FILE, &bytes)
     }
+}
+pub(crate) fn save_private(project_local_dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    check_directory(project_local_dir, true)?;
+    let path = project_local_dir.join(name);
+    check_file(&path)?;
+    let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = project_local_dir.join(format!(".{name}-{}-{seq}.tmp", std::process::id()));
+    let mut temp = create_private_file(&temp_path)?;
+    let write = (|| -> io::Result<()> {
+        temp.write_all(bytes)?;
+        temp.sync_all()?;
+        drop(temp);
+        fs::rename(&temp_path, &path)
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(temp_path);
+    }
+    write
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -896,7 +1240,7 @@ pub(crate) fn check_directory(path: &Path, create: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn check_file(path: &Path) -> io::Result<()> {
+pub(crate) fn check_file(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -908,7 +1252,7 @@ fn check_file(path: &Path) -> io::Result<()> {
     }
 }
 
-fn create_private_file(path: &Path) -> io::Result<File> {
+pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1184,6 +1528,128 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_roundtrip_filters_unknown_controls() {
+        let profile = TestProfile::new();
+        let mut input = json!({"theme":"light","density":"compact","accent":"slate",
+            "hidden":{"ai":true,"unknown":true},"order":["site","shield","ai","library","downloads"]});
+        let config = Config {
+            toolbar: toolbar_preferences(&input),
+            ..Config::default()
+        };
+        config.save(&profile.0).unwrap();
+        let saved = Config::load(&profile.0).toolbar.unwrap();
+        assert_eq!(saved["hidden"]["ai"], true);
+        assert!(saved["hidden"].get("unknown").is_none());
+        assert_eq!(saved["order"], input["order"]);
+        input["order"][1] = json!("ai");
+        assert!(toolbar_preferences(&input).is_none());
+    }
+
+    #[test]
+    fn search_choice_survives_theme_change_and_relaunch() {
+        let profile = TestProfile::new();
+        let mut cfg = Config::default();
+        for engine in ["google", "duckduckgo"] {
+            cfg.start_page
+                .merge_from_json(&json!({"search_engine":engine}));
+            cfg.start_page.merge_from_json(
+                &json!({"skin":"night","search_engine":"https://invalid.example"}),
+            );
+            cfg.save(&profile.0).unwrap();
+            cfg = Config::load(&profile.0);
+            assert_eq!(cfg.start_page.search_engine, engine);
+        }
+    }
+
+    #[test]
+    fn neon_wallpapers_restore_independently() {
+        let profile = TestProfile::new();
+        let mut cfg = Config::default();
+        for (skin, wall) in [(Skin::Night, "white"), (Skin::Edge, "forest")] {
+            cfg.start_page.merge_from_json(&json!({"skin":skin.name()}));
+            assert_eq!(cfg.start_page.wallpaper(), skin.name());
+            cfg.start_page.merge_from_json(&json!({"wallpaper":wall}));
+        }
+        cfg.save(&profile.0).unwrap();
+        let mut sp = Config::load(&profile.0).start_page;
+        assert_eq!(sp.wallpaper(), "forest");
+        sp.merge_from_json(&json!({"skin":"night","wallpaper":"edge"}));
+        assert_eq!(sp.wallpaper(), "white");
+        assert!(!sp.eva);
+        assert_ne!(
+            crate::wallpaper::file(Skin::Night),
+            crate::wallpaper::file(Skin::Edge)
+        );
+    }
+
+    #[test]
+    fn restore_sakuga_and_keep_three_wallpapers_separate() {
+        let profile = TestProfile::new();
+        let mut cfg = Config::from_bytes(br#"{"start_page":{"eva":false,"sakuga":true,"wallpaper":"custom","other_wallpaper":"circuit"}}"#);
+        assert_eq!(cfg.start_page.skin, Skin::Porcelain);
+        assert_eq!(cfg.start_page.wallpaper(), "custom");
+        cfg.start_page
+            .merge_from_json(&json!({"skin":"tokyo","wallpapers":{"classic":"white"}}));
+        assert_eq!(cfg.start_page.wallpaper(), "tokyo");
+        cfg.start_page
+            .merge_from_json(&json!({"wallpaper":"forest"}));
+        cfg.save(&profile.0).unwrap();
+        let mut sp = Config::load(&profile.0).start_page;
+        assert_eq!(sp.wallpaper(), "forest");
+        assert!(!sp.eva);
+        assert!(sp.to_json().get("wallpapers").is_none());
+        sp.merge_from_json(&json!({"eva":true,"wallpaper":"porcelain"}));
+        assert_eq!(sp.wallpaper(), "circuit");
+        sp.merge_from_json(&json!({"skin":"porcelain"}));
+        assert_eq!(sp.wallpaper(), "custom");
+        sp.merge_from_json(&json!({"skin":"invalid"}));
+        assert_eq!(sp.skin, Skin::Porcelain);
+        let legacy = Config::from_bytes(
+            br#"{"start_page":{"eva":false,"sakuga":true,"wallpaper":"manga"}}"#,
+        );
+        assert_eq!(legacy.start_page.wallpaper(), "porcelain");
+        let mut classic = Config::from_bytes(
+            br#"{"start_page":{"eva":true,"sakuga":false,"wallpaper":"forest","other_wallpaper":"custom"}}"#,
+        );
+        assert!(classic.start_page.eva);
+        assert_eq!(classic.start_page.wallpaper(), "forest");
+        classic
+            .start_page
+            .merge_from_json(&json!({"skin":"porcelain"}));
+        assert_eq!(classic.start_page.wallpaper(), "custom");
+        assert!(!classic.start_page.eva);
+    }
+
+    #[test]
+    fn custom_wallpaper_roundtrip_stays_separate_from_settings() {
+        let profile = TestProfile::new();
+        let mut cfg = Config::default();
+        cfg.start_page
+            .merge_from_json(&json!({"eva":true,"wallpaper":"custom"}));
+        cfg.start_page
+            .merge_from_json(&json!({"eva":"off","wallpaper":"file:///invalid"}));
+        cfg.save(&profile.0).unwrap();
+        let photo = include_bytes!("../assets/sakura-small.jpg");
+        save_private(&profile.0, crate::wallpaper::file(Skin::Classic), photo).unwrap();
+        let loaded = Config::load(&profile.0);
+        assert_eq!(loaded.start_page.wallpaper(), "custom");
+        assert!(loaded.start_page.eva);
+        let second = include_bytes!("../assets/forest-small.jpg");
+        save_private(&profile.0, crate::wallpaper::file(Skin::Porcelain), second).unwrap();
+        assert_eq!(
+            crate::wallpaper::saved(&profile.0, Skin::Porcelain).unwrap(),
+            second
+        );
+        assert_eq!(
+            crate::wallpaper::saved(&profile.0, Skin::Classic).unwrap(),
+            photo
+        );
+        assert!(!loaded.start_page.to_json().to_string().contains("base64"));
+        save_private(&profile.0, crate::wallpaper::file(Skin::Classic), b"broken").unwrap();
+        assert!(crate::wallpaper::saved(&profile.0, Skin::Classic).is_none());
+    }
+
+    #[test]
     fn stage_three_profile_migrates_and_allowlist_survives_a_fresh_connection() {
         let profile = TestProfile::new();
         let path = profile.0.join(DB_FILE);
@@ -1349,15 +1815,45 @@ mod tests {
         assert!(config.adblock_network);
         assert!(config.adblock_cosmetic);
         assert!(!config.adblock_scriptlets);
+        assert!(config.adblock_youtube);
+        config.adblock_youtube = false;
         config.adblock_network = false;
         config.adblock_cosmetic = false;
         config.adblock_scriptlets = true;
         config.save(&profile.0).unwrap();
         assert_eq!(Config::load(&profile.0), config);
         let malformed = Config::from_bytes(
-            br#"{"adblock_network":"false","adblock_cosmetic":null,"adblock_scriptlets":1}"#,
+            br#"{"adblock_network":"false","adblock_cosmetic":null,"adblock_scriptlets":1,"adblock_youtube":0}"#,
         );
         assert_eq!(malformed, Config::default());
+        config.start_page.merge_from_json(&json!({
+            "wallpaper": "mountains",
+            "eva": false,
+            "clock_style": "glass",
+            "scale_percent": 999,
+            "clock_size": 999,
+            "dim_percent": 50,
+            "tiles": [
+                {"title": "Good", "url": "https://example.test/"},
+                {"title": "Bad", "url": "javascript:alert(1)"}
+            ]
+        }));
+        assert_eq!(config.start_page.wallpaper(), "mountains");
+        assert!(!config.start_page.eva);
+        assert_eq!(config.start_page.clock_style, "glass");
+        assert_eq!(config.start_page.scale_percent, 130);
+        assert_eq!(config.start_page.clock_size, 180);
+        config.start_page.merge_from_json(&json!({"clock_size": 1}));
+        assert_eq!(config.start_page.clock_size, 60);
+        config
+            .start_page
+            .merge_from_json(&json!({"clock_size": "bad"}));
+        assert_eq!(config.start_page.clock_size, 60);
+        assert_eq!(config.start_page.dim_percent, 50);
+        assert_eq!(config.start_page.tiles.len(), 1);
+        assert_eq!(config.start_page.tiles[0].url, "https://example.test/");
+        config.save(&profile.0).unwrap();
+        assert_eq!(Config::load(&profile.0).start_page, config.start_page);
     }
     #[test]
     fn v1_migration_preserves_legacy_data_and_reopens_fresh_records() {

@@ -1,1 +1,464 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Rustle · Новая страница</title><style>body{background:#f3f4ec;color:#284535;font:16px/1.6 system-ui;margin:10vmin}h1{font:44px Georgia,serif}small{letter-spacing:.15em;color:#52705c}</style></head><body data-surface="content"><small>RUSTLE · НАВИГАЦИЯ</small><h1>Куда отправимся?</h1><p>Введи адрес или поисковый запрос в верхней строке. Поиск по странице: ⌘F на Mac, Ctrl+F на Windows.</p></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-rustle-content'; base-uri 'none'; form-action 'none'">
+<title>Новая вкладка</title>
+<style>
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --accent: #a3eed7;
+  --accent-soft: #a3eed71c;
+  --text: #f8fbfa;
+  --muted: #cedad8;
+  --surface-solid: #192122;
+  --border: #ffffff36;
+  --scale: 1;
+  --clock: 1;
+  --dim: rgba(4,13,19,.1);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; color: var(--text); background: #000;
+  font: 14px/1.45 var(--font-sans); -webkit-font-smoothing: antialiased;
+}
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#wallpaper, #dim-layer { position: fixed; inset: 0; pointer-events: none; background-size: cover; background-position: center; }
+#dim-layer { background: linear-gradient(#08161e45, #07171d33 40%, #04131888), var(--dim); }
+#stage {
+  position: relative; display: flex; min-height: 100vh;
+  padding: 66px 20px 90px; align-items: center; justify-content: center;
+}
+#hub { grid-template-columns: minmax(0, 1fr); width: min(100%,calc(624px * var(--scale))); display: grid; justify-items: center; gap: clamp(18px,4vh,34px); }
+.brand-row { position: absolute; left: 24px; top: 22px; display: flex; align-items: center; gap: 7px; }
+.brand-name { margin: 0; font-size: 16px; font-weight: 580; letter-spacing: -.03em; text-shadow: 0 1px 7px #0008; }
+.leaf-mark { width: 23px; height: 23px; filter: drop-shadow(0 1px 3px #0004); }
+#search-form, .tile-box, #open-customize, #clock-widget {
+  background: #172427d9; border: 1px solid var(--border);
+  box-shadow: 0 5px 18px #02121926,inset 0 1px #ffffff24;
+}
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  #search-form, .tile-box, #open-customize, #clock-widget {
+    background: linear-gradient(125deg,#ffffff18,#ffffff03 60%), #0a171e54;
+    -webkit-backdrop-filter: blur(23px) saturate(155%);
+    backdrop-filter: blur(23px) saturate(155%);
+  }
+}
+#search-form {
+  display: flex; width: 100%; min-width: 0; gap: 10px;
+  padding: 8px 9px 8px 14px; border-radius: 19px; align-items: center;
+}
+#search-form:focus-within { background-color: #10212699; border-color: #d6ffefcf; box-shadow: 0 0 0 3px #abffdd2b; }
+#engine-btn { display: flex; gap: 7px; align-items: center; padding: 5px 10px 5px 0; border-right: 1px solid var(--border); font-size: 12px; }
+#engine-btn::after { content: ""; width: 5px; height: 5px; transform: translateY(-1px) rotate(45deg); border: solid currentColor; border-width: 0 1.5px 1.5px 0; }
+.engine-dot, .engine-dot svg { display: block; width: 24px; height: 24px; }
+#search-input { color: #fff; flex: 1; width: 0; min-width: 0; border: 0; background: transparent; outline: 0; font-size: calc(16px * var(--scale)); }
+#search-input::placeholder { color: #ffffffe0; }
+#search-go { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; background: #ffffff1c; }
+#search-go:hover, .tile:hover .tile-box, #open-customize:hover { background-color: #ffffff32; }
+#tiles { display: flex; max-width: 100%; flex-wrap: wrap; gap: 14px; justify-content: center; }
+.tile { color: inherit; text-decoration: none; display: grid; grid-template-columns: minmax(0,1fr); justify-items: center; gap: 8px; width: calc(78px * var(--scale)); border-radius: 12px; }
+.tile-box { display: grid; place-items: center; border-radius: 17px; width: calc(55px * var(--scale)); aspect-ratio: 1; transition: transform .15s; }
+.tile:hover .tile-box { transform: translateY(-2px); }
+.tile-label { font-size: calc(12px * var(--scale)); font-weight: 550; text-shadow: 0 1px 5px #000; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.tile-badge { font-size: 18px; font-weight: 660; }
+.tile-badge svg { width: calc(29px * var(--scale)); display: block; }
+#clock-widget {
+  display: flex; justify-content: center; align-items: center; gap: .22em; border-radius: .4em;
+  font-size: min(calc(clamp(56px,9vh,94px) * var(--clock)), 16vw);
+  padding: .22em .38em; user-select: none; text-shadow: 0 2px 16px #06101847;
+}
+.clock-text { display: grid; justify-items: center; gap: 7px; }
+#clock-time { font-weight: 340; font-variant-numeric: tabular-nums; letter-spacing: -.025em; line-height: 1; white-space: nowrap; }
+#clock-sec, #period { font-size: .42em; font-weight: 480; letter-spacing: -.025em; }
+#period { margin-left: .25em; }
+#clock-date { font-weight: 530; font-size: clamp(12px, .2em, 19px); text-align: center; }
+body[data-clock-style="board"] #clock-widget { background: #101517eb; border-radius: .18em; font-family: var(--font-mono); }
+body[data-clock-style="board"] #clock-time { font-weight: 650; }
+body[data-clock-style="contour"] #clock-widget { border: 1px solid #fffb; background: #0d151820; }
+body[data-clock-style="orbit"] #clock-widget, body[data-clock-style="contour"] #clock-widget { -webkit-backdrop-filter: none; backdrop-filter: none; }
+body[data-clock-style="orbit"] #clock-widget { background: none; border: 0; box-shadow: none; }
+#clock-analog { position: relative; width: .82em; height: .82em; border: 2px solid; border-radius: 50%; }
+body:not([data-clock-style="orbit"]) #clock-analog { display: none; }
+.hand { position: absolute; bottom: 50%; left: calc(50% - 1px); width: 2px; border-radius: 3px; background: currentColor; transform-origin: bottom; }
+.hand-hour { height: 27%; }
+.hand-min { height: 40%; background: var(--accent); }
+#open-customize { position: fixed; right: 18px; bottom: 16px; display: flex; align-items: center; gap: 7px; padding: 9px 14px; border-radius: 14px; font-size: 13px; }
+svg.ico {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media(max-width: 560px) { #engine-name, #open-customize span { display: none; } #stage { padding-inline: 12px; } }
+@media(max-height: 500px) { #hub { gap: 15px; } .brand-row { top: 12px; } #stage { padding-block: 50px 65px; } }
+@media(max-height: 390px) {
+  .brand-row { display: none; }
+  #stage { padding-block: 14px 54px; }
+  #hub { gap: 12px; }
+  .tile-box { width: calc(44px * var(--scale)); border-radius: 14px; }
+  #open-customize { right: 12px; bottom: 9px; }
+}
+@media(max-width: 420px) {
+  #clock-widget { font-size: min(calc(50px * var(--clock)), 14vw); }
+  #search-form { padding-inline: 8px; gap: 6px; }
+  #search-input { font-size: min(15px, calc(16px * var(--scale))); }
+}
+#wallpaper { background-color:#000; background-image:@@photo@@; }
+#wallpaper > svg { display:block; }
+[data-wallpaper="white"] #wallpaper { background-color:white; }
+[data-wallpaper="white"] :is(.brand-name,.leaf-mark,.tile-label) { color:#151517; text-shadow:none; }
+[data-wallpaper="white"] #clock-widget,
+[data-wallpaper="white"] #search-form,
+[data-wallpaper="white"] .tile-box,
+[data-wallpaper="white"] #open-customize { background-color:#201e24db; }
+[data-wallpaper="white"][data-eva="true"] :is(.brand-name,.leaf-mark) { color:var(--accent); }
+[data-wallpaper="white"] #dim-layer, [data-wallpaper="minimal"] #dim-layer { display:none; }
+:is([data-wallpaper="eva"],[data-wallpaper="circuit"]) #dim-layer { background:var(--dim); }
+[data-private="true"] #open-customize { display:none; }
+[data-eva="true"]:is([data-wallpaper="custom"],[data-wallpaper="white"],[data-wallpaper="mountains"],[data-wallpaper="forest"],[data-wallpaper="sakura"]) .brand-row {
+  background:#120f16bb; padding:6px 10px; border-radius:3px;
+}
+#digits { display:none; }
+body[data-eva="true"] {
+  --accent:#ffac58; --accent-soft:#f983321f; --surface-solid:#1a1113; --border:#ffab6080;
+}
+[data-eva="true"] .brand-row { color:var(--accent); gap:10px; }
+[data-eva="true"] .brand-name { text-transform:uppercase; letter-spacing:.09em; font:800 18px/1 "Arial Narrow",Impact,var(--font-sans); }
+[data-eva="true"] .brand-row::after { content:"ブラウザ"; margin-left:4px; font:600 12px/1 var(--font-mono); color:#ff8464; border-left:1px solid var(--border); padding-left:12px; }
+[data-eva="true"] #search-form, [data-eva="true"] .tile-box, [data-eva="true"] #open-customize {
+  border-radius:4px; background:#120e16d6; box-shadow:0 4px 12px #08050b30;
+}
+[data-eva="true"] #search-form { border-radius:11px; border-color:#ffac62b8; padding:7px 7px 7px 16px; }
+[data-eva="true"] #search-form:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px #ffa34b47; }
+[data-eva="true"] #search-go { width:48px; height:38px; color:#1a1013; background:var(--accent); border-radius:6px; }
+[data-eva="true"] #search-go:hover { background:#ffc285; }
+[data-eva="true"] #engine-btn { color:var(--accent); font-weight:600; }
+[data-eva="true"] #open-customize { color:#ffc384; }
+[data-eva="true"] #open-customize:hover, [data-eva="true"] .tile:hover .tile-box { background:#412321; border-color:#ffad59; }
+[data-eva="true"] .tile-box { border-color:#ffc18b75; }
+[data-eva="true"] .tile-label { font:600 calc(11px * var(--scale))/1.5 var(--font-mono); letter-spacing:.02em; text-shadow:0 1px 4px #080509; }
+[data-eva="true"] #clock-widget {
+  position:relative; font-size:min(calc(clamp(56px,11vh,112px) * var(--clock)), 15vw);
+  border-radius:3px; padding:.25em .32em .17em; color:#ffac54;
+}
+[data-eva="true"][data-clock-style="glass"] #clock-widget { background:linear-gradient(120deg,#ff9b5b12,transparent 63%),#190e16a1; border-color:#ffae627d; }
+[data-eva="true"][data-clock-style="board"] #clock-widget { background:#110b10f7; color:#ff5940; }
+[data-eva="true"]:is([data-clock-style="glass"],[data-clock-style="board"]) #clock-widget::before {
+  content:""; position:absolute; top:0; right:0; width:22%; height:6px;
+  background:repeating-linear-gradient(-55deg,currentColor 0 5px, transparent 5px 8px);
+}
+[data-eva="true"]:is([data-clock-style="glass"],[data-clock-style="board"]) #digits {
+  display:inline-block; vertical-align:bottom; width:2.68em; height:1em; fill:currentColor; transform:skewX(-5deg);
+}
+[data-eva="true"]:is([data-clock-style="glass"],[data-clock-style="board"]) #hours {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+}
+[data-eva="true"] #clock-time { display:flex; align-items:flex-end; }
+[data-eva="true"] #clock-sec, [data-eva="true"] #period { font-family:var(--font-mono); color:#ffdfb8; }
+[data-eva="true"] #clock-date {
+  margin-top:6px; text-transform:uppercase; font:600 clamp(11px,.145em,16px)/1.35 var(--font-mono);
+  color:#ffdec2; letter-spacing:.09em;
+}
+[data-eva="true"] #clock-date::before { content:""; display:inline-block; width:6px; height:6px; background:#87e4ad; margin:0 9px 2px 0; }
+@media(prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media(prefers-reduced-transparency: reduce) { #clock-widget, #search-form, .tile-box, #open-customize { background: #18181a !important; } }
+</style>
+</head>
+<body data-surface="content" data-wallpaper="@@initial@@" data-eva="true" data-clock-style="glass">
+
+<div id="wallpaper" aria-hidden="true">
+  @@scene@@
+</div>
+<div id="dim-layer" aria-hidden="true"></div>
+
+<main id="stage">
+  <div id="hub">
+    <div class="brand-row">
+      <img class="leaf-mark" src="data:image/png;base64,@@rustle@@" alt="">
+      <h1 class="brand-name">Rustle</h1>
+    </div>
+
+    <aside id="clock-widget" aria-label="Часы">
+      <div id="clock-analog" aria-hidden="true">
+        <span id="hand-hour" class="hand hand-hour"></span>
+        <span id="hand-min" class="hand hand-min"></span>
+      </div>
+      <div class="clock-text">
+        <span id="clock-time"><span id="hours">00:00</span><svg id="digits" viewBox="0 0 268 100" aria-hidden="true">
+          <path id="digit0"/><path id="digit1" transform="translate(62)"/>
+          <path d="M127 26h12v12h-12zM127 62h12v12h-12z"/>
+          <path id="digit2" transform="translate(150)"/><path id="digit3" transform="translate(212)"/>
+        </svg><span id="clock-sec" hidden>:00</span><span id="period" hidden></span></span>
+        <span id="clock-date"></span>
+      </div>
+    </aside>
+
+    <form id="search-form" autocomplete="off">
+      <button type="button" id="engine-btn" title="Переключить поисковик">
+        <span id="engine-dot" class="engine-dot" aria-hidden="true"></span>
+        <span id="engine-name">DuckDuckGo</span>
+      </button>
+      <input id="search-input" type="search" placeholder="Поиск или адрес сайта" aria-label="Поиск или адрес сайта">
+      <button type="submit" id="search-go" aria-label="Найти">
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.3"/><path d="m10.4 10.4 3 3"/></svg>
+      </button>
+    </form>
+
+    <div id="tiles" aria-label="Быстрые ссылки"></div>
+  </div>
+</main>
+
+<!-- Bottom-right Customize button -->
+<button type="button" id="open-customize" aria-label="Настроить" title="Оформление браузера и новой вкладки">
+  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.4" fill="var(--surface-solid)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--surface-solid)"/><circle cx="7" cy="11.5" r="1.4" fill="var(--surface-solid)"/></svg>
+  <span>Настроить</span>
+</button>
+
+<template id="mark-video"><svg viewBox="0 0 32 32"><rect x="1" y="6" width="30" height="20" rx="6" fill="#f21b32"/><path fill="white" d="M13 11l9 5-9 5Z"/></svg></template>
+<template id="mark-code"><svg viewBox="0 0 32 32" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m10 9-7 7 7 7M22 9l7 7-7 7M19 5l-6 22"/></svg></template>
+<template id="mark-wiki"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="#f6f5ef"/><text x="16" y="23" font-size="22" text-anchor="middle" font-family="Georgia,serif" fill="#202122">W</text></svg></template>
+<template id="mark-duck"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="#de5833"/><path fill="white" d="M9 7Q23 4 20 16L17 21L22 29Q17 32 12 29L13 19Q6 15 9 7Z"/><circle cx="16" cy="12" r="1.6"/><path d="M16 15l11-1q-3 7-11 4Z" fill="#ffcc35"/><path d="M11 22l9 4v-5l-9 5Z" fill="#52ad61"/></svg></template>
+<template id="mark-rust"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" stroke="white" stroke-width="2" fill="none"/><circle cx="16" cy="16" r="14" stroke="white" stroke-width="3" stroke-dasharray="2 2" fill="none"/><text x="16" y="22" fill="white" text-anchor="middle" font-size="18" font-weight="800" font-family="Georgia,serif">R</text></svg></template>
+<template id="mark-google">
+  <svg viewBox="0 0 32 32" fill="none" stroke-width="4">
+    <circle cx="16" cy="16" r="16" fill="white"/>
+    <path stroke="#4285f4" d="M16 16h9a9 9 0 0 1-3.1 6.8"/>
+    <path stroke="#34a853" d="M22 22.7A9 9 0 0 1 8 20"/>
+    <path stroke="#fbbc04" d="M8 20a9 9 0 0 1 0-8"/>
+    <path stroke="#ea4335" d="M8 12a9 9 0 0 1 14.4-2.4"/>
+  </svg>
+</template>
+<script nonce="rustle-content">
+'use strict';
+const by = id => document.getElementById(id);
+
+let state = {
+  eva: true,
+  clock_visible: true,
+  clock_style: 'glass',
+  clock_size: 100,
+  clock_date: true,
+  clock_seconds: false,
+  clock_12h: false,
+  search_engine: 'duckduckgo',
+  scale_percent: 100,
+  dim_percent: 10,
+  tiles: [
+    {title: 'YouTube', url: 'https://www.youtube.com/'},
+    {title: 'GitHub', url: 'https://github.com/'},
+    {title: 'Wikipedia', url: 'https://ru.wikipedia.org/'},
+    {title: 'DuckDuckGo', url: 'https://duckduckgo.com/'},
+    {title: 'Rust', url: 'https://www.rust-lang.org/'},
+  ],
+};
+
+function safeWebUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.host && !u.username && !u.password ? u.href : null;
+  } catch (_) { return null; }
+}
+
+const marks = new Map([
+  ['youtube.com', 'mark-video'], ['github.com', 'mark-code'],
+  ['ru.wikipedia.org', 'mark-wiki'], ['en.wikipedia.org', 'mark-wiki'],
+  ['wikipedia.org', 'mark-wiki'], ['duckduckgo.com', 'mark-duck'], ['rust-lang.org', 'mark-rust'],
+]);
+function renderTiles() {
+  const box = by('tiles');
+  box.replaceChildren();
+  for (let i = 0; i < state.tiles.length; i++) {
+    const t = state.tiles[i];
+    const href = safeWebUrl(t.url);
+    if (!href) continue;
+    const a = document.createElement('a');
+    a.className = 'tile';
+    a.href = href;
+    const tileBox = document.createElement('span');
+    tileBox.className = 'tile-box';
+    const badge = document.createElement('span');
+    badge.className = 'tile-badge';
+    const host = new URL(href).hostname.replace(/^www[.]/, '');
+    const mark = marks.get(host);
+    if (mark) badge.append(by(mark).content.cloneNode(true));
+    else badge.textContent = Array.from(t.title || host)[0].toUpperCase();
+    badge.setAttribute('aria-hidden', 'true');
+    tileBox.append(badge);
+    const label = document.createElement('span');
+    label.className = 'tile-label';
+    label.textContent = t.title;
+    a.append(tileBox, label);
+    box.append(a);
+  }
+}
+
+function renderState() {
+  document.body.dataset.eva = String(state.eva);
+  document.body.dataset.clockStyle = state.clock_style;
+  const clock = Math.max(60, Math.min(180, state.clock_size));
+  document.documentElement.style.setProperty('--clock', String(clock / 100));
+  by('clock-widget').hidden = !state.clock_visible;
+  by('clock-date').hidden = !state.clock_date;
+  by('clock-sec').hidden = !state.clock_seconds;
+  const isGoogle = state.search_engine === 'google';
+  const mark = isGoogle ? 'mark-google' : 'mark-duck';
+  const dot = by('engine-dot');
+  if (dot.dataset.mark !== mark) {
+    dot.replaceChildren(by(mark).content.cloneNode(true));
+    dot.dataset.mark = mark;
+  }
+  by('engine-btn').setAttribute('aria-label', isGoogle ? 'Google. Выбрать DuckDuckGo' : 'DuckDuckGo. Выбрать Google');
+  by('engine-name').textContent = isGoogle ? 'Google' : 'DuckDuckGo';
+
+  const sc = Math.max(80, Math.min(130, Number(state.scale_percent) || 100));
+  const dim = Math.max(0, Math.min(75, Number(state.dim_percent) || 0));
+  document.documentElement.style.setProperty('--scale', String(sc / 100));
+  document.documentElement.style.setProperty('--dim', 'rgba(10, 12, 20, ' + (dim / 100) + ')');
+  tickClock();
+}
+
+const days = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
+const months = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+function pad(n) { return String(n).padStart(2, '0'); }
+// Seven segments. Only change the four paths when the displayed minute changes.
+const segments = [
+  'M3 0H53L42 11H14Z','M55 2V45L50 49L44 43V13Z','M55 98V55L50 51L44 57V87Z',
+  'M3 100H53L42 89H14Z','M1 98V55L6 51L12 57V87Z','M1 2V45L6 49L12 43V13Z','M8 50L14 45H42L48 50L42 55H14Z'
+];
+const outlines = [63,6,91,79,102,109,125,7,127,111].map(mask =>
+  segments.filter((_,i) => mask & (1 << i)).join(''));
+let clockTimer, lastTime;
+function tickClock() {
+  clearTimeout(clockTimer);
+  if (!state.clock_visible) return;
+  const now = new Date();
+  let h = now.getHours();
+  const m = now.getMinutes();
+  const s = now.getSeconds();
+  by('period').hidden = !state.clock_12h;
+  by('period').textContent = h >= 12 ? 'PM' : 'AM';
+  if (state.clock_12h) h = h % 12 || 12;
+  const timeText = pad(h) + ':' + pad(m);
+  const timeEl = by('hours');
+  const secEl = by('clock-sec');
+  if (timeText !== lastTime) {
+    timeEl.textContent = lastTime = timeText;
+    const digits = pad(h) + pad(m);
+    for (let i=0; i<4; i++) by('digit'+i).setAttribute('d', outlines[digits[i]]);
+  }
+  secEl.textContent = ':' + pad(s);
+  by('clock-date').textContent = days[now.getDay()] + ', ' + now.getDate() + ' ' + months[now.getMonth()];
+  by('hand-hour').style.transform = 'rotate(' + ((now.getHours() % 12) * 30 + m * 0.5) + 'deg)';
+  by('hand-min').style.transform = 'rotate(' + (m * 6) + 'deg)';
+  if (document.hidden) return;
+  const step = state.clock_seconds ? 1000 : 60000;
+  clockTimer = setTimeout(tickClock, step - now.getTime() % step + 5);
+}
+document.addEventListener('visibilitychange', tickClock);
+
+// Keep this bit inside the start page. Rust asks for it at handoff,
+// so a keystroke and a following Cmd+T cannot race separate notifications.
+let pinned = false;
+function pinStart() { pinned = true; }
+document.addEventListener('scroll', pinStart, {once:true});
+by('search-input').onfocus = pinStart;
+by('engine-btn').onclick = () => {
+  state.search_engine = state.search_engine === 'google' ? 'duckduckgo' : 'google';
+  renderState();
+  by('search-input').focus();
+  if (document.body.dataset.start || document.body.dataset.private === 'true') {
+    window.location.assign('rustle:search/' + state.search_engine);
+  }
+};
+
+function startSearch() {
+  const field = by('search-input');
+  const raw = field.value.trim();
+  if (!raw) { field.focus(); return; }
+  const reject = () => {
+    field.setCustomValidity('Проверьте адрес или запрос. Для локальных файлов используйте адресную строку.');
+    field.reportValidity();
+  };
+  field.setCustomValidity('');
+  if (raw.length > 16384 || /[\x00-\x1f\\\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)) return reject();
+  if (/^\.{1,2}\//.test(raw)) return reject();
+  const host = raw.split(/[/?#]/, 1)[0];
+  const local = /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?$/i.test(host);
+  let target;
+  if (/^https?:\/\//i.test(raw)) {
+    target = safeWebUrl(raw);
+  } else if (local || (!/\s/.test(host) && host.includes('.') && !host.includes('@'))) {
+    target = safeWebUrl((local ? 'http://' : 'https://') + raw);
+  } else {
+    if (/^[a-z][a-z0-9+.-]*:|^~|\/|^[^\s]*@/i.test(raw)) return reject();
+    const url = new URL(state.search_engine === 'google'
+      ? 'https://www.google.com/search' : 'https://duckduckgo.com/');
+    url.searchParams.set('q', raw);
+    target = url.href;
+  }
+  if (!target || target.length > 16384) return reject();
+  try { window.location.assign(target); } catch (_) { reject(); }
+}
+by('search-input').oninput = e => { pinStart(); e.target.setCustomValidity(''); };
+by('search-input').onkeydown = e => {
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+  e.preventDefault();
+  if (!e.repeat) startSearch();
+};
+by('search-form').onsubmit = e => {
+  e.preventDefault();
+  startSearch();
+};
+
+// Native code cancels this local route. There is no command bridge on this view.
+by('open-customize').onclick = () => window.location.assign('rustle:appearance');
+
+window.rustleStartPage = Object.freeze({
+  pristine() {
+    const field = by('search-input');
+    return !pinned && !field.value && document.activeElement !== field;
+  },
+  apply(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    if (['classic','porcelain','tokyo','night','edge'].includes(cfg.skin)) document.body.dataset.skin = cfg.skin;
+    if (typeof cfg.eva === 'boolean') state.eva = cfg.eva;
+    if (typeof cfg.clock_visible === 'boolean') state.clock_visible = cfg.clock_visible;
+    if (['orbit', 'glass', 'board', 'contour'].includes(cfg.clock_style)) state.clock_style = cfg.clock_style;
+    if (typeof cfg.clock_date === 'boolean') state.clock_date = cfg.clock_date;
+    if (typeof cfg.clock_seconds === 'boolean') state.clock_seconds = cfg.clock_seconds;
+    if (typeof cfg.clock_12h === 'boolean') state.clock_12h = cfg.clock_12h;
+    if (['duckduckgo', 'google'].includes(cfg.search_engine)) state.search_engine = cfg.search_engine;
+    if (Number.isFinite(cfg.clock_size)) state.clock_size = cfg.clock_size;
+    if (Number.isFinite(cfg.scale_percent)) state.scale_percent = cfg.scale_percent;
+    if (Number.isFinite(cfg.dim_percent)) state.dim_percent = cfg.dim_percent;
+    if (Array.isArray(cfg.tiles) && (!tilesReady || JSON.stringify(state.tiles) !== JSON.stringify(cfg.tiles))) {
+      state.tiles = cfg.tiles.filter(t => t && typeof t.title === 'string' && typeof t.url === 'string').slice(0, 12);
+      renderTiles();
+      tilesReady = true;
+    }
+    renderState();
+  },
+});
+
+let tilesReady = false;
+const initial = document.body.dataset.start;
+if (initial) {
+  window.rustleStartPage.apply(JSON.parse(initial));
+} else {
+  renderTiles();
+  tilesReady = true;
+  renderState();
+}
+</script>
+</body>
+</html>

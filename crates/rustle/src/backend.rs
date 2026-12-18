@@ -2,7 +2,7 @@
 use crate::{Message, downloads::Downloads, tabs::ViewKey};
 use rustle_core::{Bounds, BrowserEngine, Surface, TabView};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -12,6 +12,61 @@ use wry::{
     NewWindowResponse, PermissionResponse, Rect, WebView, WebViewBuilder,
     dpi::{LogicalPosition, LogicalSize},
 };
+
+fn shell_html() -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut html = include_str!("../assets/shell.html").to_owned();
+    for (tag, bytes) in [
+        ("@@rustle@@", &include_bytes!("../assets/rustle-32.png")[..]),
+        (
+            "@@mountains@@",
+            &include_bytes!("../assets/mountains-small.jpg")[..],
+        ),
+        (
+            "@@forest@@",
+            &include_bytes!("../assets/forest-small.jpg")[..],
+        ),
+        (
+            "@@sakura@@",
+            &include_bytes!("../assets/sakura-small.jpg")[..],
+        ),
+    ] {
+        html = html.replace(tag, &STANDARD.encode(bytes));
+    }
+    html
+}
+
+pub fn new_tab_html(wallpaper: &str, custom: Option<&[u8]>) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let wallpaper =
+        crate::storage::StartPageConfig::normalized_wallpaper(wallpaper).unwrap_or("minimal");
+    // Never put an unselected scene (even hidden) in a blank tab.
+    let scene = match wallpaper {
+        "night" => include_str!("../assets/night.svg"),
+        "edge" => include_str!("../assets/edge.svg"),
+        "eva" => include_str!("../assets/eva.svg"),
+        "circuit" => include_str!("../assets/circuit.svg"),
+        _ => "",
+    };
+    let photo = match wallpaper {
+        "porcelain" => Some(&include_bytes!("../assets/porcelain.jpg")[..]),
+        "tokyo" => Some(&include_bytes!("../assets/tokyo.jpg")[..]),
+        "mountains" => Some(&include_bytes!("../assets/mountains.jpg")[..]),
+        "forest" => Some(&include_bytes!("../assets/forest.jpg")[..]),
+        "sakura" => Some(&include_bytes!("../assets/sakura.jpg")[..]),
+        "custom" => custom,
+        _ => None,
+    };
+    let image = photo.map(|b| format!("url(data:image/jpeg;base64,{})", STANDARD.encode(b)));
+    include_str!("../assets/content.html")
+        .replace("@@initial@@", wallpaper)
+        .replace(
+            "@@rustle@@",
+            &STANDARD.encode(include_bytes!("../assets/rustle-32.png")),
+        )
+        .replace("@@scene@@", scene)
+        .replace("@@photo@@", image.as_deref().unwrap_or("none"))
+}
 
 pub fn is_network(value: &str) -> bool {
     value.len() <= 16384
@@ -40,6 +95,7 @@ impl FileGate {
 
 pub struct WryEngine<'a> {
     pub parent: &'a Window,
+    pub start_html: Option<&'a str>,
     pub proxy: EventLoopProxy<Message>,
     pub files: Rc<RefCell<FileGate>>,
     pub downloads: Rc<RefCell<Downloads>>,
@@ -67,7 +123,23 @@ impl ActionBoundary {
         !self.active || self.destination.as_deref() == Some(url)
     }
 }
+// Only the untouched local start page may move. The first navigation or
+// interaction permanently binds this child and every future callback to its tab.
+struct ViewOwner {
+    key: Cell<ViewKey>,
+    shareable: Cell<bool>,
+    local_start: Cell<bool>,
+}
+
+impl ViewOwner {
+    fn pin(&self) -> ViewKey {
+        self.shareable.set(false);
+        self.key.get()
+    }
+}
+
 pub struct WryView {
+    owner: Option<Rc<ViewOwner>>,
     pub(crate) guard: crate::agent_guard::Guard,
     pub(crate) boundary: Rc<RefCell<ActionBoundary>>,
 
@@ -116,6 +188,18 @@ impl BrowserEngine for WryEngine<'_> {
             .with_focused(false)
             .with_visible(false)
             .with_permission_handler(|_| PermissionResponse::Deny);
+        let owner = self.initial.map(|key| {
+            Rc::new(ViewOwner {
+                key: Cell::new(key),
+                local_start: Cell::new(self.start_html.is_some() && self.memory_url.is_none()),
+                shareable: Cell::new(
+                    cfg!(target_os = "macos")
+                        && self.start_html.is_some()
+                        && !self.private
+                        && self.memory_url.is_none(),
+                ),
+            })
+        });
         let boundary = Rc::new(RefCell::new(ActionBoundary::default()));
         let builder = match surface {
             Surface::Shell | Surface::Ai => {
@@ -123,9 +207,9 @@ impl BrowserEngine for WryEngine<'_> {
                 let ai = surface == Surface::Ai;
                 builder
                     .with_html(if ai {
-                        include_str!("../assets/ai.html")
+                        include_str!("../assets/ai.html").to_owned()
                     } else {
-                        include_str!("../assets/shell.html")
+                        shell_html()
                     })
                     .with_navigation_handler(|u| u == "about:blank")
                     .with_devtools(false)
@@ -143,9 +227,25 @@ impl BrowserEngine for WryEngine<'_> {
                     })
             }
             Surface::Content => {
-                let key = self
-                    .initial
+                // Give sites a desktop WebKit compatibility token. The default
+                // WKWebView UA omits Safari, which selects basic search results.
+                #[cfg(target_os = "macos")]
+                let builder = builder.with_user_agent(concat!(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) ",
+                    "Rustle/",
+                    env!("CARGO_PKG_VERSION"),
+                    " Safari/605.1.15"
+                ));
+                let owner = owner
+                    .as_ref()
                     .expect("content must carry its native identity");
+                let nav_owner = owner.clone();
+                let page_owner = owner.clone();
+                let title_owner = owner.clone();
+                let popup_owner = owner.clone();
+                let start_owner = owner.clone();
+                let end_owner = owner.clone();
                 let gate = self.files.clone();
                 let nav_guard = boundary.clone();
                 let popup_guard = boundary.clone();
@@ -155,14 +255,21 @@ impl BrowserEngine for WryEngine<'_> {
                 let private = self.private;
                 let memory_url = self.memory_url.clone();
                 let memory = memory_url.is_some();
+                let has_start_page = self.start_html.is_some() && !private;
+                let appearance = self.proxy.clone();
                 let pp = self.proxy.clone();
                 let pn = self.proxy.clone();
                 let pm = self.proxy.clone();
                 let pd = self.proxy.clone();
                 let pe = self.proxy.clone();
-                let builder = builder
-                    .with_html(include_str!("../assets/content.html"))
-                    .with_devtools(cfg!(debug_assertions) && !private && !memory);
+                let builder = if let Some(html) = self.start_html {
+                    builder.with_html(html)
+                } else {
+                    builder
+                };
+                #[cfg(target_os = "macos")]
+                let builder = builder.with_back_forward_navigation_gestures(!memory);
+                let builder = builder.with_devtools(cfg!(debug_assertions) && !private && !memory);
                 let builder = if private || memory {
                     builder
                 } else {
@@ -174,23 +281,58 @@ impl BrowserEngine for WryEngine<'_> {
                 builder
                     .with_navigation_handler(move |url| match &memory_url {
                         Some(pinned) => &url == pinned || url == "about:blank",
-                        None => nav_guard.borrow().allows(&url) && gate.borrow_mut().accept(&url),
+                        None if url.starts_with("rustle:search/") => {
+                            // No IPC or arbitrary payload. A child that has left the local
+                            // document can never request a profile update via this route.
+                            if nav_owner.local_start.get()
+                                && !nav_guard.borrow().active
+                                && let Some(engine) = url
+                                    .strip_prefix("rustle:search/")
+                                    .and_then(rustle_core::SearchEngine::from_name)
+                            {
+                                let _ = appearance
+                                    .send_event(Message::SearchChoice(nav_owner.key.get(), engine));
+                            }
+                            false
+                        }
+                        None if url == "rustle:appearance" => {
+                            if has_start_page && !nav_guard.borrow().active {
+                                let _ =
+                                    appearance.send_event(Message::Appearance(nav_owner.key.get()));
+                            }
+                            false
+                        }
+                        None => {
+                            let allow =
+                                nav_guard.borrow().allows(&url) && gate.borrow_mut().accept(&url);
+                            if allow && url != "about:blank" {
+                                nav_owner.local_start.set(false);
+                                nav_owner.pin();
+                            }
+                            allow
+                        }
                     })
                     .with_on_page_load_handler(move |event, url| {
                         if url.len() <= 16384 {
                             let _ = pn.send_event(Message::Page(
-                                key,
+                                if url == "about:blank" {
+                                    page_owner.key.get()
+                                } else {
+                                    page_owner.local_start.set(false);
+                                    page_owner.pin()
+                                },
                                 matches!(event, wry::PageLoadEvent::Started),
                                 url,
                             ));
                         }
                     })
                     .with_document_title_changed_handler(move |_| {
+                        let key = title_owner.key.get();
                         let _ = pm.send_event(Message::Title(key));
                     })
                     .with_new_window_req_handler(move |url, _| {
                         if !memory && !popup_guard.borrow().active && is_network(&url) {
-                            let _ = pp.send_event(Message::Popup(key, url));
+                            let _ = pp.send_event(Message::Popup(popup_owner.pin(), url));
                         }
                         NewWindowResponse::Deny
                     })
@@ -198,6 +340,7 @@ impl BrowserEngine for WryEngine<'_> {
                         if private || memory || download_guard.borrow().active {
                             return false;
                         }
+                        let key = start_owner.pin();
                         let ok = start.borrow_mut().start(key, &url, path);
                         let _ = pd.send_event(Message::DownloadChanged(key));
                         ok
@@ -206,6 +349,7 @@ impl BrowserEngine for WryEngine<'_> {
                         if private || memory {
                             return;
                         }
+                        let key = end_owner.pin();
                         end.borrow_mut().finish(key, &url, path.as_deref(), ok);
                         let _ = pe.send_event(Message::DownloadChanged(key));
                     })
@@ -232,6 +376,7 @@ impl BrowserEngine for WryEngine<'_> {
             .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
         }
         Ok(WryView {
+            owner,
             web: webview,
             boundary,
             guard: Default::default(),
@@ -290,6 +435,100 @@ impl TabView for WryView {
     }
 }
 impl WryView {
+    pub fn can_transfer_start(&self) -> bool {
+        self.owner.as_ref().is_some_and(|o| o.shareable.get())
+            && !self.boundary.borrow().active
+            && self.web.url().is_ok_and(|url| url == "about:blank")
+            && !self.web.can_go_back().unwrap_or(true)
+            && !self.web.can_go_forward().unwrap_or(true)
+    }
+
+    pub fn transfer_start(&self, next: ViewKey) -> bool {
+        if !self.can_transfer_start() {
+            return false;
+        }
+        self.owner.as_ref().expect("eligible child").key.set(next);
+        true
+    }
+
+    pub fn pin(&self) {
+        if let Some(owner) = &self.owner {
+            owner.pin();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn swipes_enabled(&self) -> bool {
+        use wry::WebViewExtMacOS;
+        // SAFETY: the smoke test reads the live WKWebView on the main thread.
+        unsafe { self.web.webview().allowsBackForwardNavigationGestures() }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn reload_from_origin(&self) -> bool {
+        use wry::WebViewExtMacOS;
+        // SAFETY: called for the active HTTP(S) document on the main thread.
+        unsafe { self.web.webview().reloadFromOrigin().is_some() }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn prepare_start_frame(&self, waiting: bool) {
+        use wry::WebViewExtMacOS;
+        let child = self.web.webview();
+        // SAFETY: the view is a live, layer-backed NSView on the main thread.
+        // AppKit owns this CALayer. zPosition takes CGFloat (f64 on macOS).
+        unsafe {
+            let layer: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
+                objc2::msg_send![&*child, layer];
+            if let Some(layer) = layer {
+                let z: f64 = if waiting { -1. } else { 0. };
+                let current: f64 = objc2::msg_send![&*layer, zPosition];
+                if current != z {
+                    let _: () = objc2::msg_send![&*layer, setZPosition: z];
+                }
+            }
+        }
+    }
+
+    // didFinishNavigation is a load notification, not a compositing fence.
+    // Give WebKit a rendering pass between callbacks in its isolated world.
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn after_start_frame(&self, key: ViewKey, proxy: EventLoopProxy<Message>) {
+        use block2::RcBlock;
+        use objc2::{MainThreadMarker, runtime::AnyObject};
+        use objc2_foundation::{NSError, NSString};
+        use objc2_web_kit::WKContentWorld;
+        use wry::WebViewExtMacOS;
+
+        let mtm = MainThreadMarker::new().expect("WebView on UI thread");
+        let script = NSString::from_str(
+            "if (document.hidden || location.href !== 'about:blank') return; \
+             await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));",
+        );
+        let finished = RcBlock::new(move |_: *mut AnyObject, _: *mut NSError| {
+            let _ = proxy.send_event(Message::StartPainted(key));
+        });
+        // SAFETY: macOS 11+ on the main thread. No arguments or frame
+        // pointers are supplied. WebKit copies the completion block and
+        // no object from the document is read or passed to the app.
+        unsafe {
+            let world = WKContentWorld::defaultClientWorld(mtm);
+            self.web
+                .webview()
+                .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                    &script,
+                    None,
+                    None,
+                    &world,
+                    Some(&finished),
+                );
+        }
+    }
+
     pub fn stop_review_navigation(&self) {
         #[cfg(target_os = "macos")]
         #[allow(unsafe_code)]
@@ -329,6 +568,7 @@ impl crate::view::NavigationView for WryView {
         self.web.url()
     }
     fn load_url(&self, u: &str) -> wry::Result<()> {
+        self.pin();
         self.web.load_url(u)
     }
     fn go_back(&self) -> wry::Result<()> {
@@ -344,6 +584,7 @@ impl crate::view::NavigationView for WryView {
         self.web.can_go_forward()
     }
     fn reload(&self) -> wry::Result<()> {
+        self.pin();
         self.web.reload()
     }
     fn focus(&self) -> wry::Result<()> {
@@ -351,6 +592,7 @@ impl crate::view::NavigationView for WryView {
     }
     #[cfg(debug_assertions)]
     fn open_devtools(&self) {
+        self.pin();
         self.web.open_devtools()
     }
     fn zoom(&self, scale: f64) -> wry::Result<()> {
@@ -371,6 +613,36 @@ impl crate::view::NavigationView for WryView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_tab_fits_webview() {
+        let bytes = vec![255; crate::wallpaper::MAX_JPEG];
+        let html = super::new_tab_html("custom", Some(&bytes));
+        assert_eq!(new_tab_html("eva", Some(&bytes)), new_tab_html("eva", None));
+        assert!(new_tab_html("eva", None).len() < 40_000);
+        for name in [
+            "custom",
+            "minimal",
+            "white",
+            "circuit",
+            "porcelain",
+            "tokyo",
+            "night",
+            "edge",
+            "mountains",
+            "forest",
+            "sakura",
+        ] {
+            let page = new_tab_html(name, None);
+            assert!(!page.contains(include_str!("../assets/eva.svg")));
+            assert!(!page.contains("@@"));
+        }
+        assert!(!shell_html().contains("@@"));
+        assert!(!shell_html().contains(include_str!("../assets/glass-shell.css")));
+        assert!(!include_str!("../assets/ai.html").contains(include_str!("../assets/day-ai.css")));
+        assert!(!html.contains("window.ipc"));
+        assert!(html.encode_utf16().count() * 2 < 2 * 1024 * 1024);
+        assert!(!html.contains("@@"));
+    }
     #[test]
     fn local_navigation_is_one_shot() {
         let mut g = FileGate::default();

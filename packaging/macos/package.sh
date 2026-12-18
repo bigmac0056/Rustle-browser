@@ -60,6 +60,7 @@ trap 'exit 143' TERM
 /bin/mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$mount" "$scratch"
 export TMPDIR="$scratch"
 /usr/bin/install -m 0755 "$binary" "$exe"
+/usr/bin/install -m 0644 "$here/Rustle.icns" "$app/Contents/Resources/Rustle.icns"
 /usr/bin/install -m 0644 "$here/Info.plist" "$plist"
 /usr/bin/plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 /usr/bin/plutil -replace CFBundleVersion -string "$version" "$plist"
@@ -91,6 +92,7 @@ mounted_plist="$mounted_app/Contents/Info.plist"
 [[ -f "$mounted_exe" && -x "$mounted_exe" ]] || fail 'missing executable in the image'
 /usr/bin/cmp "$exe" "$mounted_exe"
 /usr/bin/cmp "$plist" "$mounted_plist"
+/usr/bin/cmp "$here/Rustle.icns" "$mounted_app/Contents/Resources/Rustle.icns"
 [[ "$(/usr/bin/lipo -archs "$mounted_exe")" == arm64 ]] || fail 'unexpected image architecture'
 /usr/bin/plutil -lint "$mounted_plist"
 /usr/bin/codesign --verify --strict --verbose=2 "$mounted_app"
