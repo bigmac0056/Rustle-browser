@@ -44,6 +44,7 @@ pub struct Tab {
     pub pending: Option<Pending>,
     pub pending_scroll: Option<u8>,
     pub repaint: bool,
+    pub idle_poll: Option<Instant>,
     pub prefs: SitePrefs,
     pub prefs_host: Option<String>,
 }
@@ -68,6 +69,7 @@ impl Tab {
             pending: None,
             pending_scroll: None,
             repaint: true,
+            idle_poll: None,
             prefs: SitePrefs::default(),
             prefs_host: None,
         }
@@ -92,7 +94,16 @@ impl Tab {
         self.busy = val;
         self.loading_since = Instant::now();
     }
+    pub fn metadata_due(&self, now: Instant) -> bool {
+        self.repaint
+            || self.busy
+            || self.pending_scroll.is_some()
+            || self.history_pending.is_some()
+            || self.idle_poll.is_none_or(|at| now >= at)
+    }
+
     pub fn reset_document(&mut self) {
+        self.idle_poll = None;
         self.icon = None;
         self.state.title.clear();
         self.state.scroll_x = 0.;
@@ -112,6 +123,7 @@ impl Tab {
             && self.inactive_since.elapsed() >= Duration::from_secs(after)
     }
     pub fn release(&mut self) {
+        self.idle_poll = None;
         self.view = None;
         self.blocker_applied = false;
         self.pending = None;
@@ -131,6 +143,29 @@ pub fn safe_scroll(x: f64, y: f64) -> Option<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn metadata_backoff_does_not_delay_new_state() {
+        use super::*;
+        let mut t = Tab::new(1, SessionTab::default());
+        let now = Instant::now();
+        let next = now + Duration::from_secs(1);
+        t.idle_poll = Some(next);
+        assert!(t.metadata_due(now));
+        t.repaint = false;
+        assert!(!t.metadata_due(now));
+        assert!(t.metadata_due(next));
+        t.pending_scroll = Some(0);
+        assert!(t.metadata_due(now));
+        t.pending_scroll = None;
+        t.busy(true);
+        assert!(t.metadata_due(now));
+        t.busy(false);
+        t.history_pending = Some((1, String::new()));
+        assert!(t.metadata_due(now));
+        t.reset_document();
+        assert!(t.idle_poll.is_none());
+    }
+
     #[test]
     fn bounded_display_fields() {
         use super::*;

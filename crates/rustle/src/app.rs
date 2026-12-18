@@ -1170,6 +1170,11 @@ impl App {
             let old = self.current();
             let pending = &mut self.tabs[old];
             pending.inactive_since = Instant::now();
+            // A scroll may have started between idle samples. Let the normal
+            // background queue take one final snapshot without delaying focus.
+            if pending.idle_poll.take().is_some() {
+                pending.repaint = true;
+            }
             self.active = id;
             let i = self.current();
             // Only change compositing order. Wry appends the new child last,
@@ -1926,6 +1931,7 @@ impl App {
             offload,
         });
         t.repaint = false;
+        t.idle_poll = None;
         v.evaluate_script_with_callback(include_str!("../assets/metadata.js"), move |data| {
             let _ = p.send_event(Message::Metadata(
                 key,
@@ -1995,6 +2001,19 @@ impl App {
                             if !t.private {
                                 self.dirty = true;
                             }
+                        } else if cfg!(target_os = "macos")
+                            && key.id == self.active
+                            && !update
+                            && !t.busy
+                            && !t.repaint
+                            && t.url() != ABOUT
+                            && !t.url().starts_with("file:")
+                            && t.loading_since.elapsed() >= Duration::from_secs(3)
+                            && data["ready"].as_bool() == Some(true)
+                        {
+                            // Keep native URL/history and title notifications at
+                            // full speed. Only unchanged page JS backs off.
+                            t.idle_poll = Some(p.started + Duration::from_secs(1));
                         }
                     }
                 }
@@ -2079,7 +2098,9 @@ impl App {
             self.tabs_ui()?;
         }
         self.page()?;
-        self.request_metadata(current, false)?;
+        if self.tabs[current].metadata_due(Instant::now()) {
+            self.request_metadata(current, false)?;
+        }
         #[cfg(target_os = "macos")]
         self.sample_blocker()?;
         if let Some(i) = self.tabs.iter().position(|t| {
