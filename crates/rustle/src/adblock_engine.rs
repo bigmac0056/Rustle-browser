@@ -355,11 +355,25 @@ fn read_limit(reader: impl Read, max: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// Prepared lives for the worker lifetime. Keep each normalized rule as one
+// compact JSON value instead of retaining all of its maps, keys and arrays.
+// Only serde_json can create these fragments, never raw subscription text.
+#[derive(Clone)]
+struct EncodedRule(Box<str>);
+
+impl EncodedRule {
+    fn new(rule: &Value) -> Result<Self> {
+        serde_json::to_string(rule)
+            .map(|s| Self(s.into_boxed_str()))
+            .map_err(|e| e.to_string())
+    }
+}
+
 struct Prepared {
     id: String,
-    network: Vec<Value>,
-    cosmetic: Vec<Value>,
-    exceptions: Vec<Value>,
+    network: Vec<EncodedRule>,
+    cosmetic: Vec<EncodedRule>,
+    exceptions: Vec<EncodedRule>,
     engine: Arc<Engine>,
     scripts: Vec<(&'static str, &'static str)>,
 }
@@ -393,6 +407,7 @@ impl Prepared {
                     }
                 }
             }
+            let item = EncodedRule::new(&item)?;
             match kind {
                 CbType::CssDisplayNone => cosmetic.push(item),
                 CbType::IgnorePreviousRules => exceptions.push(item),
@@ -424,10 +439,10 @@ impl Prepared {
         if !hosts.is_empty() {
             let urls: Vec<_> = hosts.iter().map(|h| host_pattern(h)).collect();
             // WK exceptions are scoped to their own list, so every shard ends with this rule.
-            exceptions.push(json!({
+            exceptions.push(EncodedRule::new(&json!({
                 "trigger": {"url-filter": ".*", "if-top-url": urls},
                 "action": {"type": "ignore-previous-rules"}
-            }));
+            }))?);
         }
         let mut id = Sha256::new();
         id.update(self.id.as_bytes());
@@ -475,7 +490,12 @@ fn host_pattern(host: &str) -> String {
     format!(r"^https?://([^/?#@]*@)?{host}{trailing}(:[0-9]+)?/")
 }
 
-fn shard(kind: &str, actions: &[Value], exceptions: &[Value], cap: usize) -> Result<Vec<Shard>> {
+fn shard(
+    kind: &str,
+    actions: &[EncodedRule],
+    exceptions: &[EncodedRule],
+    cap: usize,
+) -> Result<Vec<Shard>> {
     if actions.is_empty() {
         return Ok(vec![]);
     }
@@ -486,8 +506,17 @@ fn shard(kind: &str, actions: &[Value], exceptions: &[Value], cap: usize) -> Res
     actions
         .chunks(size)
         .map(|part| {
-            let values: Vec<_> = part.iter().chain(exceptions).collect();
-            let json = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+            let rules = part.iter().chain(exceptions);
+            let bytes = rules.clone().map(|r| r.0.len() + 1).sum::<usize>();
+            let mut json = String::with_capacity(bytes + 1);
+            json.push('[');
+            for (index, rule) in rules.enumerate() {
+                if index != 0 {
+                    json.push(',');
+                }
+                json.push_str(&rule.0);
+            }
+            json.push(']');
             let id = format!("rustle-stage35-v1-{kind}-{}", hash(json.as_bytes()));
             Ok(Shard { id, json })
         })
@@ -775,17 +804,42 @@ mod tests {
 
     #[test]
     fn every_shard_repeats_exceptions_within_cap() {
-        let partitions = shard(
-            "network",
-            &[json!(1), json!(2), json!(3)],
-            &[json!("except")],
-            3,
-        )
-        .unwrap();
+        let actions = [json!(1), json!(2), json!(3)].map(|v| EncodedRule::new(&v).unwrap());
+        let exceptions = [EncodedRule::new(&json!("except")).unwrap()];
+        let partitions = shard("network", &actions, &exceptions, 3).unwrap();
         assert_eq!(partitions.len(), 2);
         assert_eq!(partitions[0].json, r#"[1,2,"except"]"#);
         assert_eq!(partitions[1].json, r#"[3,"except"]"#);
-        assert!(shard("network", &[json!(1)], &[json!(2)], 1).is_err());
+        assert!(shard("network", &actions, &exceptions, 1).is_err());
+    }
+
+    #[test]
+    fn compact_shards_preserve_json_bytes_and_cache_identity() {
+        let actions = [
+            json!({"trigger":{"url-filter":r#"a\b"],["#},"action":{"type":"block"}}),
+            json!({"selector":"тест\n#banner"}),
+            json!({"args":[1,true,null]}),
+        ];
+        let ignored = json!({"action":{"type":"ignore-previous-rules"}});
+        let encoded = actions.each_ref().map(|v| EncodedRule::new(v).unwrap());
+        let exceptions = [EncodedRule::new(&ignored).unwrap()];
+        for extra in [&exceptions[..], &[][..]] {
+            let shards = shard("network", &encoded, extra, 3).unwrap();
+            let chunks = actions.chunks(3 - extra.len());
+            assert_eq!(chunks.len(), shards.len());
+            for (chunk, actual) in chunks.zip(shards) {
+                let mut old = chunk.to_vec();
+                if !extra.is_empty() {
+                    old.push(ignored.clone());
+                }
+                let expected = serde_json::to_string(&old).unwrap();
+                assert_eq!(actual.json, expected);
+                assert_eq!(
+                    actual.id,
+                    format!("rustle-stage35-v1-network-{}", hash(expected.as_bytes()))
+                );
+            }
+        }
     }
 
     #[test]
