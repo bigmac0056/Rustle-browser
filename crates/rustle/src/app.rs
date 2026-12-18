@@ -270,6 +270,23 @@ impl App {
         proxy: EventLoopProxy<Message>,
         opts: Launch<'_>,
     ) -> AppResult<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            // Drain temporary Cocoa references from startup before the event loop.
+            // The returned App still owns its window and web views.
+            objc2::rc::autoreleasepool(|_| Self::new_unscoped(window, proxy, opts))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::new_unscoped(window, proxy, opts)
+        }
+    }
+
+    fn new_unscoped(
+        window: Window,
+        proxy: EventLoopProxy<Message>,
+        opts: Launch<'_>,
+    ) -> AppResult<Self> {
         let Launch {
             ephemeral: testing,
             placement: test_placement,
