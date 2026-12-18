@@ -1408,8 +1408,59 @@ body:is([data-placement="left"],[data-placement="right"]) #pins {
   align-items:stretch; gap:3px; padding:0 0 5px;
   border-inline-end:0; border-bottom:1px solid var(--border-strong);
 }
+/* A single tab strip still owns scroll and DOM order in all four layouts. */
+.tab-group {
+  display:flex; flex:0 0 auto; align-items:center; min-width:0;
+  max-width:min(180px, 48vw); height:var(--tab-h);
+  color:var(--text-primary); background:var(--bg-control);
+  border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+  box-shadow:inset 0 -3px var(--group-color);
+}
+[data-group-color="blue"] { --group-color:#4f8bea; }
+[data-group-color="teal"] { --group-color:#34a9a1; }
+[data-group-color="green"] { --group-color:#65a34f; }
+[data-group-color="amber"] { --group-color:#d58b2b; }
+[data-group-color="rose"] { --group-color:#d66a83; }
+[data-group-color="violet"] { --group-color:#a475e1; }
+.tab-group button {
+  display:flex; align-items:center; gap:5px; height:100%; min-height:0; min-width:0;
+  padding:0 6px; border:0; background:transparent; color:inherit;
+}
+.tab-group button:is(:hover,:focus-visible) { background:var(--accent-soft); }
+.tab-group-toggle { flex:1; }
+.tab-group-icon {
+  position:relative; flex:0 0 12px; height:8px; border:1px solid currentColor; border-radius:1px 2px 2px 2px;
+}
+.tab-group-icon::before {
+  content:""; position:absolute; top:-4px; left:-1px; width:5px; height:3px;
+  border:1px solid currentColor; border-bottom:0; border-radius:2px 2px 0 0;
+}
+.tab-group-label {
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; unicode-bidi:plaintext;
+  font-size:var(--font-size-sm); font-weight:650;
+}
+.tab-group-arrow {
+  flex:0 0 5px; height:5px; margin:0 2px 3px auto;
+  border-right:1px solid currentColor; border-bottom:1px solid currentColor; transform:rotate(45deg);
+}
+.tab-group-toggle[aria-expanded="false"] .tab-group-arrow { transform:rotate(-45deg); margin-bottom:0; }
+.tab-group-count { color:var(--text-secondary); font-size:var(--font-size-xs, 11px); }
+.tab[data-group-color]::before {
+  content:""; position:absolute; inset:auto 6px 0; height:2px;
+  background:var(--group-color); border-radius:3px; pointer-events:none;
+}
+body:is([data-placement="left"],[data-placement="right"]) .tab-group {
+  max-width:none; box-shadow:inset 3px 0 var(--group-color);
+}
+body:is([data-placement="left"],[data-placement="right"]) .tab[data-group-color] {
+  margin-inline-start:9px; width:calc(100% - 9px);
+}
+body:is([data-placement="left"],[data-placement="right"]) .tab[data-group-color]::before {
+  inset:4px auto 4px -5px; width:2px; height:auto;
+}
 #tab-menu {
-  position:fixed; z-index:100; padding:4px; width:min(212px, 96vw);
+  position:fixed; z-index:100; padding:4px; width:min(212px, calc(100vw - 8px));
+  max-height:calc(100vh - 8px); overflow:auto; overscroll-behavior:contain;
   background:var(--bg-elevated); color:var(--text-primary);
   border:1px solid var(--border-strong); border-radius:var(--radius-md);
   box-shadow:0 3px 14px #0003;
@@ -1423,6 +1474,31 @@ body:is([data-placement="left"],[data-placement="right"]) #pins {
 #tab-menu .ico { width:15px; height:15px; }
 #tab-menu-pin .ico { color:var(--accent); }
 #tab-menu button:disabled { opacity:.48; }
+#tab-menu button span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; unicode-bidi:plaintext; }
+#tab-group-options:not(:empty) { border-top:1px solid var(--border-subtle); padding-top:2px; }
+#group-editor {
+  position:fixed; z-index:101; inset:4px 4px auto auto;
+  display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:4px;
+  width:min(340px, calc(100vw - 8px)); max-height:calc(100vh - 8px);
+  overflow:auto; padding:6px; align-items:center;
+  color:var(--text-primary); background:var(--bg-elevated);
+  border:1px solid var(--border-strong); border-radius:var(--radius-md);
+  box-shadow:0 3px 14px #0003;
+}
+body[data-window-controls="true"] #group-editor { width:min(340px, calc(100vw - 92px)); }
+body[data-placement="bottom"] #group-editor { inset:auto 4px 4px auto; }
+#group-editor input {
+  grid-column:1/-1; min-width:0; height:26px; padding:2px 7px;
+  color:var(--text-primary); background:var(--bg-control);
+  border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+}
+#group-editor :is(select,button) { min-width:0; height:26px; min-height:0; font-size:12px; }
+#group-editor select { color:var(--text-primary); background:var(--bg-control); }
+#group-editor button { padding:0 6px; }
+#group-name[aria-invalid="true"] { outline:2px solid var(--group-error, #d36363); }
+#tab-drop-marker[data-into-group="true"] {
+  background:transparent; border:2px solid var(--accent); border-radius:var(--radius-sm);
+}
 #tab-drop-marker {
   position:fixed; z-index:90; pointer-events:none; border-radius:2px;
   background:var(--accent); box-shadow:0 0 0 1px var(--bg-chrome);
@@ -1430,12 +1506,15 @@ body:is([data-placement="left"],[data-placement="right"]) #pins {
 body[data-dragging-tab="true"] :is(#pins,#tabstrip,.tabname) {
   cursor:grabbing; user-select:none;
 }
-#tab-move-status {
+#tab-move-status, #group-error {
   position:absolute; width:1px; height:1px; overflow:hidden;
   clip-path:inset(50%); white-space:nowrap;
 }
 @media (forced-colors: active) {
   #tab-drop-marker { background:Highlight; forced-color-adjust:none; }
+  #tab-drop-marker[data-into-group="true"] { border-color:Highlight; }
+  .tab-group { border-color:ButtonText; }
+  .tab[data-group-color]::before { background:ButtonText; forced-color-adjust:none; }
 }
 </style>
 <style id="glass-style"></style>
@@ -1766,7 +1845,23 @@ body[data-dragging-tab="true"] :is(#pins,#tabstrip,.tabname) {
     <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M3 13 13 3"/></svg>
     Закрыть вкладку
   </button>
+  <button id="tab-group-create" role="menuitem" type="button" hidden>Создать группу</button>
+  <button id="tab-group-extract" role="menuitem" type="button" hidden>Извлечь из группы</button>
+  <button id="tab-group-edit" role="menuitem" type="button" hidden>Название и цвет</button>
+  <button id="tab-group-remove" role="menuitem" type="button" hidden>Разгруппировать</button>
+  <div id="tab-group-options" role="presentation"></div>
 </div>
+<form id="group-editor" role="dialog" aria-label="Название и цвет группы" hidden>
+  <input id="group-name" type="text" maxlength="96" aria-label="Название группы" aria-describedby="group-error" placeholder="Название группы" autocomplete="off" spellcheck="false">
+  <select id="group-color" aria-label="Цвет группы">
+    <option value="blue">Синий</option><option value="teal">Бирюзовый</option>
+    <option value="green">Зелёный</option><option value="amber">Янтарный</option>
+    <option value="rose">Розовый</option><option value="violet">Фиолетовый</option>
+  </select>
+  <button id="group-save" type="submit">Сохранить</button>
+  <button id="group-cancel" type="button">Отмена</button>
+  <span id="group-error" role="status" aria-live="polite"></span>
+</form>
 <script nonce="rustle-shell">
 'use strict';
 
@@ -1999,6 +2094,9 @@ function appearance(areas) {
     customizeVisible = false;
     return;
   }
+  dismissGroupEditor();
+  dismissTabMenu();
+  stopTabGesture();
   const place = (element,[x,y,width,height]) => {
     element.setAttribute('style','position:absolute;left:'+x+'px;top:'+y+'px;width:'+width+'px;height:'+height+'px');
   };
@@ -2173,12 +2271,15 @@ function closePalette(restoreFocus) {
 }
 function togglePalette() {
   if (paletteVisible) { closePalette(true); return false; }
-  const before = document.hasFocus() ? document.activeElement : null;
+  let before = document.hasFocus() ? document.activeElement : null;
+  if (before && tabMenu.contains(before)) before = menuTarget?.origin ?? null;
+  if (before && groupEditor.contains(before)) before = editorTarget?.origin ?? null;
   paletteOrigin = before && before !== document.body && !el('palette-panel').contains(before) &&
     !(customizeVisible && el('customize-panel').contains(before)) &&
     !(libraryVisible && el('library').contains(before)) ? before : null;
   if (libraryVisible) closeLibrary(false);
   closeOverlays(false);
+  dismissGroupEditor();
   dismissTabMenu();
   stopTabGesture();
   paletteVisible = true;
@@ -2570,6 +2671,9 @@ function setLibraryKind(kind) {
 }
 function openLibrary() {
   if (libraryVisible || activePrivate) return;
+  dismissGroupEditor();
+  dismissTabMenu();
+  stopTabGesture();
   closeOverlays(false);
   libraryVisible = true;
   el('chrome').hidden = true; el('library').hidden = false;
@@ -2598,16 +2702,67 @@ const pinCommand = el('tab-menu-pin');
 const closeCommand = el('tab-menu-close');
 const earlierCommand = el('tab-menu-earlier'), laterCommand = el('tab-menu-later');
 const moveMarker = el('tab-drop-marker');
-let menuTarget = null;
+const groupEditor = el('group-editor'), groupNameInput = el('group-name'), groupColorInput = el('group-color');
+const groupOptions = el('tab-group-options');
+const groupCreate = el('tab-group-create'), groupExtract = el('tab-group-extract');
+const groupEdit = el('tab-group-edit'), groupRemove = el('tab-group-remove');
+const groupColors = new Set(['blue','teal','green','amber','rose','violet']);
+const groupId = value => tabId(value) && value !== '0' && BigInt(value) <= 18446744073709551615n;
+function groupInMode(id, privateMode) {
+  if (!groupId(id)) return false;
+  const value = BigInt(id);
+  return privateMode ? value >= 9223372036854775808n : value < 9223372036854775807n;
+}
+const groupNodes = new Map();
+let groups = new Map(), groupStructure = '';
+let menuTarget = null, menuChoices = [], editorTarget = null;
 let tabOrder = [], orderKey = '', pendingTabMove = null;
 let tabGesture = null, swallowDragClick = false;
 
 const tabAxis = () => ['left','right'].includes(document.body.dataset.placement) ? 'y' : 'x';
-function orderItem(tab) {
-  return {id:tab.id, lane:tab.private === true ? 'private' :
-    tab.canPin === true && tab.pinned === true ? 'pinned' : 'regular'};
+function groupName(value) {
+  if (typeof value !== 'string' || value.length > 256 ||
+      /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(value)) return null;
+  const name = value.trim();
+  return name && Array.from(name).length <= 48 ? name : null;
 }
-const tabOrderKey = order => order.map(t => t.id + ':' + t.lane).join(',');
+function scopedGroups(raw, tabs, privateMode) {
+  if (!Array.isArray(raw)) return new Map();
+  const offMode = new Set(tabs.filter(t => t.private !== privateMode || t.pinned === true)
+    .map(t => t.groupId).filter(groupId));
+  const next = new Map();
+  for (const g of raw.slice(0,128)) {
+    if (!g || !groupInMode(g.id,privateMode) || offMode.has(g.id) || next.has(g.id) ||
+        !groupColors.has(g.color) || typeof g.collapsed !== 'boolean') continue;
+    const name = groupName(g.name);
+    if (name) next.set(g.id,{id:g.id,name,color:g.color,collapsed:g.collapsed,members:0});
+  }
+  return next;
+}
+function orderItem(tab, privateMode, nextGroups) {
+  const lane = tab.private === true ? 'private' :
+    tab.canPin === true && tab.pinned === true ? 'pinned' : 'regular';
+  const eligible = tab.private === privateMode && lane !== 'pinned' && groupId(tab.id);
+  const group = eligible ? nextGroups.get(tab.groupId) : null;
+  if (group) group.members++;
+  return {id:tab.id,lane,eligible,group:group?.id ?? null};
+}
+const tabOrderKey = order => order.map(t => t.id + ':' + t.lane + ':' + (t.group || '')).join(',');
+const orderFor = id => tabOrder.find(t => t.id === id);
+const groupCommand = (op, fields) => send('tabGroup',{op,...fields});
+function sendGroupPlace(id, group, targetId, position) {
+  const from = orderFor(id);
+  if (!from?.eligible || from.group === group || (group !== null && !groups.has(group))) return;
+  const fields = {tabId:id,groupId:group};
+  if (targetId !== undefined) {
+    const to = orderFor(targetId);
+    if ((position !== 'before' && position !== 'after') || !to?.eligible ||
+        to.lane !== from.lane || to.group !== group || targetId === id) return;
+    fields.targetId = targetId;
+    fields.position = position;
+  }
+  groupCommand('place',fields);
+}
 function tabSegment(id) {
   const index = tabOrder.findIndex(t => t.id === id);
   if (index < 0) return null;
@@ -2620,12 +2775,18 @@ function tabSegment(id) {
 function tabNeighbor(id, step) {
   const segment = tabSegment(id);
   const to = segment ? segment.index + step : -1;
-  return segment && to >= segment.first && to <= segment.last ? tabOrder[to].id : null;
+  return segment && to >= segment.first && to <= segment.last &&
+    tabOrder[to].group === tabOrder[segment.index].group &&
+    !nodes.get(tabOrder[to].id)?.row.hidden ? tabOrder[to].id : null;
 }
 function planTabMove(id, targetId, position) {
   const segment = tabSegment(id);
   const index = tabOrder.findIndex(t => t.id === targetId);
-  if (!segment || id === targetId || index < segment.first || index > segment.last) return null;
+  if (!segment || id === targetId || index < segment.first || index > segment.last ||
+      tabOrder[index].group !== tabOrder[segment.index].group) return null;
+  for (let i = Math.min(index,segment.index); i <= Math.max(index,segment.index); i++) {
+    if (tabOrder[i].group !== tabOrder[segment.index].group) return null;
+  }
   const slot = index + (position === 'after' ? 1 : 0);
   const to = slot - (segment.index < slot ? 1 : 0);
   return to === segment.index ? null : to;
@@ -2654,6 +2815,41 @@ const inRect = (x,y,r) => x >= r.left && x < r.right && y >= r.top && y < r.bott
 const axisStart = (r,axis) => axis === 'x' ? r.left : r.top;
 const axisEnd = (r,axis) => axis === 'x' ? r.right : r.bottom;
 const clamp = (n,lo,hi) => Math.max(lo,Math.min(n,hi));
+function locateGroupLane(g) {
+  const bounds = rectFor(g.scroller);
+  if (!inRect(g.x,g.y,bounds)) return null;
+  const hit = document.elementFromPoint(g.x,g.y);
+  if (!hit || !g.scroller.contains(hit)) return null;
+  const segment = tabSegment(g.id);
+  const pos = g.axis === 'x' ? g.x : g.y;
+  return segment ? {bounds,segment,pos,hit} : null;
+}
+function groupDropSlot(g) {
+  const lane = locateGroupLane(g);
+  if (!lane) return null;
+  const {bounds,segment,pos,hit} = lane;
+  const {id,axis,x,y} = g;
+  const from = tabOrder[segment.index];
+  for (const [group,node] of groupNodes) {
+    const rect = node.row.getBoundingClientRect();
+    if (node.row.contains(hit) || inRect(x,y,rect)) {
+      return from.group === group ? null : {bounds,rect,group,into:true};
+    }
+  }
+  for (let i = segment.first; i <= segment.last; i++) {
+    const item = tabOrder[i], node = nodes.get(item.id);
+    if (!node || node.row.hidden || item.id === id) continue;
+    const rect = node.row.getBoundingClientRect();
+    if (!inRect(x,y,rect)) continue;
+    const position = pos < (axisStart(rect,axis)+axisEnd(rect,axis))/2 ? 'before' : 'after';
+    if (item.group !== from.group) {
+      return {bounds,rect,group:item.group,targetId:item.id,position};
+    }
+    return planTabMove(id,item.id,position) === null ? null : {bounds,rect,targetId:item.id,position};
+  }
+  return null;
+}
+const groupDrag = g => groups.size > 0 && g.scroller === el('tabstrip') && orderFor(g.id)?.eligible;
 function locateTabLane(g) {
   const {x,y,axis,scroller,id} = g;
   const bounds = rectFor(scroller);
@@ -2675,6 +2871,7 @@ function locateTabLane(g) {
   return {bounds,segment,pos};
 }
 function tabDropSlot(g) {
+  if (groupDrag(g)) return groupDropSlot(g);
   const lane = locateTabLane(g);
   if (!lane) return null;
   const {bounds,segment,pos} = lane;
@@ -2698,6 +2895,14 @@ function updateTabMarker(g) {
   moveMarker.hidden = !slot;
   if (!slot) return;
   const {bounds, rect, position} = slot;
+  moveMarker.dataset.intoGroup = String(slot.into === true);
+  if (slot.into) {
+    const left = Math.max(bounds.left,rect.left), top = Math.max(bounds.top,rect.top);
+    const width = Math.min(bounds.right,rect.right) - left, height = Math.min(bounds.bottom,rect.bottom) - top;
+    if (width <= 0 || height <= 0) { moveMarker.hidden = true; return; }
+    moveMarker.setAttribute('style','left:'+left+'px;top:'+top+'px;width:'+width+'px;height:'+height+'px');
+    return;
+  }
   const vertical = g.axis === 'y';
   const loc = position === 'before' ? axisStart(rect,g.axis) : axisEnd(rect,g.axis);
   const line = clamp(loc - 1.5,axisStart(bounds,g.axis),axisEnd(bounds,g.axis) - 3);
@@ -2719,7 +2924,7 @@ function stopTabGesture() {
   if (g.dragging && g.button.hasPointerCapture(g.pointer)) g.button.releasePointerCapture(g.pointer);
 }
 function edgeScroll(g) {
-  const lane = locateTabLane(g);
+  const lane = groupDrag(g) ? locateGroupLane(g) : locateTabLane(g);
   if (!lane) return null;
   const horizontal = g.axis === 'x';
   const offset = horizontal ? 'scrollLeft' : 'scrollTop';
@@ -2758,7 +2963,7 @@ function beginTabGesture(id, e) {
   if (tabGesture || e.button !== 0 || e.ctrlKey || e.isPrimary === false ||
       e.pointerType !== 'mouse') return;
   const node = nodes.get(id);
-  if (!tabSegment(id) || !node?.select.setPointerCapture) return;
+  if (!tabSegment(id) || !node?.select.setPointerCapture || node.row.hidden) return;
   tabGesture = {id, pointer:e.pointerId, x:e.clientX, y:e.clientY,
     startX:e.clientX, startY:e.clientY, axis:tabAxis(), button:node.select,
     scroller:el(node.pinned ? 'pins' : 'tabstrip'), dragging:false, frame:null,lastFrame:null};
@@ -2785,7 +2990,8 @@ document.addEventListener('pointerup', e => {
   g.x = e.clientX; g.y = e.clientY;
   const slot = g.dragging && e.button === 0 ? tabDropSlot(g) : null;
   stopTabGesture();
-  if (slot) sendTabMove(g.id,slot.targetId,slot.position);
+  if (slot?.group !== undefined) sendGroupPlace(g.id,slot.group,slot.targetId,slot.position);
+  else if (slot) sendTabMove(g.id,slot.targetId,slot.position);
 });
 for (const type of ['pointercancel','lostpointercapture']) {
   document.addEventListener(type, e => {
@@ -2799,67 +3005,195 @@ document.addEventListener('click', e => {
   e.preventDefault();
   e.stopImmediatePropagation();
 }, true);
+function restoreGroupFocus(origin, fallback = false) {
+  if (!document.hasFocus()) return;
+  if (origin?.isConnected && origin.getClientRects().length) origin.focus({preventScroll:true});
+  else if (fallback) (nodes.get(activeId)?.select || el('newTab')).focus({preventScroll:true});
+}
 function dismissTabMenu(restore = false) {
   if (!menuTarget) return;
-  const node = nodes.get(menuTarget.id);
+  const {origin,trigger = origin} = menuTarget;
   menuTarget = null;
   tabMenu.hidden = true;
-  node?.select.setAttribute('aria-expanded','false');
-  if (restore) node?.select.focus();
+  trigger.setAttribute('aria-expanded','false');
+  groupOptions.replaceChildren();
+  menuChoices = [];
+  if (restore) restoreGroupFocus(origin);
+}
+function presentTabMenu(target, rect, event, choices) {
+  menuTarget = target;
+  menuChoices = choices.filter(b => !b.hidden && !b.disabled);
+  (target.trigger || target.origin).setAttribute('aria-expanded','true');
+  tabMenu.setAttribute('aria-label',target.kind === 'group' ? 'Действия с группой' : 'Действия с вкладкой');
+  tabMenu.hidden = false;
+  const x = event.clientX || rect.left;
+  const y = event.clientY || rect.bottom;
+  const inset = document.body.dataset.windowControls === 'true' ? 88 : 4;
+  const left = Math.max(4, Math.min(Math.max(inset,x), window.innerWidth - tabMenu.offsetWidth - 4));
+  const top = Math.max(4, Math.min(y, window.innerHeight - tabMenu.offsetHeight - 4));
+  tabMenu.setAttribute('style','left:'+left+'px;top:'+top+'px');
+  tabMenu.scrollTop = 0;
+  menuChoices[0]?.focus();
 }
 function showTabMenu(id, event) {
   event.preventDefault();
-  const node = nodes.get(id);
-  if (!node) return;
+  const node = nodes.get(id), item = orderFor(id);
+  if (!node || !item || node.row.hidden) return;
+  dismissGroupEditor();
   dismissTabMenu();
-  menuTarget = {id, pinned:node.pinned, canPin:node.canPin};
+  const target = {kind:'tab',id,origin:node.select,pinned:node.pinned,canPin:node.canPin};
   const canEarlier = tabNeighbor(id,-1) !== null, canLater = tabNeighbor(id,1) !== null;
   earlierCommand.hidden = laterCommand.hidden = !canEarlier && !canLater;
   earlierCommand.disabled = !canEarlier;
   laterCommand.disabled = !canLater;
-  node.select.setAttribute('aria-expanded','true');
   pinCommand.hidden = !node.canPin;
+  closeCommand.hidden = false;
+  groupCreate.hidden = !item.eligible;
+  groupExtract.hidden = !item.eligible || item.group === null;
+  groupEdit.hidden = groupRemove.hidden = true;
   el('tab-menu-label').textContent = node.pinned ? 'Открепить вкладку' : 'Закрепить вкладку';
-  tabMenu.hidden = false;
-  const rect = node.row.getBoundingClientRect();
-  const x = event.clientX || rect.left;
-  const y = event.clientY || rect.bottom;
-  const inset = document.body.dataset.windowControls === 'true' ? 88 : 4;
-  const left = Math.max(inset, Math.min(x, window.innerWidth - tabMenu.offsetWidth - 4));
-  const top = Math.max(4, Math.min(y, window.innerHeight - tabMenu.offsetHeight - 4));
-  tabMenu.setAttribute('style','left:'+left+'px;top:'+top+'px');
-  (node.canPin ? pinCommand : closeCommand).focus();
+  const options = [];
+  if (item.eligible) {
+    let ordinal = 0;
+    for (const group of groups.values()) {
+      const n = ++ordinal;
+      if (group.id === item.group) continue;
+      const choose = make('button','tab-group-destination');
+      choose.type = 'button';
+      choose.setAttribute('role','menuitem');
+      choose.dataset.targetGroup = group.id;
+      const label = 'В группу '+n+': '+group.name;
+      choose.setAttribute('aria-label',label);
+      choose.title = label;
+      choose.append(make('span','',label));
+      choose.onclick = () => {
+        if (menuTarget !== target) return;
+        dismissTabMenu(true);
+        sendGroupPlace(id,group.id);
+      };
+      options.push(choose);
+    }
+  }
+  groupOptions.replaceChildren(...options);
+  presentTabMenu(target,node.row.getBoundingClientRect(),event,
+    [pinCommand,earlierCommand,laterCommand,closeCommand,groupCreate,groupExtract,...options]);
+}
+function showGroupMenu(id, event = {}, origin) {
+  event.preventDefault?.();
+  const node = groupNodes.get(id);
+  if (!node || !groups.has(id)) return;
+  dismissGroupEditor();
+  dismissTabMenu();
+  pinCommand.hidden = earlierCommand.hidden = laterCommand.hidden = closeCommand.hidden =
+    groupCreate.hidden = groupExtract.hidden = true;
+  groupEdit.hidden = groupRemove.hidden = false;
+  presentTabMenu({kind:'group',id,origin:origin || node.menu,trigger:node.menu},node.row.getBoundingClientRect(),event,[groupEdit,groupRemove]);
 }
 pinCommand.onclick = () => {
-  if (!menuTarget?.canPin) return;
-  const {id, pinned} = menuTarget;
+  if (menuTarget?.kind !== 'tab' || !menuTarget.canPin) return;
+  const {id,pinned} = menuTarget;
   dismissTabMenu(true);
   send('setTabPinned',{id,pinned:!pinned});
 };
 closeCommand.onclick = () => {
-  if (!menuTarget) return;
+  if (menuTarget?.kind !== 'tab') return;
   const {id} = menuTarget;
   dismissTabMenu();
   send('closeTab',{id});
 };
 for (const [button,step] of [[earlierCommand,-1],[laterCommand,1]]) {
   button.onclick = () => {
-    if (!menuTarget || button.disabled || button.hidden) return;
+    if (menuTarget?.kind !== 'tab' || button.disabled || button.hidden) return;
     const {id} = menuTarget;
     dismissTabMenu(true);
     moveNeighbor(id,step);
   };
 }
+groupCreate.onclick = () => {
+  if (menuTarget?.kind === 'tab' && orderFor(menuTarget.id)?.eligible) showGroupEditor(menuTarget);
+};
+groupExtract.onclick = () => {
+  if (menuTarget?.kind !== 'tab' || groupExtract.hidden) return;
+  const {id} = menuTarget;
+  dismissTabMenu(true);
+  sendGroupPlace(id,null);
+};
+groupEdit.onclick = () => {
+  if (menuTarget?.kind === 'group') showGroupEditor(menuTarget);
+};
+groupRemove.onclick = () => {
+  if (menuTarget?.kind !== 'group' || !groups.has(menuTarget.id)) return;
+  const {id} = menuTarget;
+  dismissTabMenu(true);
+  groupCommand('remove',{groupId:id});
+};
+function showGroupEditor(target) {
+  const group = target.kind === 'group' ? groups.get(target.id) : null;
+  if (target.kind === 'group' && !group) return;
+  dismissTabMenu();
+  editorTarget = {...target,currentName:group?.name ?? '',currentColor:group?.color ?? 'blue'};
+  groupNameInput.value = editorTarget.currentName;
+  groupColorInput.value = editorTarget.currentColor;
+  groupNameInput.setAttribute('aria-invalid','false');
+  el('group-error').textContent = '';
+  groupEditor.setAttribute('aria-label',group ? 'Название и цвет группы' : 'Создать группу');
+  groupEditor.hidden = false;
+  groupNameInput.focus();
+}
+function dismissGroupEditor(restore = false) {
+  if (!editorTarget) return;
+  const {origin} = editorTarget;
+  editorTarget = null;
+  groupEditor.hidden = true;
+  groupNameInput.value = '';
+  groupNameInput.setAttribute('aria-invalid','false');
+  el('group-error').textContent = '';
+  groupColorInput.value = 'blue';
+  if (restore) restoreGroupFocus(origin,true);
+}
+groupNameInput.oninput = () => {
+  groupNameInput.setAttribute('aria-invalid','false');
+  el('group-error').textContent = '';
+};
+groupEditor.onsubmit = event => {
+  event.preventDefault();
+  if (!editorTarget || editorTarget.composing) return;
+  const name = groupName(groupNameInput.value), color = groupColorInput.value;
+  if (!name || !groupColors.has(color)) {
+    groupNameInput.setAttribute('aria-invalid','true');
+    el('group-error').textContent = 'Название должно содержать от 1 до 48 знаков без управляющих символов.';
+    groupNameInput.focus();
+    return;
+  }
+  const target = editorTarget;
+  if (target.kind === 'tab' && orderFor(target.id)?.eligible) {
+    dismissGroupEditor(true);
+    groupCommand('create',{tabId:target.id,name,color});
+  } else if (target.kind === 'group' && groups.has(target.id)) {
+    const fields = {groupId:target.id};
+    if (name !== target.currentName) fields.name = name;
+    if (color !== target.currentColor) fields.color = color;
+    dismissGroupEditor(true);
+    if (fields.name !== undefined || fields.color !== undefined) groupCommand('update',fields);
+  } else dismissGroupEditor(true);
+};
+groupNameInput.oncompositionstart = () => { if (editorTarget) editorTarget.composing = true; };
+groupNameInput.oncompositionend = () => { if (editorTarget) editorTarget.composing = false; };
+groupEditor.onkeydown = event => {
+  if (event.key !== 'Escape' || event.isComposing || editorTarget?.composing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  dismissGroupEditor(true);
+};
+el('group-cancel').onclick = () => dismissGroupEditor(true);
 tabMenu.onkeydown = e => {
   if (['ArrowDown','ArrowUp','Home','End'].includes(e.key)) {
     e.preventDefault();
-    const options = [pinCommand,earlierCommand,laterCommand,closeCommand]
-      .filter(button => !button.hidden && !button.disabled);
-    const i = options.indexOf(document.activeElement);
-    const next = e.key === 'Home' ? 0 : e.key === 'End' ? options.length-1 :
-      i < 0 ? (e.key === 'ArrowUp' ? options.length-1 : 0) :
-      (i + (e.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
-    options[next]?.focus();
+    const i = menuChoices.indexOf(document.activeElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? menuChoices.length-1 :
+      i < 0 ? (e.key === 'ArrowUp' ? menuChoices.length-1 : 0) :
+      (i + (e.key === 'ArrowUp' ? -1 : 1) + menuChoices.length) % menuChoices.length;
+    menuChoices[next]?.focus();
   } else if (e.key === 'Escape' || e.key === 'Tab') {
     e.preventDefault();
     e.stopPropagation();
@@ -2869,14 +3203,58 @@ tabMenu.onkeydown = e => {
 document.addEventListener('pointerdown', e => {
   if (e.isPrimary !== false && !tabGesture) swallowDragClick = false;
   if (menuTarget && !tabMenu.contains(e.target)) dismissTabMenu();
+  if (editorTarget && !groupEditor.contains(e.target)) dismissGroupEditor();
 }, true);
 // WebKit can blur a focused button before dispatching a click on its sibling.
 tabMenu.onmousedown = e => e.preventDefault();
 tabMenu.onfocusout = e => {
   if (!tabMenu.contains(e.relatedTarget)) dismissTabMenu();
 };
-for (const type of ['blur','resize']) {
-  window.addEventListener?.(type, () => { dismissTabMenu(); stopTabGesture(); });
+window.addEventListener?.('blur', () => { dismissGroupEditor(); dismissTabMenu(); stopTabGesture(); });
+window.addEventListener?.('resize', () => { dismissTabMenu(); stopTabGesture(); });
+function makeTabGroup(id) {
+  const row = make('div','tab-group');
+  row.dataset.groupId = id;
+  const toggle = make('button','tab-group-toggle');
+  toggle.type = 'button';
+  toggle.id = 'tab-group-'+id;
+  toggle.setAttribute('aria-keyshortcuts','Shift+F10');
+  const icon = make('span','tab-group-icon');
+  const name = make('span','tab-group-label'), count = make('span','tab-group-count');
+  const arrow = make('span','tab-group-arrow');
+  for (const piece of [icon,count,arrow]) piece.setAttribute('aria-hidden','true');
+  toggle.append(icon,name,count,arrow);
+  toggle.onclick = () => {
+    const group = groups.get(id);
+    if (group && row.isConnected) groupCommand('collapse',{groupId:id,collapsed:!group.collapsed});
+  };
+  const menu = make('button','tab-group-menu','⋯');
+  menu.type = 'button';
+  menu.setAttribute('aria-haspopup','menu');
+  menu.onclick = event => showGroupMenu(id,event);
+  row.oncontextmenu = e => showGroupMenu(id,e);
+  toggle.onkeydown = e => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showGroupMenu(id,e,toggle);
+  };
+  row.append(toggle,menu);
+  return {row,toggle,name,count,menu};
+}
+function updateTabGroup(group) {
+  let node = groupNodes.get(group.id);
+  if (!node) {
+    node = makeTabGroup(group.id);
+    groupNodes.set(group.id,node);
+  }
+  node.name.textContent = group.name;
+  node.count.textContent = String(group.members);
+  node.row.dataset.groupColor = group.color;
+  node.toggle.setAttribute('aria-expanded',String(!group.collapsed));
+  const accessible = 'Группа «'+group.name+'», вкладок: '+group.members;
+  node.toggle.setAttribute('aria-label',accessible);
+  node.toggle.title = accessible;
+  node.menu.setAttribute('aria-label','Действия с группой «'+group.name+'»');
+  node.menu.title = 'Действия с группой';
+  return node.row;
 }
 function makeTab(id) {
   const row = make('div', 'tab');
@@ -2995,16 +3373,39 @@ function renderTabs(state) {
     ids.add(tab.id);
     return true;
   });
-  const newOrder = visible.map(orderItem);
-  const newKey = tabOrderKey(newOrder), structureChanged = newKey !== orderKey;
-  if (structureChanged || reoriented) {
-    stopTabGesture();
+  const nextActive = tabId(state.activeId) ? state.activeId : null;
+  const previousPrivate = activePrivate;
+  const nextPrivate = state.activePrivate === true || visible.some(tab => tab.id === nextActive && tab.private === true);
+  const nextGroups = scopedGroups(state.tabGroups,visible,nextPrivate);
+  const newOrder = visible.map(tab => orderItem(tab,nextPrivate,nextGroups));
+  const activeGroup = nextGroups.get(newOrder.find(t => t.id === nextActive)?.group);
+  const newGroupStructure = [...nextGroups.values()].map(g => g.id+':'+Number(g.collapsed)).join(',') +
+    (activeGroup?.collapsed ? '/'+nextActive : '');
+  const newKey = tabOrderKey(newOrder), orderChanged = newKey !== orderKey;
+  const structuresChanged = orderChanged || groupStructure !== newGroupStructure || previousPrivate !== nextPrivate;
+  const cosmeticChange = [...nextGroups.values()].some(g => {
+    const before = groups.get(g.id);
+    return g.name !== before?.name || g.color !== before?.color;
+  });
+  const focused = document.hasFocus() ? document.activeElement : null;
+  const transientOrigin = menuTarget?.origin || editorTarget?.origin;
+  let transientCancelled = false;
+  if (structuresChanged || reoriented) stopTabGesture();
+  if (structuresChanged || reoriented || oldActive !== nextActive || cosmeticChange) {
+    transientCancelled ||= Boolean(menuTarget && focused && tabMenu.contains(focused));
     dismissTabMenu();
   }
-  const performedMove = structureChanged && pendingTabMove?.expected === newKey && !reoriented ? pendingTabMove : null;
-  if (structureChanged || reoriented) pendingTabMove = null;
+  const editingGroup = editorTarget?.kind === 'group' ? nextGroups.get(editorTarget.id) : null;
+  if (editorTarget && (structuresChanged || reoriented || oldActive !== nextActive ||
+      (editingGroup && (editingGroup.name !== editorTarget.currentName || editingGroup.color !== editorTarget.currentColor)))) {
+    transientCancelled ||= Boolean(focused && groupEditor.contains(focused));
+    dismissGroupEditor();
+  }
+  const performedMove = orderChanged && pendingTabMove?.expected === newKey && !reoriented ? pendingTabMove : null;
+  if (structuresChanged || reoriented) pendingTabMove = null;
   tabOrder = newOrder; orderKey = newKey;
-  activeId = tabId(state.activeId) ? state.activeId : null;
+  groups = nextGroups; groupStructure = newGroupStructure;
+  activeId = nextActive; activePrivate = nextPrivate;
   document.body.dataset.placement = state.placement;
   document.body.dataset.windowControls = String(state.placement === 'top' && state.windowControls === true);
   el('placement').value = state.placement;
@@ -3013,58 +3414,86 @@ function renderTabs(state) {
   el('reopenTab').disabled = state.canReopen !== true;
   const list = el('tabstrip');
   const pins = el('pins');
-  // A sibling content WebView can own native focus while this document
-  // still reports its last active element.
-  const focused = document.hasFocus() ? document.activeElement : null;
-  let moved = false;
-  let pinCount = 0, regularCount = 0;
-  for (const tab of visible) {
-    let node = nodes.get(tab.id);
-    if (!node) {
-      node = makeTab(tab.id);
-      nodes.set(tab.id, node);
+  // Keep the native content focus independent from the shell DOM's last focus.
+  let moved = false, lostGroupControl = false;
+  for (const [id,node] of groupNodes) {
+    if (!groups.has(id)) {
+      lostGroupControl ||= Boolean(focused && node.row.contains(focused));
+      node.row.remove();
+      groupNodes.delete(id);
     }
-    updateTab(node, tab);
-    const group = node.pinned ? pins : list;
-    const index = node.pinned ? pinCount++ : regularCount++;
-    if (node.row !== group.children[index]) {
-      group.insertBefore(node.row, group.children[index] || null);
+  }
+  for (const [id,node] of nodes) {
+    if (!ids.has(id)) { node.row.remove(); nodes.delete(id); }
+  }
+  function put(container,row,index) {
+    if (row !== container.children[index]) {
+      container.insertBefore(row,container.children[index] || null);
       moved = true;
     }
   }
-  for (const [id, node] of nodes) {
-    if (!ids.has(id)) {
-      node.row.remove();
-      nodes.delete(id);
+  const empty = [...groups.values()].filter(g => !g.members);
+  const seenGroups = new Set();
+  let pinCount = 0, regularCount = 0, lastScoped = -1, hiddenFocusGroup = null;
+  for (let i = 0; i < tabOrder.length; i++) if (tabOrder[i].eligible) lastScoped = i;
+  if (lastScoped < 0) {
+    for (const g of empty) put(list,updateTabGroup(g),regularCount++);
+  }
+  for (let i = 0; i < visible.length; i++) {
+    const tab = visible[i], item = tabOrder[i];
+    let node = nodes.get(tab.id);
+    if (!node) {
+      node = makeTab(tab.id);
+      nodes.set(tab.id,node);
+    }
+    updateTab(node,tab);
+    const group = groups.get(item.group);
+    if (group) {
+      if (!seenGroups.has(group.id)) {
+        put(list,updateTabGroup(group),regularCount++);
+        seenGroups.add(group.id);
+      }
+      node.row.dataset.groupColor = group.color;
+      node.row.dataset.groupId = group.id;
+      node.select.setAttribute('aria-label',node.select.title + ', группа «'+group.name+'»');
+    } else {
+      delete node.row.dataset.groupColor;
+      delete node.row.dataset.groupId;
+    }
+    node.row.hidden = Boolean(group?.collapsed && tab.id !== activeId);
+    if (node.row.hidden && focused && node.row.contains(focused)) hiddenFocusGroup = group.id;
+    put(node.pinned ? pins : list,node.row,node.pinned ? pinCount++ : regularCount++);
+    if (i === lastScoped) {
+      for (const g of empty) put(list,updateTabGroup(g),regularCount++);
     }
   }
   pins.hidden = !pinCount;
-  if (menuTarget) {
+  if (menuTarget?.kind === 'tab') {
     const target = nodes.get(menuTarget.id);
-    if (reoriented || oldActive !== activeId || !target ||
-        target.pinned !== menuTarget.pinned || target.canPin !== menuTarget.canPin) dismissTabMenu();
+    if (!target || target.pinned !== menuTarget.pinned || target.canPin !== menuTarget.canPin) dismissTabMenu();
   }
-  if (moved && focused?.isConnected && document.hasFocus() &&
-      document.activeElement !== focused && !tabMenu.contains(focused)) {
-    focused.focus({preventScroll:true});
-  }
+  if (hiddenFocusGroup) restoreGroupFocus(groupNodes.get(hiddenFocusGroup)?.toggle,true);
+  else if (transientCancelled) {
+    restoreGroupFocus(previousPrivate === nextPrivate ? transientOrigin : null,true);
+  } else if (lostGroupControl) restoreGroupFocus(null,true);
+  else if (moved && focused?.isConnected && document.hasFocus() &&
+      document.activeElement !== focused && !tabMenu.contains(focused)) restoreGroupFocus(focused);
   if (performedMove && oldActive === activeId) {
     const movedTab = nodes.get(performedMove.id);
     if (performedMove.reveal && document.hasFocus() && document.activeElement === movedTab?.select) {
       movedTab.row.scrollIntoView({block:'nearest',inline:'nearest'});
     }
-    const segment = tabSegment(performedMove.id);
+    const segment = tabSegment(performedMove.id), item = tabOrder[segment.index];
+    const scope = tabOrder.slice(segment.first,segment.last+1).filter(t => t.group === item.group);
     el('tab-move-status').textContent = 'Вкладка перемещена: позиция '+
-      (segment.index-segment.first+1)+' из '+(segment.last-segment.first+1)+'.';
-  } else if (oldActive !== activeId || reoriented || moved) {
+      (scope.indexOf(item)+1)+' из '+scope.length+'.';
+  } else if (oldActive !== activeId || reoriented || moved || structuresChanged) {
     nodes.get(activeId)?.row.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   if (tabGesture?.dragging) {
     updateTabMarker(tabGesture);
     scheduleTabScroll(tabGesture);
   }
-  const previousPrivate = activePrivate;
-  activePrivate = state.activePrivate === true || visible.some(tab => tab.id === activeId && tab.private === true);
   el('private-state').hidden = !activePrivate;
   el('sp-clock-size').disabled = activePrivate;
   el('sp-photo').disabled = activePrivate;
@@ -3104,6 +3533,8 @@ window.rustleUi = {
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {
     if (which === 'palette') { focusPalette(); return; }
+    dismissGroupEditor();
+    dismissTabMenu();
     closeLibrary(false);
     closeOverlays(false);
     const find = which === 'find';

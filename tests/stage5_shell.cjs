@@ -55,6 +55,9 @@ function setup() {
   }
   for (const id of ['palette-search','palette-close','palette-mode-tabs','palette-mode-commands','palette-list',
     'palette-results','palette-empty','palette-count']) by('palette-panel').append(by(id));
+  for (const id of ['group-name','group-color','group-save','group-cancel','group-error']) by('group-editor').append(by(id));
+  for (const id of ['tab-menu-pin','tab-menu-earlier','tab-menu-later','tab-menu-close',
+    'tab-group-create','tab-group-extract','tab-group-edit','tab-group-remove','tab-group-options']) by('tab-menu').append(by(id));
   const allowed = new Set('button div p span option img'.split(' '));
   const events = new Map();
   const document = {body:new Element('body'),hasFocus:()=>true,getElementById:by,addEventListener:(evt,fn)=>events.set(evt,fn),
@@ -409,7 +412,7 @@ test('private and ineligible tabs can only close, and Escape cancels the menu',(
   }
 });
 
-function reorderFixture(placement, tabs) {
+function reorderFixture(placement, tabs, fields={}, span) {
   const context=setup();
   const {ui,by,document,events,frames}=context;
   const vertical=placement==='left'||placement==='right';
@@ -418,18 +421,19 @@ function reorderFixture(placement, tabs) {
   const draw=(container,area) => {
     container.getBoundingClientRect=()=>area;
     container.clientWidth=area.right-area.left;container.clientHeight=area.bottom-area.top;
-    container.children.forEach((row,i) => {
+    const painted=container.children.filter(row=>!row.hidden);
+    painted.forEach((row,i) => {
       row.getBoundingClientRect=()=>vertical
         ? box(area.left,area.top+i*28-container.scrollTop,110,26)
         : box(area.left+i*64-container.scrollLeft,area.top,60,26);
     });
-    container.scrollWidth=vertical ? container.clientWidth : container.children.length*64;
-    container.scrollHeight=vertical ? container.children.length*28 : container.clientHeight;
+    container.scrollWidth=vertical ? container.clientWidth : painted.length*64;
+    container.scrollHeight=vertical ? painted.length*28 : container.clientHeight;
   };
-  function show(order=tabs, nextPlacement=placement) {
-    ui.tabs(snapshot(tabs[0].id,order,{placement:nextPlacement}));
+  function show(order=tabs, nextPlacement=placement, latest=fields) {
+    ui.tabs(snapshot(tabs[0].id,order,{...latest,placement:nextPlacement}));
     draw(pins,vertical ? box(8,25,110,65) : box(8,25,120,26));
-    draw(regular,vertical ? box(8,102,110,110) : box(135,25,180,26));
+    draw(regular,vertical ? box(8,102,110,span || 110) : box(135,25,span || 180,26));
     document.elementFromPoint=(x,y)=>[pins,regular].find(lane=>{
       const r=lane.getBoundingClientRect();
       return !lane.hidden && x>=r.left && x<r.right && y>=r.top && y<r.bottom;
@@ -890,5 +894,225 @@ test('palette attaches a validated 24-pixel data PNG and retains a distinct empt
   show([]);
   assert.equal(by('palette-empty').textContent,'Нет открытых вкладок');
   assert.equal(by('palette-count').textContent,'Нет открытых вкладок');
+  assert.equal(messages.length,0);
+});
+
+const gt=(id,groupId,extra={})=>({id,title:'Tab '+id,canPin:true,private:false,groupId,...extra});
+const record=(id,name='Build',extra={})=>({id,name,color:'blue',collapsed:false,...extra});
+const modelGroups=(...tabGroups)=>({tabGroups});
+const groupOp=(op,fields)=>({v:1,action:'tabGroup',op,...fields});
+const actionKey=(key='F10',extra={})=>({key,shiftKey:true,preventDefault(){},stopPropagation(){},...extra});
+const groupsOf=strip=>strip.children.filter(row=>row.className==='tab-group');
+const tabsOf=strip=>strip.children.filter(row=>row.className==='tab');
+
+test('group headers and empty groups render in four layouts; collapsing preserves the exact active row',()=>{
+  const {ui,by,document,messages,last}=setup(), strip=by('tabstrip');
+  const g=record('11','<img onerror=alert(1)>'), empty=record('12','Empty',{color:'violet'});
+  const tabs=[gt('1','11'),gt('2','11'),gt('3'),gt('4',undefined,{private:true})];
+  const show=(placement,activeId='1',group=g)=>ui.tabs(snapshot(activeId,tabs,{placement,tabGroups:[group,empty]}));
+  show('top');
+  const [one,two,three,four]=tabsOf(strip), [header,emptyHeader]=groupsOf(strip);
+  assert.deepEqual(strip.children,[header,one,two,three,emptyHeader,four]);
+  assert.equal(header.children[0].children[1].textContent,g.name);
+  assert.equal(header.children[0].children[1].children.length,0);
+  assert.match(emptyHeader.children[0].attrs.get('aria-label'),/0/);
+  assert.equal(header.dataset.groupColor,'blue');
+  header.children[0].click();
+  assert.deepEqual(last(),groupOp('collapse',{groupId:'11',collapsed:true}));
+  assert.equal(two.hidden,false); // no optimistic visual reply
+  for (const placement of ['top','bottom','left','right']) {
+    show(placement,'1',{...g,collapsed:true});
+    assert.equal(document.body.dataset.placement,placement);
+    assert.equal(groupsOf(strip)[0],header);
+    assert.equal(tabsOf(strip)[0],one);
+    assert.equal(one.hidden,false);
+    assert.equal(two.hidden,true);
+    assert.equal(header.children[0].attrs.get('aria-expanded'),'false');
+  }
+  show('right','2',{...g,collapsed:true});
+  assert.equal(one.hidden,true);
+  assert.equal(two.hidden,false);
+  assert.equal(two.children[0].attrs.get('aria-pressed'),'true');
+  assert.match(two.children[0].attrs.get('aria-label'),/группа/);
+  assert.equal(messages.length,1);
+});
+
+test('tab context creates a named/color group only on valid submit; IME, whitespace, control, Escape do not send',()=>{
+  const {ui,by,click,document,messages,last}=setup(), strip=by('tabstrip');
+  ui.tabs(snapshot('1',[gt('1'),gt('2')]));
+  const row=strip.children[1], select=row.children[0], editor=by('group-editor'), input=by('group-name');
+  row.getBoundingClientRect=()=>({left:120,bottom:64});
+  select.focus();
+  select.onkeydown(actionKey());
+  assert.equal(by('tab-group-create').hidden,false);
+  click('tab-group-create');
+  assert.equal(document.activeElement,input);
+  assert.equal(editor.hidden,false);
+  for (const invalid of [' ','broken\u202e','x'.repeat(49)]) {
+    input.value=invalid;
+    editor.onsubmit(actionKey('Enter'));
+    assert.equal(input.attrs.get('aria-invalid'),'true');
+  }
+  assert.equal(messages.length,0);
+  assert.match(by('group-error').textContent,/48/);
+  input.value=' Уроки 🌱 ';
+  by('group-color').value='teal';
+  input.oncompositionstart();
+  editor.onsubmit(actionKey('Enter'));
+  assert.equal(messages.length,0);
+  input.oncompositionend();
+  editor.onsubmit(actionKey('Enter'));
+  assert.deepEqual(last(),groupOp('create',{tabId:'2',name:'Уроки 🌱',color:'teal'}));
+  assert.equal(editor.hidden,true);
+  assert.equal(input.value,'');
+  assert.equal(document.activeElement,select);
+  select.onkeydown(actionKey());
+  click('tab-group-create');
+  input.value='discard';
+  editor.onkeydown(actionKey('Escape'));
+  assert.equal(editor.hidden,true);
+  assert.equal(document.activeElement,select);
+  assert.equal(messages.length,1);
+});
+
+test('group menu edits exact fields or removes group only, and Escape restores a focused collapse button',()=>{
+  const {ui,by,click,document,messages,last}=setup(), strip=by('tabstrip');
+  const g=record('11','Имя');
+  ui.tabs(snapshot('1',[gt('1','11'),gt('2')],modelGroups(g)));
+  const header=groupsOf(strip)[0], [toggle,menu]=header.children;
+  header.getBoundingClientRect=()=>({left:180,bottom:54});
+  toggle.focus(); toggle.onkeydown(actionKey());
+  assert.equal(by('tab-menu').attrs.get('aria-label'),'Действия с группой');
+  assert.equal(toggle.attrs.get('aria-expanded'),'true');
+  assert.equal(menu.attrs.get('aria-expanded'),'true');
+  by('tab-menu').onkeydown(actionKey('Escape'));
+  assert.equal(document.activeElement,toggle);
+  assert.equal(menu.attrs.get('aria-expanded'),'false');
+  assert.equal(toggle.attrs.get('aria-expanded'),'true');
+  menu.click();
+  click('tab-group-edit');
+  assert.equal(by('group-name').value,g.name);
+  by('group-color').value='amber';
+  by('group-editor').onsubmit(actionKey('Enter'));
+  assert.deepEqual(last(),groupOp('update',{groupId:'11',color:'amber'}));
+  menu.click(); click('tab-group-edit');
+  by('group-editor').onsubmit(actionKey('Enter'));
+  assert.equal(messages.length,1); // unchanged is no-op
+  menu.click(); click('tab-group-remove');
+  assert.deepEqual(last(),groupOp('remove',{groupId:'11'}));
+  assert.equal(tabsOf(strip).length,2);
+  ui.tabs(snapshot('1',[gt('1'),gt('2')]));
+  assert.equal(tabsOf(strip).length,2);
+  assert.equal(groupsOf(strip).length,0);
+  assert.equal(document.activeElement,tabsOf(strip)[0].children[0]);
+});
+
+test('scoped menus target stable repeated group names, extract by null, and gate pinned/off-mode metadata',()=>{
+  const {ui,by,click,messages,last}=setup(), strip=by('tabstrip'), options=by('tab-group-options');
+  const privateId='9223372036854775808';
+  const tabs=[gt('8',undefined,{pinned:true}),gt('1','11'),gt('2','12'),gt('3',privateId,{private:true})];
+  const table=[record('11','Same'),record('12','Same'),record(privateId,'SECRET')];
+  ui.tabs(snapshot('1',tabs,{tabGroups:table}));
+  assert.doesNotMatch(strip.textContent,/SECRET/);
+  const [one,two,priv]=tabsOf(strip), pin=by('pins').children[0];
+  for (const row of [one,two,priv,pin]) row.getBoundingClientRect=()=>({left:120,bottom:64});
+  for (const row of [pin,priv]) {
+    row.oncontextmenu(actionKey());
+    assert.equal(by('tab-group-create').hidden,true);
+    assert.equal(options.children.length,0);
+  }
+  one.oncontextmenu(actionKey());
+  assert.equal(options.children[0].dataset.targetGroup,'12');
+  options.children[0].click();
+  assert.deepEqual(last(),groupOp('place',{tabId:'1',groupId:'12'}));
+  one.oncontextmenu(actionKey());
+  click('tab-group-extract');
+  assert.deepEqual(last(),groupOp('place',{tabId:'1',groupId:null}));
+  two.oncontextmenu(actionKey());
+  const stale=options.children[0];
+  ui.tabs(snapshot('3',tabs,{tabGroups:table,activePrivate:true}));
+  assert.match(strip.textContent,/SECRET/);
+  assert.doesNotMatch(strip.textContent,/Same/);
+  stale.click(); click('tab-group-extract');
+  assert.equal(messages.length,2);
+  assert.equal(one.dataset.groupId,undefined);
+  assert.equal(priv.dataset.groupId,privateId);
+});
+
+test('group drag commits one legacy reorder or explicit placement in every axis; header target has no anchor',()=>{
+  for (const placement of ['top','bottom','left','right']) {
+    const tabs=[gt('1','11'),gt('2','11'),gt('3','12'),gt('4')];
+    const f=reorderFixture(placement,tabs,modelGroups(record('11'),record('12'),record('13','Empty')),530);
+    const {regular,by,start,pointer,point,mouseClick,messages,last}=f;
+    const [one,two,three,four]=tabsOf(regular);
+    const [ownHeader,,emptyHeader]=groupsOf(regular);
+    const drag=(target,fraction=.5)=>{
+      start(one);
+      pointer('pointermove',point(target,fraction));
+      assert.equal(by('tab-drop-marker').hidden,false,placement);
+      pointer('pointerup',point(target,fraction));
+      assert.equal(mouseClick(one).stopped,true);
+    };
+    drag(two,.8);
+    assert.deepEqual(last(),moved('1','2','after'));
+    drag(three,.2);
+    assert.deepEqual(last(),groupOp('place',{tabId:'1',groupId:'12',targetId:'3',position:'before'}));
+    drag(four,.8);
+    assert.deepEqual(last(),groupOp('place',{tabId:'1',groupId:null,targetId:'4',position:'after'}));
+    start(one); pointer('pointermove',point(emptyHeader));
+    assert.equal(by('tab-drop-marker').dataset.intoGroup,'true');
+    pointer('pointerup',point(emptyHeader)); mouseClick(one);
+    assert.deepEqual(last(),groupOp('place',{tabId:'1',groupId:'13'}));
+    start(one); pointer('pointermove',point(ownHeader)); pointer('pointerup',point(ownHeader)); mouseClick(one);
+    assert.equal(messages.length,4);
+  }
+});
+
+test('group drag cancels on collapse, membership or scope change; cosmetic renames keep it; private anchors stay blocked',()=>{
+  const tabs=[gt('1','11'),gt('2','11'),gt('3','12'),gt('4',undefined,{private:true})];
+  const all=modelGroups(record('11'),record('12'));
+  const {show,regular,start,pointer,point,mouseClick,by,messages,last}=reorderFixture('top',tabs,all,500);
+  const [one,,three,priv]=tabsOf(regular);
+  start(one);
+  pointer('pointermove',point(priv));
+  assert.equal(by('tab-drop-marker').hidden,true);
+  pointer('pointerup',point(priv));
+  mouseClick(one);
+  assert.equal(messages.length,0);
+  for (const refresh of [
+    ()=>show(tabs,'top',modelGroups(record('11'),record('12','Build',{collapsed:true}))),
+    ()=>show([tabs[0],gt('2'),tabs[2],tabs[3]]),
+    ()=>show(tabs,'top',{activePrivate:true,tabGroups:[]})
+  ]) {
+    show();
+    const at=point(three,.6);
+    start(one); pointer('pointermove',at);
+    assert.equal(by('tab-drop-marker').hidden,false);
+    refresh(); pointer('pointerup',at); mouseClick(one);
+    assert.equal(by('tab-drop-marker').hidden,true);
+    assert.equal(messages.length,0);
+  }
+  show();
+  const at=point(three,.6);
+  start(one); pointer('pointermove',at);
+  show(tabs,'top',modelGroups(record('11','Renamed'),record('12','Other',{color:'rose'})));
+  pointer('pointerup',at); mouseClick(one);
+  assert.deepEqual(last(),groupOp('place',{tabId:'1',groupId:'12',targetId:'3',position:'after'}));
+});
+
+test('native scope/target changes erase an unsent editor and never restore stale focus from content',()=>{
+  const {ui,by,click,document,messages}=setup(), strip=by('tabstrip');
+  const tabs=[gt('1'),gt('2'),gt('3',undefined,{private:true})];
+  ui.tabs(snapshot('1',tabs));
+  const target=strip.children[1], select=target.children[0];
+  target.getBoundingClientRect=()=>({left:20,bottom:50});
+  select.focus(); select.onkeydown(actionKey()); click('tab-group-create');
+  by('group-name').value='Unsaved';
+  document.hasFocus=()=>false;
+  ui.tabs(snapshot('3',tabs,{activePrivate:true}));
+  assert.equal(by('group-editor').hidden,true);
+  assert.equal(by('group-name').value,'');
+  assert.notEqual(document.activeElement,select);
+  by('group-editor').onsubmit(actionKey('Enter'));
   assert.equal(messages.length,0);
 });
