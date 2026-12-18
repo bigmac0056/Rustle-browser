@@ -37,6 +37,12 @@ static void test_platform_attribution(void)
         { "SetStoreUpdateService",
           "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/"
           "SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService" },
+        { "com.apple.SafariPlatformSupport.Helper",
+          "/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/"
+          "com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper" },
+        { "MTLCompilerService",
+          "/System/Library/Frameworks/Metal.framework/Versions/A/XPCServices/"
+          "MTLCompilerService.xpc/Contents/MacOS/MTLCompilerService" },
         { "com.apple.audio.SandboxHelper",
           "/System/Library/Frameworks/AudioToolbox.framework/XPCServices/"
           "com.apple.audio.SandboxHelper.xpc/Contents/MacOS/com.apple.audio.SandboxHelper" }
