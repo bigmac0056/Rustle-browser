@@ -122,6 +122,103 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MovePosition {
+    Before,
+    After,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum MoveAction {
+    MoveTab,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MoveWire {
+    v: u8,
+    action: MoveAction,
+    id: String,
+    target_id: String,
+    position: MovePosition,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TabMove {
+    id: u64,
+    target: u64,
+    position: MovePosition,
+}
+
+fn canonical_tab_id(s: &str) -> Option<u64> {
+    let first = *s.as_bytes().first()?;
+    (first != b'0' && s.len() <= 20 && s.bytes().all(|c| c.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+impl TabMove {
+    pub(crate) fn parse(body: &str) -> Option<Self> {
+        // Parse from the original JSON so duplicate fields are rejected too.
+        let MoveWire {
+            v,
+            action: MoveAction::MoveTab,
+            id,
+            target_id,
+            position,
+        } = serde_json::from_str(body).ok()?;
+        let (id, target) = (canonical_tab_id(&id)?, canonical_tab_id(&target_id)?);
+        (v == 1 && id != target).then_some(Self {
+            id,
+            target,
+            position,
+        })
+    }
+
+    pub(crate) fn plan(self, tabs: &[Tab]) -> Option<TabMovePlan> {
+        let from = tabs.iter().position(|t| t.id == self.id)?;
+        let anchor = tabs.iter().position(|t| t.id == self.target)?;
+        let (private, pinned) = (tabs[from].private, tabs[from].state.pinned);
+        // Reject crossing even a single intervening tab in a different
+        // region. A drag cannot move an item through a privacy/pin boundary.
+        if tabs[from.min(anchor)..=from.max(anchor)]
+            .iter()
+            .any(|t| (t.private, t.state.pinned) != (private, pinned))
+        {
+            return None;
+        }
+        let to =
+            anchor - usize::from(from < anchor) + usize::from(self.position == MovePosition::After);
+        (from != to).then_some(TabMovePlan { from, to, private })
+    }
+}
+
+/// A reversible permutation over whole Tabs; no native view is recreated.
+pub(crate) struct TabMovePlan {
+    from: usize,
+    to: usize,
+    pub(crate) private: bool,
+}
+
+impl TabMovePlan {
+    pub(crate) fn apply(&self, tabs: &mut [Tab]) {
+        rotate_tab(tabs, self.from, self.to);
+    }
+    pub(crate) fn undo(&self, tabs: &mut [Tab]) {
+        rotate_tab(tabs, self.to, self.from);
+    }
+}
+
+fn rotate_tab(tabs: &mut [Tab], from: usize, to: usize) {
+    if from < to {
+        tabs[from..=to].rotate_left(1);
+    } else {
+        tabs[to..=from].rotate_right(1);
+    }
+}
+
 pub fn clip_title(s: &str) -> String {
     s.chars().filter(|c| !c.is_control() && !matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')).take(240).collect()
 }
@@ -145,6 +242,162 @@ mod tests {
         assert!(t.can_pin());
         t.private = true;
         assert!(!t.can_pin());
+    }
+
+    fn requested(id: u64, target: u64, position: &str) -> super::TabMove {
+        super::TabMove::parse(
+            &serde_json::json!({"v":1,"action":"moveTab","id":id.to_string(),
+                "targetId":target.to_string(),"position":position})
+            .to_string(),
+        )
+        .expect("valid wire for test")
+    }
+
+    fn tab(id: u64, private: bool, pinned: bool) -> super::Tab {
+        let mut t = super::Tab::new(
+            id,
+            super::SessionTab {
+                pinned,
+                ..Default::default()
+            },
+        );
+        t.private = private;
+        t.generation = id + 10;
+        t
+    }
+
+    fn order(tabs: &[super::Tab]) -> Vec<u64> {
+        tabs.iter().map(|tab| tab.id).collect()
+    }
+
+    #[test]
+    fn move_wire_accepts_only_canonical_nonzero_string_ids_and_exact_fields() {
+        use super::TabMove;
+        use serde_json::json;
+
+        let packet = json!({"v":1,"action":"moveTab","id":"18446744073709551615",
+            "targetId":"12","position":"before"});
+        let command = TabMove::parse(&packet.to_string()).expect("u64::MAX must fit");
+        assert_eq!(command.id, u64::MAX);
+        assert_eq!(command.target, 12);
+
+        for bad in [
+            json!(""),
+            json!("0"),
+            json!("01"),
+            json!("+2"),
+            json!("-2"),
+            json!(" 2"),
+            json!("2 "),
+            json!("٢"),
+            json!("18446744073709551616"),
+            json!("000000000000000000001"),
+            json!(2),
+            serde_json::Value::Null,
+        ] {
+            for field in ["id", "targetId"] {
+                let mut malformed = packet.clone();
+                malformed[field] = bad.clone();
+                assert!(
+                    TabMove::parse(&malformed.to_string()).is_none(),
+                    "{malformed}"
+                );
+            }
+        }
+
+        for (field, bad) in [
+            ("id", json!("12")),
+            ("v", json!(2)),
+            ("action", json!("selectTab")),
+            ("position", json!("first")),
+            ("position", json!(false)),
+            ("index", json!(2)),
+        ] {
+            let mut malformed = packet.clone();
+            malformed[field] = bad;
+            assert!(
+                TabMove::parse(&malformed.to_string()).is_none(),
+                "{malformed}"
+            );
+        }
+        let mut missing = packet;
+        missing.as_object_mut().unwrap().remove("targetId");
+        assert!(TabMove::parse(&missing.to_string()).is_none());
+        assert!(
+            TabMove::parse(
+                r#"{"v":1,"action":"moveTab","id":"2","id":"3","targetId":"1","position":"before"}"#,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn move_order_is_relative_to_the_anchor_in_both_directions_and_reversible() {
+        use std::rc::Rc;
+
+        let mut tabs = [
+            tab(1, false, false),
+            tab(2, false, false),
+            tab(3, false, false),
+            tab(4, false, false),
+            tab(5, false, false),
+        ];
+        tabs[1].state.scroll_y = 1800.;
+        tabs[1].history_pending = Some((3, "same document".to_owned()));
+        let gate = Rc::clone(&tabs[1].files);
+        let original = order(&tabs);
+
+        for (id, anchor, pos, expected) in [
+            (2, 4, "before", [1, 3, 2, 4, 5]),
+            (2, 4, "after", [1, 3, 4, 2, 5]),
+            (4, 2, "before", [1, 4, 2, 3, 5]),
+            (4, 2, "after", [1, 2, 4, 3, 5]),
+        ] {
+            let change = requested(id, anchor, pos).plan(&tabs).unwrap();
+            assert!(!change.private);
+            change.apply(&mut tabs);
+            assert_eq!(order(&tabs), expected);
+            let t = tabs.iter().find(|t| t.id == 2).unwrap();
+            assert_eq!(t.key().generation, 12);
+            assert_eq!(t.state.scroll_y, 1800.);
+            assert_eq!(t.history_pending.as_ref().unwrap().1, "same document");
+            assert!(Rc::ptr_eq(&t.files, &gate));
+            change.undo(&mut tabs);
+            assert_eq!(order(&tabs), original);
+        }
+    }
+
+    #[test]
+    fn move_cannot_cross_pin_or_privacy_boundaries_even_with_same_mode_endpoints() {
+        let mut tabs = [
+            tab(1, false, true),
+            tab(2, false, true),
+            tab(3, false, false),
+            tab(4, true, false),
+            tab(5, true, false),
+            tab(6, false, false),
+        ];
+        for (id, anchor) in [
+            (1, 3),
+            (3, 1),
+            (3, 6),
+            (6, 3),
+            (4, 6),
+            (6, 4),
+            (3, 99),
+            (99, 3),
+        ] {
+            assert!(requested(id, anchor, "before").plan(&tabs).is_none());
+            assert!(requested(id, anchor, "after").plan(&tabs).is_none());
+        }
+        assert!(requested(1, 2, "before").plan(&tabs).is_none());
+        assert!(requested(2, 1, "after").plan(&tabs).is_none());
+        let pinned = requested(1, 2, "after").plan(&tabs).unwrap();
+        pinned.apply(&mut tabs);
+        let private = requested(5, 4, "before").plan(&tabs).unwrap();
+        assert!(private.private);
+        private.apply(&mut tabs);
+        assert_eq!(order(&tabs), [2, 1, 3, 5, 4, 6]);
     }
 
     #[test]

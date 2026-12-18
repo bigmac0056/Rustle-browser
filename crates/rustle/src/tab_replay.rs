@@ -67,6 +67,68 @@ impl Replay {
     fn url(&self, path: &str) -> AppResult<String> {
         Ok(self.base.join(path)?.to_string())
     }
+    fn reorder(a: &mut App, id: u64, target: u64, position: &str) -> AppResult<()> {
+        a.shell_command(
+            &json!({"v":1,"action":"moveTab","id":id.to_string(),
+                "targetId":target.to_string(),"position":position})
+            .to_string(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn private_reorder(&self, a: &mut App) -> AppResult<()> {
+        let normal_active = a.active_normal;
+        let normal_order = a
+            .tabs
+            .iter()
+            .map(|tab| tab.state.url.clone())
+            .collect::<Vec<_>>();
+        let first = a.next;
+        a.create_tab(
+            SessionTab {
+                url: Some(self.url("/first?private-order=one")?),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        )?;
+        let second = a.next;
+        a.create_tab(
+            SessionTab {
+                url: Some(self.url("/second?private-order=two")?),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        )?;
+        let original_dirty = a.dirty;
+        // A private move must not flush even an already pending normal save.
+        a.dirty = true;
+        Self::reorder(a, second, first, "before")?;
+        if !a.dirty
+            || a.active != second
+            || a.active_normal != normal_active
+            || a.tabs.get(a.current() + 1).map(|t| t.id) != Some(first)
+            || a.tabs.iter().filter(|t| t.private).count() != 2
+        {
+            return Err("Private reorder flushed the session or changed active identity".into());
+        }
+        a.dirty = original_dirty;
+        let stored = a
+            .store
+            .as_ref()
+            .ok_or("Missing QA session store")?
+            .load_session()?;
+        if stored.tabs.into_iter().map(|t| t.url).collect::<Vec<_>>() != normal_order {
+            return Err(
+                "Private reorder changed the saved normal order or persisted a private URL".into(),
+            );
+        }
+        Ok(())
+    }
+
     fn advance(&mut self, label: &str) {
         println!(
             "PASS tabs {} step {}: {label}",
@@ -92,13 +154,16 @@ impl Replay {
             if self.restoring {
                 let i = a.current();
                 let t = &a.tabs[i];
-                if a.tabs.len() != 2
-                    || i != 1
+                if a.tabs.len() != 3
+                    || i != 2
                     || t.view.is_none()
                     || !a.tabs[0].state.pinned
                     || t.state.pinned
                     || !a.tabs[0].url().ends_with("/second")
                     || a.tabs[0].view.is_some()
+                    || a.tabs[1].state.pinned
+                    || !a.tabs[1].url().ends_with("/popup")
+                    || a.tabs[1].view.is_some()
                     || !t.url().ends_with("/long")
                     || a.closed.last().is_none_or(|tab| {
                         !tab.pinned || tab.url.as_deref().is_none_or(|u| !u.ends_with("/first"))
@@ -110,7 +175,7 @@ impl Replay {
                     return Err("Restored ordering, active lazy renderer, closed entry, preferences or placement differ".into());
                 }
                 self.advance(
-                    "SQLite order, active tab, closed stack, settings and lazy background",
+                    "SQLite reordered positions, active tab, closed stack, settings and lazy background",
                 );
             } else {
                 if !(2..=8).contains(&a.config.inactivity_seconds) {
@@ -169,6 +234,7 @@ impl Replay {
                     3 => {
                         "location.pathname==='/first' && document.querySelector('#focus')?.value===''"
                     }
+                    4 => "location.pathname==='/popup' && !!document.querySelector('#generation')",
                     _ => return Err("Unknown restore state".into()),
                 },
             )
@@ -252,8 +318,18 @@ impl Replay {
                     );
                 }
                 3 => {
+                    let popup = a
+                        .tabs
+                        .iter()
+                        .find(|t| t.url().ends_with("/popup") && t.view.is_none())
+                        .ok_or("Missing lazy reordered tab")?
+                        .id;
+                    a.select(popup, false)?;
+                    self.advance("persisted closed page loaded; selected lazy reordered page");
+                }
+                4 => {
                     a.save()?;
-                    self.advance("persisted closed page loads successfully");
+                    self.advance("reordered page loads when selected after restart");
                     return Ok(true);
                 }
                 _ => {}
@@ -274,6 +350,18 @@ impl Replay {
             }
             2 => {
                 let active = a.active;
+                let first = a.tabs[0].key();
+                let second = a.tabs[1].key();
+                Self::reorder(a, second.id, first.id, "before")?;
+                if a.tabs[0].key() != second
+                    || a.tabs[1].key() != first
+                    || a.active != active
+                    || a.active_normal != active
+                    || a.tabs.iter().any(|tab| tab.view.is_none())
+                {
+                    return Err("Reorder replaced a live WebView or changed active identity".into());
+                }
+                Self::reorder(a, second.id, first.id, "after")?;
                 for (id, pinned) in [(2, true), (1, true), (2, false), (2, true), (1, false)] {
                     a.shell_command(
                         &json!({"v":1,"action":"setTabPinned","id":id.to_string(),"pinned":pinned})
@@ -288,7 +376,7 @@ impl Replay {
                     return Err("Pin order or active identity changed".into());
                 }
                 a.select(1, false)?;
-                self.advance("second WebView loaded; same-origin PNG visibly decoded in shell");
+                self.advance("same-origin PNG decoded; two live views reordered without replacing WebViews or changing the active ID");
             }
             3 => {
                 if a.tabs[a.current()].generation != self.earlier {
@@ -357,8 +445,29 @@ impl Replay {
                 self.advance("applied exact-host settings and started inactive pinning check");
             }
             14 => {
+                let long = a.active;
+                a.create(
+                    SessionTab {
+                        url: Some(self.url("/popup")?),
+                        ..Default::default()
+                    },
+                    false,
+                )?;
+                let popup = a.active;
+                a.select(long, false)?;
+                Self::reorder(a, popup, long, "before")?;
+                if a.active != long
+                    || a.active_normal != long
+                    || a.current()
+                        .checked_sub(1)
+                        .is_none_or(|i| a.tabs[i].id != popup)
+                {
+                    return Err("Saved reorder changed the active document".into());
+                }
                 a.save()?;
-                self.advance("persisted active selection, ordering, closed tab and settings before process exit");
+                #[cfg(target_os = "macos")]
+                self.private_reorder(a)?;
+                self.advance("persisted the normal-tab reorder and active choice; private reorder stayed in memory");
                 return Ok(true);
             }
             _ => {}

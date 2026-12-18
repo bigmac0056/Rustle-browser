@@ -8,7 +8,7 @@ use crate::{
     downloads::Downloads,
     native_ui::{Action, NativeUi},
     storage::{self, BrowserStore, Config, Session, SessionTab, SitePrefs, Skin},
-    tabs::{ABOUT, CALLBACK_TIMEOUT, Pending, Tab, ViewKey, clip_title, safe_scroll},
+    tabs::{ABOUT, CALLBACK_TIMEOUT, Pending, Tab, TabMove, ViewKey, clip_title, safe_scroll},
     view::NavigationView,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -1262,6 +1262,25 @@ impl App {
         self.save()
     }
 
+    fn move_tab(&mut self, request: TabMove) -> AppResult<()> {
+        let Some(plan) = request.plan(&self.tabs) else {
+            return Ok(());
+        };
+        plan.apply(&mut self.tabs);
+        if !plan.private {
+            // Persist the new ordinals and the existing active normal ID in
+            // one session transaction, before advertising the new order.
+            let was_dirty = self.dirty;
+            self.dirty = true;
+            if let Err(error) = self.save() {
+                plan.undo(&mut self.tabs);
+                self.dirty = was_dirty;
+                return Err(error);
+            }
+        }
+        self.tabs_ui()
+    }
+
     fn close(&mut self, id: u64) -> AppResult<()> {
         let Some(i) = self.idx(id) else {
             return Ok(());
@@ -1554,6 +1573,11 @@ impl App {
             "selectTab" => {
                 if let Some(id) = id {
                     self.select(id, false)?;
+                }
+            }
+            "moveTab" => {
+                if let Some(request) = TabMove::parse(body) {
+                    self.move_tab(request)?;
                 }
             }
             "setTabPinned" => {
