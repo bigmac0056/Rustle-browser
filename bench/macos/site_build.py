@@ -87,10 +87,13 @@ def main():
         control(code)
     else:
         driver(code, args.mode == "sites")
+    # Never replace target/{debug,release}/rustle in the checkout. Cargo can
+    # otherwise reuse the instrumented executable on a subsequent normal build.
+    target = ROOT / ".stage1-local" / "site-bench-target"
     cmd = ["cargo", "build", "--locked", "--offline", "-p", "rustle",
-           "--target-dir", str(ROOT / "target")]
+           "--target-dir", str(target)]
     subprocess.run(cmd + (["--release"] if release else []), cwd=src, check=True)
-    binary = ROOT / "target" / ("release" if release else "debug") / "rustle"
+    binary = target / ("release" if release else "debug") / "rustle"
     app = out / "Rustle.app"
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
