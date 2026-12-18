@@ -38,6 +38,7 @@ class Element {
   set href(_) { assert.fail('Stored data must not become a link'); }
   click() { if (!this.disabled && this.onclick) this.onclick(); }
   scrollIntoView() { this.reveals++; }
+  getClientRects() { return this.hidden || this.parent?.hidden ? [] : [{}]; }
   focus() { if (this.document) this.document.activeElement=this; }
 }
 function setup() {
@@ -47,6 +48,13 @@ function setup() {
     n.hidden=/\bhidden\b/.test(m[3]); n.disabled=/\bdisabled\b/.test(m[3]); elements.set(m[2],n);
   }
   const by=id=>elements.get(id);
+  for (const m of html.matchAll(/<button[^>]*id="(pal-[^"]+)"[^>]*>([^<]+)<\/button>/g)) {
+    const n=by(m[1]);
+    n.raw=m[2];
+    by('palette-list').append(n);
+  }
+  for (const id of ['palette-search','palette-close','palette-mode-tabs','palette-mode-commands','palette-list',
+    'palette-results','palette-empty','palette-count']) by('palette-panel').append(by(id));
   const allowed = new Set('button div p span option img'.split(' '));
   const events = new Map();
   const document = {body:new Element('body'),hasFocus:()=>true,getElementById:by,addEventListener:(evt,fn)=>events.set(evt,fn),
@@ -57,6 +65,7 @@ function setup() {
   let frame=0;
   const window={ipc:{postMessage:raw=>messages.push(JSON.parse(raw))},innerWidth:680,innerHeight:480,
     addEventListener:(evt,fn)=>windowEvents.set(evt,fn),
+    getComputedStyle(){ return {visibility:'visible'}; },
     requestAnimationFrame(fn) { frames.set(++frame,fn); return frame; },
     cancelAnimationFrame(id) { frames.delete(id); }
   };
@@ -672,4 +681,214 @@ test('authoritative order preserves legitimate shell focus and never restores st
     assert.equal(address.value,'do not touch the address draft');
     assert.equal(regular.children[1].children[0].attrs.get('aria-pressed'),'true');
   }
+});
+
+const paletteTab=(id,title,searchHost,extra={})=>({id,title,searchHost,private:false,...extra});
+function paletteEvent(key,extra={}) {
+  return {key,preventDefault(){this.prevented=true;},stopPropagation(){},...extra};
+}
+function paletteFixture(rows, active=rows[0]?.id || '1', placement='top') {
+  const s=setup();
+  const search=s.by('palette-search'), results=s.by('palette-results');
+  const show=(tabs,selected=active,fields={})=>s.ui.tabs(snapshot(selected,tabs,{placement,...fields}));
+  const input=(value,meta)=>{search.value=value;search.oninput(meta);};
+  const key=(code,props)=>{const e=paletteEvent(code,props);search.onkeydown(e);return e;};
+  const selected=()=>search.attrs.get('aria-activedescendant');
+  show(rows);
+  return {...s,search,results,show,input,key,selected};
+}
+test('native palette captures the true focus origin before opening and closes on Escape or toggle',()=>{
+  const {ui,by,search,events,document,messages,last}=paletteFixture([paletteTab('1','Example','local.test')]);
+  const address=by('address');
+  address.value='still editing';
+  document.activeElement=address; // DOM can report an old shell control.
+  document.hasFocus=()=>false;
+  assert.equal(ui.togglePalette(),true);
+  assert.equal(document.activeElement,address);
+  assert.equal(by('palette-panel').hidden,false);
+  document.hasFocus=()=>true;
+  ui.focus('palette');
+  assert.equal(document.activeElement,search);
+  events.get('keydown')(paletteEvent('Escape'));
+  assert.equal(by('palette-panel').hidden,true);
+  assert.deepEqual(last(),{v:1,action:'focusContent'});
+  ui.focus('palette'); // Late Rust focus response to an already closed palette.
+  assert.equal(messages.length,1);
+  address.focus();
+  assert.equal(ui.togglePalette(),true);
+  assert.equal(document.activeElement,search);
+  assert.equal(ui.togglePalette(),false);
+  assert.equal(document.activeElement,address);
+  assert.equal(address.value,'still editing');
+  assert.equal(messages.length,1);
+  assert.equal(ui.togglePalette(),true);
+  address.hidden=true;
+  events.get('keydown')(paletteEvent('Escape'));
+  assert.equal(messages.length,2);
+  assert.deepEqual(last(),{v:1,action:'focusContent'});
+});
+
+test('title and exact-host tokens select duplicate tabs by stable ID without sending query text',()=>{
+  const same={url:'https://docs.test/private/path?token=never-read',canPin:true};
+  const {ui,by,search,results,input,key,selected,messages,last}=paletteFixture([
+    paletteTab('1','Édition notes','docs.test',same),
+    paletteTab('2','Édition notes','docs.test',same),
+    paletteTab('3','Édition archive','archive.test')]);
+  assert.equal(ui.togglePalette(),true);
+  input('E\u0301DITION DOCS');
+  assert.equal(search.attrs.get('aria-controls'),'palette-results');
+  assert.equal(search.attrs.get('aria-expanded'),'true');
+  assert.deepEqual(results.children.map(n=>n.id),['palette-tab-1','palette-tab-2']);
+  assert.match(results.children[0].attrs.get('aria-label'),/Вкладка 1, текущая/);
+  assert.match(results.children[1].attrs.get('aria-label'),/Вкладка 2/);
+  assert.match(by('palette-count').textContent,/2/);
+  assert.doesNotMatch(results.textContent,/never-read|private\/path/);
+  assert.equal(selected(),'palette-tab-1');
+  assert.equal(key('ArrowRight').prevented,undefined); // remains text caret motion
+  key('ArrowDown');
+  assert.equal(selected(),'palette-tab-2');
+  assert.equal(results.children[1].attrs.get('aria-selected'),'true');
+  assert.equal(messages.length,0);
+  key('Enter');
+  assert.deepEqual(last(),{v:1,action:'selectTab',id:'2',source:'palette'});
+  assert.equal(messages.length,1);
+  assert.equal(search.value,'');
+  assert.equal(results.children.length,0);
+  assert.equal(search.attrs.has('aria-activedescendant'),false);
+});
+
+test('ordinary results never expose private data and stale choices cannot select after scope changes',()=>{
+  const safe=paletteTab('1','Public notes','public.test');
+  const secret=paletteTab('2','Private canary','canary-secret.test',{private:true});
+  const ambiguous=paletteTab('3','Malformed scope','malformed.test',{private:'true'});
+  const {ui,by,search,results,show,input,key,messages,last}=paletteFixture([safe,secret,ambiguous]);
+  ui.togglePalette();
+  const oldPublic=results.children[0];
+  assert.deepEqual(results.children.map(n=>n.id),['palette-tab-1']);
+  input('canary-secret');
+  assert.equal(results.children.length,0);
+  assert.equal(by('palette-empty').textContent,'Нет совпадений');
+  input('');
+  show([safe,secret,ambiguous],'2',{activePrivate:true});
+  assert.equal(search.value,'');
+  assert.deepEqual(results.children.map(n=>n.id),['palette-tab-2']);
+  assert.equal(search.attrs.get('aria-label'),'Поиск приватных вкладок');
+  assert.doesNotMatch(results.textContent,/Public|Malformed/);
+  oldPublic.click();
+  key('Enter'); // No fallback selection after a privacy transition.
+  assert.equal(messages.length,0);
+  results.children[0].click();
+  assert.deepEqual(last(),{v:1,action:'selectTab',id:'2',source:'palette'});
+});
+
+test('removed highlighted result cancels queued Enter and indistinguishable snapshots preserve rows',()=>{
+  const tabs=[paletteTab('1','A','a.test'),paletteTab('2','B','b.test'),paletteTab('3','C','c.test')];
+  const {ui,show,results,key,selected,messages,last}=paletteFixture(tabs);
+  ui.togglePalette();
+  key('ArrowDown');
+  const closed=results.children[1];
+  show(tabs.map(t=>({...t,unloaded:true})));
+  assert.equal(results.children[1],closed);
+  show([tabs[0],tabs[2]]);
+  assert.equal(selected(),undefined);
+  closed.click();
+  key('Enter');
+  assert.equal(messages.length,0);
+  key('ArrowDown');
+  key('Enter');
+  assert.deepEqual(last(),{v:1,action:'selectTab',id:'1',source:'palette'});
+});
+
+test('IME, repeat Enter, empty query results and native shortcut deduplication keep actions local',()=>{
+  const tabs=[paletteTab('1','Alpha','alpha.test')];
+  const {ui,by,results,events,search,input,key,messages,last}=paletteFixture(tabs);
+  events.get('keydown')(paletteEvent('k',{metaKey:true}));
+  assert.equal(by('palette-panel').hidden,true); // Native route only.
+  ui.togglePalette();
+  search.oncompositionstart();
+  input('not a real match',{isComposing:true});
+  key('Enter',{isComposing:true});
+  events.get('keydown')(paletteEvent('Escape',{isComposing:true}));
+  assert.equal(by('palette-panel').hidden,false);
+  assert.equal(messages.length,0);
+  search.oncompositionend();
+  assert.equal(results.children.length,0);
+  assert.equal(by('palette-count').textContent,'Нет совпадений');
+  key('Enter');
+  input('alpha');
+  key('Enter',{repeat:true});
+  key('Enter',{keyCode:229});
+  assert.equal(messages.length,0);
+  key('Enter');
+  assert.deepEqual(last(),{v:1,action:'selectTab',id:'1',source:'palette'});
+});
+
+test('commands stay usable but hidden private/unavailable commands cannot be invoked from palette',()=>{
+  const pub=paletteTab('1','Public','public.test'), pvt=paletteTab('2','Secret','secret.test',{private:true});
+  const {ui,by,click,show,input,key,messages,last}=paletteFixture([pub,pvt]);
+  ui.togglePalette();
+  click('palette-mode-commands');
+  input('Настроить');
+  assert.equal(by('palette-empty').hidden,false); // Existing label is Оформление.
+  input('Вкладки: Слева');
+  assert.equal(by('pal-place-left').hidden,false);
+  key('Enter');
+  assert.deepEqual(last(),{v:1,action:'placement',value:'left'});
+  show([pub,pvt],'2',{activePrivate:true,privateAvailable:false});
+  ui.togglePalette();
+  click('palette-mode-commands');
+  for(const id of ['pal-ai','pal-library','pal-downloads','pal-customize','pal-private-tab']) {
+    assert.equal(by(id).hidden,true,id);
+    click(id); // Even a stale activation of a hidden command is rejected.
+  }
+  assert.equal(messages.length,1);
+  assert.equal(by('pal-new-tab').hidden,false);
+  click('pal-new-tab');
+  assert.deepEqual(last(),{v:1,action:'newTab'});
+});
+
+test('untrusted tab titles, invalid host and favicon inputs stay inert and use no extra URLs',()=>{
+  const tabs=[paletteTab('1','<img src=x onerror=alert(1)>','https://evil.test/path',{icon:'https://evil.test/icon'}),
+    paletteTab('2','file:///Users/example/Documents/canary.txt','bad.test/another-path',{icon:'data:image/svg+xml,%3Csvg%3E'}),
+    paletteTab('3','IPv6','[::1]')];
+  const {ui,results,input,messages}=paletteFixture(tabs);
+  ui.togglePalette();
+  assert.match(results.children[0].textContent,/<img src=x onerror=alert\(1\)>/);
+  assert.doesNotMatch(results.textContent,/evil\.test|Users|canary|another-path/);
+  assert.equal(results.children[0].children[0].children.length,0);
+  assert.equal(results.children[1].children[0].children.length,0);
+  assert.match(results.children[2].textContent,/\[::1\]/);
+  input('canary');
+  assert.equal(results.children.length,0);
+  assert.equal(messages.length,0);
+});
+
+test('both horizontal and vertical palettes announce layout and cancel a stale unfocused opener',()=>{
+  const tabs=[paletteTab('1','A','a.test'),paletteTab('2','B','b.test')];
+  for (const placement of ['top','bottom','left','right']) {
+    const {ui,by,results,document,show,messages}=paletteFixture(tabs,'1',placement);
+    document.hasFocus=()=>false;
+    ui.togglePalette();
+    assert.equal(results.attrs.get('aria-orientation'),
+      ['left','right'].includes(placement)?'vertical':'horizontal');
+    show(tabs,'2');
+    assert.equal(by('palette-panel').hidden,true);
+    ui.focus('palette');
+    assert.equal(messages.length,0);
+  }
+});
+
+test('palette attaches a validated 24-pixel data PNG and retains a distinct empty-state label',()=>{
+  const icon='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAJUlEQVR4nGMoXbrgPy0xw6gFoxaMWjBqwagFoxaMWjBqwdCwAACBviCbEr7taAAAAABJRU5ErkJggg==';
+  const {ui,results,show,by,messages}=paletteFixture([paletteTab('1','Valid raster','local.test',{icon})]);
+  ui.togglePalette();
+  const [badge]=results.children[0].children;
+  assert.equal(badge.children[0].src,icon);
+  assert.equal(badge.children[0].alt,'');
+  badge.children[0].onerror();
+  assert.equal(badge.textContent,'V');
+  show([]);
+  assert.equal(by('palette-empty').textContent,'Нет открытых вкладок');
+  assert.equal(by('palette-count').textContent,'Нет открытых вкладок');
+  assert.equal(messages.length,0);
 });
