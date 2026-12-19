@@ -25,8 +25,8 @@ parent="$repo/.stage1-local/stage-16"
 [[ -d "$parent" && ! -L "$parent" && ! -L "$repo/.stage1-local" ]] || fail 'missing plain stage-16 QA directory'
 qa=$(/usr/bin/mktemp -d "$parent/qa-update-rehearsal.XXXXXXXX")
 profile="$qa/qa-release-upgrade-profile"
-installed="$qa/installed"
-backup="$qa/previous"
+installed="$qa/Installed-Rustle.app"
+backup="$qa/Previous-Rustle.app"
 prepared="$qa/prepared"
 mount="$qa/mount"
 attached=0
@@ -87,6 +87,7 @@ pass 'both expected digests, read-only disk image verification and strict ad-hoc
 run_state "$installed" seed
 run_state "$installed" verify
 initial_state=$(state_snapshot)
+/usr/bin/ditto "$profile" "$qa/profile-backup"
 pass 'baseline seeded and verified disposable SQLite/settings'
 
 cp -p -- "$qa/candidate.dmg" "$qa/damaged.dmg"
@@ -107,10 +108,19 @@ if ! mv -- "$prepared/Rustle.app" "$installed"; then
   mv -- "$backup" "$installed"
   fail 'candidate activation failed; put baseline back'
 fi
-verify_bundle "$installed"
-[[ $(hash_file "$installed/Contents/MacOS/Rustle") == "$next_exe" ]] || fail 'wrong candidate binary'
-run_state "$installed" verify
-check_state
+if ! (
+  verify_bundle "$installed" &&
+  [[ $(hash_file "$installed/Contents/MacOS/Rustle") == "$next_exe" ]] &&
+  run_state "$installed" verify &&
+  [[ $(state_snapshot) == "$initial_state" ]]
+); then
+  mv -- "$installed" "$qa/rejected-candidate.app"
+  mv -- "$backup" "$installed"
+  mv -- "$profile" "$qa/rejected-profile"
+  /usr/bin/ditto "$qa/profile-backup" "$profile"
+  check_state
+  fail 'post-activation verification failed; restored isolated baseline bundle and profile'
+fi
 pass 'candidate preserved baseline history/bookmarks/session/settings'
 
 mv -- "$installed" "$qa/verified-candidate.app"
