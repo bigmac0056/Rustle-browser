@@ -28,7 +28,17 @@ pub struct Pending {
     pub offload: bool,
 }
 
+#[derive(Default, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Media {
+    pub playing: bool,
+    pub audible: bool,
+    pub muted: bool,
+    pub video: bool,
+    pub pip: bool,
+}
 pub struct Tab {
+    pub media: Media,
+    pub media_check: Instant,
     pub id: u64,
     pub generation: u64,
     pub space: u64,
@@ -56,6 +66,8 @@ impl Tab {
     pub fn new(id: u64, state: SessionTab) -> Self {
         Self {
             id,
+            media: Media::default(),
+            media_check: Instant::now(),
             generation: 0,
             space: crate::storage::DEFAULT_SPACE,
             navigation: 0,
@@ -111,6 +123,7 @@ impl Tab {
     }
 
     pub fn reset_document(&mut self) {
+        self.media = Media::default();
         self.idle_poll = None;
         self.icon = None;
         self.state.title.clear();
@@ -126,11 +139,14 @@ impl Tab {
             && after > 0
             && self.view.is_some()
             && !self.busy
+            && !self.media.playing
+            && !self.media.pip
             && !self.prefs.keep_loaded
             && !self.url().starts_with("file:")
             && self.inactive_since.elapsed() >= Duration::from_secs(after)
     }
     pub fn release(&mut self) {
+        self.media = Media::default();
         self.idle_poll = None;
         self.view = None;
         self.blocker_applied = false;

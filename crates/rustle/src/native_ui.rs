@@ -10,6 +10,9 @@ use tao::{event_loop::EventLoopBuilder, window::Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    History,
+    Bookmarks,
+    Profiles,
     FocusAddress,
     TabPalette,
     Find,
@@ -96,6 +99,19 @@ pub struct NativeUi {
 
 fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     match action {
+        Action::History => ("history", "Показать историю", CMD_OR_CTRL, Code::KeyY),
+        Action::Bookmarks => (
+            "bookmarks",
+            "Показать закладки",
+            CMD_OR_CTRL | Modifiers::SHIFT,
+            Code::KeyB,
+        ),
+        Action::Profiles => (
+            "profiles",
+            "Управление профилями…",
+            CMD_OR_CTRL | Modifiers::SHIFT,
+            Code::KeyM,
+        ),
         Action::NewPrivateTab => (
             "newPrivateTab",
             "Новая приватная вкладка",
@@ -156,6 +172,9 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
 }
 
 const ACTIONS: &[Action] = &[
+    Action::History,
+    Action::Bookmarks,
+    Action::Profiles,
     Action::NewWindow,
     Action::NewTab,
     Action::NewPrivateTab,
@@ -186,6 +205,7 @@ fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
         ))?;
         menu.append(&app)?;
     }
+    let file = Submenu::new("Файл", true);
     let edit = Submenu::new("Правка", true);
     edit.append_items(&[
         &PredefinedMenuItem::undo(None),
@@ -196,20 +216,63 @@ fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
         &PredefinedMenuItem::paste(None),
         &PredefinedMenuItem::select_all(None),
     ])?;
-    menu.append(&edit)?;
-    let nav = Submenu::new("Браузер", true);
+    let view = Submenu::new("Вид", true);
+    let history = Submenu::new("История", true);
+    let bookmarks = Submenu::new("Закладки", true);
+    let profiles = Submenu::new("Профили", true);
+    let tabs = Submenu::new("Вкладка", true);
     for &action in ACTIONS {
+        let section = match action {
+            Action::NewWindow
+            | Action::NewTab
+            | Action::NewPrivateTab
+            | Action::CloseTab
+            | Action::Downloads => &file,
+            Action::History | Action::ReopenTab | Action::Back | Action::Forward => &history,
+            Action::Bookmarks => &bookmarks,
+            Action::Profiles => &profiles,
+            Action::TabPalette | Action::FocusAddress => &tabs,
+            Action::Find => &edit,
+            _ => &view,
+        };
         let (id, title, mods, key) = binding(action);
         let id = owner.map_or_else(|| id.to_owned(), |instance| format!("{instance}:{id}"));
-        nav.append(&MenuItem::with_id(
+        section.append(&MenuItem::with_id(
             id,
             title,
             true,
             Some(Accelerator::new(mods, key)),
         ))?;
     }
-    menu.append(&nav)?;
+    menu.append_items(&[&file, &edit, &view, &history, &bookmarks, &profiles, &tabs])?;
+    #[cfg(target_os = "macos")]
+    {
+        view.append(&PredefinedMenuItem::fullscreen(Some("Во весь экран")))?;
+        let windows = Submenu::new("Окно", true);
+        windows.append_items(&[
+            &PredefinedMenuItem::minimize(Some("Свернуть")),
+            &PredefinedMenuItem::maximize(Some("Изменить масштаб")),
+            &PredefinedMenuItem::bring_all_to_front(Some("Все окна на передний план")),
+        ])?;
+        menu.append(&windows)?;
+    }
     Ok(menu)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn drag_if_pressed(window: &Window) -> bool {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: AppKit main thread. Tao returns Ok even when currentEvent
+    // is nil, so allow the coordinate fallback in that case.
+    let event: Option<Retained<AnyObject>> = unsafe {
+        let buttons: usize = msg_send![class!(NSEvent), pressedMouseButtons];
+        if buttons & 1 == 0 {
+            return true;
+        }
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![&*app, currentEvent]
+    };
+    event.is_some() && window.drag_window().is_ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -239,6 +302,13 @@ impl ProcessMenu {
         let menu = {
             let menu = browser_menu(None)?;
             menu.init_for_nsapp();
+            for item in menu.items() {
+                if let muda::MenuItemKind::Submenu(section) = item
+                    && section.text() == "Окно"
+                {
+                    section.set_as_windows_menu_for_nsapp();
+                }
+            }
             menu
         };
         MenuEvent::set_event_handler(Some(Arc::new(move |event| {

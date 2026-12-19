@@ -319,6 +319,10 @@ fn run() -> AppResult<()> {
         let id = host.allocate_instance()?;
         let window =
             browser_window(size, i == 0 && (!testing || memory_test)).build(&event_loop)?;
+        #[cfg(target_os = "macos")]
+        if !testing {
+            cascade_window(&window, i);
+        }
         let mut app = App::new(
             window,
             proxy.for_window(id),
@@ -683,6 +687,8 @@ impl ProfileHost {
         let context = self.profiles.get(&id).ok_or("Профиль не найден.")?;
         let scope = self.proxy.for_profile(id);
         let window = browser_window(self.size, focus).build(target)?;
+        #[cfg(target_os = "macos")]
+        cascade_window(&window, instance.saturating_sub(1) as usize);
         let mut app = App::new(
             window,
             scope.for_window(instance),
@@ -888,6 +894,28 @@ impl ProfileHost {
                 }
             }
         }
+    }
+}
+
+// Restored windows otherwise overlap exactly and hide other spaces.
+#[cfg(target_os = "macos")]
+fn cascade_window(window: &tao::window::Window, index: usize) {
+    if index == 0 {
+        return;
+    }
+    let (Ok(origin), Some(monitor)) = (window.outer_position(), window.current_monitor()) else {
+        return;
+    };
+    let offset = ((index % 7) as f64 * 26.0 * window.scale_factor()) as i32;
+    let pos = monitor.position();
+    let size = monitor.size();
+    let frame = window.outer_size();
+    let x = origin.x + offset;
+    let y = origin.y + offset;
+    if x + frame.width as i32 <= pos.x + size.width as i32
+        && y + frame.height as i32 <= pos.y + size.height as i32
+    {
+        window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
     }
 }
 

@@ -150,7 +150,7 @@ struct OpeningStart {
 impl OpeningStart {
     fn expired(self) -> bool {
         // A hidden or occluded window may suspend animation callbacks.
-        let limit = if self.backdrop.is_some() {
+        let limit = if cfg!(target_os = "macos") || self.backdrop.is_some() {
             Duration::from_millis(250)
         } else {
             CALLBACK_TIMEOUT
@@ -849,14 +849,15 @@ impl App {
                     }
                 } else {
                     let backdrop = behind == Some(t.key());
-                    let active = t.id == self.active && (!waiting || behind.is_some());
+                    let active = t.id == self.active
+                        && (cfg!(target_os = "macos") || !waiting || behind.is_some());
                     (self.tab_visible(t) && (active || backdrop)).then_some(page)
                 };
                 let target = target.filter(|area| area.has_area());
                 if let Some(bounds) = target {
                     v.set_bounds(bounds)?;
                     #[cfg(target_os = "macos")]
-                    v.prepare_start_frame(waiting);
+                    v.prepare_start_frame(waiting, waiting && behind.is_none());
                 }
                 v.set_visible(target.is_some())?;
             }
@@ -1062,8 +1063,11 @@ impl App {
         if t.private {
             self.window.set_title("Приватная вкладка · Rustle");
         } else {
-            self.window
-                .set_title(&format!("{} · Rustle", snapshot.title));
+            self.window.set_title(&format!(
+                "{} — {} · Rustle",
+                self.spaces.active_name(),
+                snapshot.title
+            ));
         }
         self.shell_js(&format!(
             "window.rustleUi?.page({},{},{})",
@@ -1219,6 +1223,10 @@ impl App {
             .map(|t| {
                 let mut entry =
                     json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none() && t.url()!=ABOUT,"private":t.private});
+                if t.private == current.private && t.view.is_some() && (t.media.audible || t.media.muted || t.media.video || t.media.pip) {
+                    entry["media"]=json!(t.media);
+                    entry["document"]=json!(format!("{}:{}",t.generation,t.navigation));
+                }
                 entry["pinned"] = json!(t.state.pinned);
                 entry["canPin"] = json!(t.can_pin());
                 if self.can_split_with(t) {
@@ -1785,8 +1793,8 @@ impl App {
         // Creation, reopen, restore and pending scroll/title changes still
         // require the full snapshot. Selecting a live tab only changes active.
         let selection_only = !self.dirty && self.active != id && self.tabs[index].view.is_some();
-        let needs_start_frame =
-            self.tabs[index].view.is_none() && (focus_address || self.tabs[index].generation > 0);
+        let needs_start_frame = self.tabs[index].view.is_none()
+            && (cfg!(target_os = "macos") || focus_address || self.tabs[index].generation > 0);
         let reused = if let Some(i) = source {
             self.reuse_start(index, i)?
         } else {
@@ -1805,7 +1813,7 @@ impl App {
             pending.inactive_since = Instant::now();
             // A scroll may have started between idle samples. Let the normal
             // background queue take one final snapshot without delaying focus.
-            if pending.idle_poll.take().is_some() {
+            if pending.idle_poll.take().is_some() || pending.url() != ABOUT {
                 pending.repaint = true;
             }
             self.active = id;
@@ -1822,27 +1830,10 @@ impl App {
                 } else {
                     None
                 };
-                self.opening_start =
-                    (needs_start_frame && self.tabs[i].url() == ABOUT).then(|| OpeningStart {
-                        target: self.tabs[i].key(),
-                        backdrop,
-                        since: Instant::now(),
-                    });
-            }
-            if self.opening_start.is_some_and(|o| o.backdrop.is_none())
-                && (!cfg!(target_os = "macos") || self.config.placement == TabPlacement::Top)
-            {
-                let tone = if !self.tabs[i].private
-                    && matches!(
-                        self.config.start_page.wallpaper(),
-                        "white" | "porcelain" | "tokyo"
-                    ) {
-                    255
-                } else {
-                    9
-                };
-                self.window
-                    .set_background_color(Some((tone, tone, tone, 255)));
+                self.opening_start = None;
+                if needs_start_frame && self.tabs[i].url() == ABOUT {
+                    self.wait_for_start(backdrop);
+                }
             }
             if self.tabs[i].private {
                 if self.ai.open {
@@ -2003,6 +1994,13 @@ impl App {
         }
         let Some(i) = self.idx(id) else { return Ok(()) };
         let old = self.tabs.remove(i);
+        if self
+            .opening_start
+            .is_some_and(|o| o.backdrop == Some(old.key()))
+        {
+            self.wait_for_start(None);
+            self.resize()?;
+        }
         if old.private {
             drop(old);
             if !self.tabs.iter().any(|t| t.private) {
@@ -2189,6 +2187,21 @@ impl App {
                     "window.rustleUi?.focus('address')"
                 })?;
             }
+            Action::History | Action::Bookmarks | Action::Profiles => {
+                if self.in_private() {
+                    return self.status("Недоступно в приватной вкладке.");
+                }
+                if !self.accept_focus {
+                    return Ok(());
+                }
+                self.set_appearance(false)?;
+                self.shell.focus()?;
+                self.shell_js(match a {
+                    Action::History => "openLibrary('history')",
+                    Action::Bookmarks => "openLibrary('bookmarks')",
+                    _ => "closeLibrary(false);openBrowserProfiles(null)",
+                })?;
+            }
             Action::TabPalette => self.toggle_palette()?,
             Action::Appearance => {
                 if self.accept_focus && palette_window_active(&self.window) {
@@ -2336,6 +2349,42 @@ impl App {
             .filter(|s| s.len() <= 20)
             .and_then(|s| s.parse::<u64>().ok());
         match action {
+            "tabMedia" => {
+                if obj.as_object().is_none_or(|fields| fields.len() != 5)
+                    || obj["id"]
+                        .as_str()
+                        .and_then(crate::tabs::canonical_tab_id)
+                        .is_none()
+                {
+                    return Ok(());
+                }
+                let Some(i) = id.and_then(|id| self.idx_visible(id)) else {
+                    return Ok(());
+                };
+                let private = self.in_private();
+                let t = &mut self.tabs[i];
+                if t.busy
+                    || t.private != private
+                    || obj["document"] != format!("{}:{}", t.generation, t.navigation)
+                    || !matches!(t.url().split_once(':'), Some(("https" | "http", _)))
+                {
+                    return Ok(());
+                }
+                let op = match obj["op"].as_str() {
+                    Some("mute") if t.media.audible => "mute",
+                    Some("restore") if t.media.muted => "restore",
+                    Some("pip") if t.media.video || t.media.pip => "pip",
+                    _ => return Ok(()),
+                };
+                if let Some(v) = &t.view {
+                    v.evaluate_script(&format!(
+                        "{}('{}');void 0",
+                        include_str!("../assets/media.js"),
+                        op
+                    ))?;
+                    t.repaint = true;
+                }
+            }
             "ready" => {
                 if !self.shell_ready {
                     self.shell_ready = true;
@@ -2457,6 +2506,12 @@ impl App {
                         && dx.abs() <= 32768.
                         && dy.abs() <= 32768.
                     {
+                        // Hand off once, after the shell's drag threshold. AppKit
+                        // owns edge tiling and the rest of the gesture.
+                        if crate::native_ui::drag_if_pressed(&self.window) {
+                            self.drag_origin = None;
+                            return Ok(());
+                        }
                         self.window
                             .set_outer_position(tao::dpi::LogicalPosition::new(
                                 origin.x + dx,
@@ -2737,6 +2792,27 @@ impl App {
     pub(crate) fn start_pending(&self) -> bool {
         self.start_check.is_some() || self.opening_start.is_some()
     }
+    fn wait_for_start(&mut self, backdrop: Option<ViewKey>) {
+        let t = &self.tabs[self.current()];
+        self.opening_start = Some(OpeningStart {
+            target: t.key(),
+            backdrop,
+            since: Instant::now(),
+        });
+        if backdrop.is_none() {
+            let tone = if !t.private
+                && matches!(
+                    self.config.start_page.wallpaper(),
+                    "white" | "porcelain" | "tokyo"
+                ) {
+                255
+            } else {
+                9
+            };
+            self.window
+                .set_background_color(Some((tone, tone, tone, 255)));
+        }
+    }
     fn reveal_start(&mut self, key: ViewKey) -> AppResult<()> {
         if self.opening_start.is_some_and(|o| o.target == key) {
             self.opening_start = None;
@@ -2752,10 +2828,8 @@ impl App {
             self.set_appearance(false)?;
         }
         let (i, _) = self.sync_url(i)?;
-        if let Some(opening) = self.opening_start.filter(|o| o.target == key)
-            && (!started || event_url != ABOUT)
-        {
-            if event_url == ABOUT && opening.backdrop.is_some() {
+        if self.opening_start.is_some_and(|o| o.target == key) && (!started || event_url != ABOUT) {
+            if event_url == ABOUT && cfg!(target_os = "macos") {
                 #[cfg(target_os = "macos")]
                 self.content().after_start_frame(key, self.proxy.clone());
             } else {
@@ -2780,6 +2854,7 @@ impl App {
         t.pending = None;
         t.repaint = true;
         if started {
+            t.media = Default::default();
             t.history_pending = None;
         } else if event_url == ABOUT {
             if t.url() == ABOUT {
@@ -2834,6 +2909,7 @@ impl App {
             offload,
         });
         t.repaint = false;
+        t.media_check = Instant::now();
         t.idle_poll = None;
         v.evaluate_script_with_callback(include_str!("../assets/metadata.js"), move |data| {
             let _ = p.send_event(Message::Metadata(
@@ -2862,6 +2938,12 @@ impl App {
         if let Ok(data) = serde_json::from_str::<Value>(message) {
             let t = &mut self.tabs[i];
             if data["url"].as_str() == Some(t.url()) {
+                let media = <crate::tabs::Media as serde::Deserialize>::deserialize(&data)
+                    .unwrap_or_default();
+                if t.media != media {
+                    t.media = media;
+                    update = true;
+                }
                 let title = clip_title(data["title"].as_str().unwrap_or_default());
                 let icon = icon_png(data["icon"].as_str().unwrap_or_default());
                 if title != t.state.title || icon != t.icon {
@@ -3026,7 +3108,12 @@ impl App {
                 self.request_metadata(i, true)?;
             }
         } else if let Some(i) = self.tabs.iter().position(|t| {
-            t.id != self.active && t.view.is_some() && t.pending.is_none() && t.repaint
+            t.id != self.active
+                && t.view.is_some()
+                && t.pending.is_none()
+                && (t.repaint
+                    || ((t.media.playing || t.media.pip)
+                        && t.media_check.elapsed() >= Duration::from_secs(2)))
         }) {
             let (i, changed) = self.sync_url(i)?;
             if changed {

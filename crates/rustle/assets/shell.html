@@ -419,7 +419,19 @@ body[data-window-controls="true"] #tabactions { padding-left: 32px; }
   color: var(--text-muted);
   opacity: 0.85;
 }
-.tab .tabclose {
+ .media-toggle {
+  flex:0 0 21px; height:23px; padding:0; color:var(--text-primary); border-radius:6px;
+}
+.media-toggle:hover { background:var(--accent-soft); color:var(--accent); }
+.media-toggle::before {
+  content:""; display:block; margin:auto; width:15px; height:15px; background:currentColor;
+  -webkit-mask:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M1 7h4l5-4v14l-5-4H1z'/%3E%3Cpath d='M13 7q3 3 0 6m2-9q6 6 0 12' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.media-toggle[aria-pressed="true"] { color:var(--accent); }
+.media-toggle[aria-pressed="true"]::before {
+  -webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M1 7h4l5-4v14l-5-4H1z'/%3E%3Cpath d='M13 7l6 6m0-6l-6 6' stroke='black' stroke-width='1.8'/%3E%3C/svg%3E");
+}
+.tab .tabclose { order:2;
   flex: 0 0 auto;
   width: 20px;
   height: 20px;
@@ -694,13 +706,6 @@ body[data-window-controls="true"] #tabactions { padding-left: 32px; }
   color: var(--text-secondary);
 }
 #zoom:has(#site-permissions-choice:not([disabled])) { width:64px; }
-#keepLoaded {
-  height: var(--control-h);
-  min-height: var(--control-h);
-  padding: 0 7px;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
-}
 #keepLoaded[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: var(--accent-ring);
@@ -1088,6 +1093,10 @@ body:is([data-placement="left"], [data-placement="right"]) :is(.pal-result,.pal-
   min-width: 0;
   flex: none;
 }
+@media(max-width:560px) {
+  .library-top h1 { display:none; }
+  .library-top button { font-size:12px; padding-inline:5px; }
+}
 .library-top h1 {
   font-size: 14px;
   font-weight: 700;
@@ -1240,7 +1249,7 @@ body:is([data-placement="left"], [data-placement="right"]) :is(.pal-result,.pal-
 }
 
 @media (max-width: 720px) {
-  .keep-text { display: none; }
+
 }
 @media (max-width: 440px) {
   .library-top h1 { display: none; }
@@ -1456,6 +1465,7 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins {
 body:is([data-placement="top"],[data-placement="bottom"]) #pins .tab {
   flex:0 0 40px; width:40px; min-width:0;
 }
+body:is([data-placement="top"],[data-placement="bottom"]) #pins .tab:has(.media-toggle:not([hidden])) { flex-basis:60px; width:60px; }
 body:is([data-placement="top"],[data-placement="bottom"]) #pins .tabname {
   padding:0; justify-content:center;
 }
@@ -1860,10 +1870,6 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
             <option value="2">200%</option>
             <option id="site-permissions-choice" value="permissions" hidden disabled>Разрешения сайта…</option>
           </select>
-          <button id="keepLoaded" class="tool-btn" aria-label="Не выгружать сайт" title="Не выгружать сайт" aria-pressed="false">
-            <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5h6l-1 4.5 2 2v1H8.5v3.5L8 14.5l-.5-1V10H4V9l2-2z"/></svg>
-            <span class="keep-text">Закрепить</span>
-          </button>
         </div>
       </div>
       <button id="palette-open" class="tool-btn tool-icon-only" aria-pressed="false" aria-label="Командная палитра (⌘K)" title="Командная палитра (⌘K)" hidden>
@@ -2088,6 +2094,7 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
     <h1>Библиотека</h1>
     <button id="library-bookmarks" aria-pressed="true">Закладки</button>
     <button id="library-history" aria-pressed="false">История</button>
+    <button id="library-queries" aria-pressed="false" title="Запросы Google и DuckDuckGo из истории">Запросы</button>
     <button id="library-close" title="Закрыть библиотеку" aria-label="Закрыть библиотеку">×</button>
   </div>
   <div id="library-actions" class="library-actions">
@@ -2122,6 +2129,8 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
   </button>
   <button id="tab-menu-earlier" role="menuitem" type="button">Переместить раньше</button>
   <button id="tab-menu-later" role="menuitem" type="button">Переместить позже</button>
+  <button id="tab-pip" role="menuitem" type="button" hidden>Картинка в картинке</button>
+  <button id="keepLoaded" role="menuitem" type="button" hidden>Не выгружать сайт</button>
   <button id="tab-menu-close" role="menuitem" type="button">
     <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M3 13 13 3"/></svg>
     Закрыть вкладку
@@ -2944,7 +2953,9 @@ el('zoom').onchange = () => {
     send('siteSettings', {host:site.host, zoom:factor});
 };
 el('keepLoaded').onclick = () => {
-  if (site) send('siteSettings', {host: site.host, keepLoaded: !site.keepLoaded});
+  if (menuTarget?.kind !== 'tab' || menuTarget.id !== activeId || !site || site.host !== menuTarget.host) return;
+  dismissTabMenu(true);
+  send('siteSettings', {host: site.host, keepLoaded: !site.keepLoaded});
 };
 
 el('shield').onchange = () => {
@@ -3314,13 +3325,27 @@ function libraryStatus(value) {
   status.textContent = display; status.title = display;
   if (display && !libraryVisible) window.rustleUi.status(display);
 }
+let queriesOnly = false;
+function searchQuery(url) {
+  const u = new URL(url);
+  const host = u.hostname.replace(/^www\./,'');
+  if ((host === 'google.com' && u.pathname === '/search') ||
+      (host === 'duckduckgo.com' && u.pathname === '/')) return title(u.searchParams.get('q') || '').trim();
+  return '';
+}
 function renderLibraryRows() {
   const list = el('library-list');
   list.replaceChildren();
   const needle = el('library-search').value.trim().toLocaleLowerCase();
-  const rows = libraryRows.filter(row => !needle || (row.title + ' ' + row.url).toLocaleLowerCase().includes(needle));
+  const rows = libraryRows.filter(row => {
+    if (queriesOnly && !row.query) return false;
+    if (!needle || (row.title + ' ' + row.url).toLocaleLowerCase().includes(needle)) return true;
+    try { return decodeURIComponent(row.url.replace(/\+/g,' ')).toLocaleLowerCase().includes(needle); }
+    catch { return false; }
+  });
   if (rows.length === 0) {
     let message = libraryKind === 'bookmarks' ? 'Закладок пока нет. Добавьте текущую страницу или импортируйте HTML.' : 'История посещений пока пуста.';
+    if (queriesOnly) message = 'В недавней истории нет запросов Google или DuckDuckGo.';
     if (libraryLoading) message = 'Загрузка…';
     else if (needle) message = 'Ничего не найдено в загруженном списке.';
     list.append(make('p','',message));
@@ -3334,8 +3359,9 @@ function renderLibraryRows() {
     open.type = 'button';
     open.title = row.url;
     open.disabled = !libraryCanOpen;
-    open.setAttribute('aria-label', 'Открыть: ' + row.title + ' (' + row.url + ')');
-    open.append(make('span','lib-title',row.title), make('span','lib-url',row.url));
+    const label = queriesOnly ? row.query : row.title;
+    open.setAttribute('aria-label', 'Открыть: ' + label + ' (' + row.url + ')');
+    open.append(make('span','lib-title',label), make('span','lib-url',queriesOnly ? new URL(row.url).hostname : row.url));
     if (row.time) open.append(make('span','lib-time',row.time));
     const kind = libraryKind;
     open.onclick = () => {
@@ -3375,7 +3401,7 @@ function library(value) {
       ? new Date(timestamp * 1000).toLocaleString()
       : typeof timestamp === 'string' ? title(timestamp).slice(0,40) : '';
     seen.add(row.id);
-    libraryRows.push({id:row.id, title:title(row.title) || url, url, time});
+    libraryRows.push({id:row.id, query:libraryKind === 'history' ? searchQuery(url) : '', title:title(row.title) || url, url, time});
   }
   libraryLoading = false;
   libraryCanAdd = value.canAdd === true;
@@ -3383,17 +3409,22 @@ function library(value) {
   updateLibraryActions(); renderLibraryRows();
 }
 function setLibraryKind(kind) {
+  const queries = kind === 'queries';
+  if (queries) kind = 'history';
   if (!libraryKinds.has(kind)) return;
+  queriesOnly = queries;
+  el('library-queries').setAttribute('aria-pressed',String(queries));
   resetBookmarkImport();
   libraryKind = kind; libraryRows = []; libraryCanAdd = false; libraryCanOpen = false; libraryLoading = true;
   el('library-bookmarks').setAttribute('aria-pressed',String(kind === 'bookmarks'));
-  el('library-history').setAttribute('aria-pressed',String(kind === 'history'));
+  el('library-history').setAttribute('aria-pressed',String(kind === 'history' && !queries));
   el('book-tools').hidden = kind !== 'bookmarks';
   el('library-search').value = '';
   updateLibraryActions(); libraryStatus(''); renderLibraryRows(); send('libraryList',{kind});
 }
-function openLibrary() {
-  if (libraryVisible || activePrivate) return;
+function openLibrary(kind = 'bookmarks') {
+  if (activePrivate) return;
+  if (libraryVisible) { setLibraryKind(kind); el('library-search').focus(); return; }
   closeSitePermissions();
   closeBrowserProfiles();
   closeSpacePanel();
@@ -3404,7 +3435,7 @@ function openLibrary() {
   libraryVisible = true;
   drawSplit();
   el('chrome').hidden = true; el('library').hidden = false;
-  setLibraryKind('bookmarks'); el('library-search').focus();
+  setLibraryKind(kind); el('library-search').focus();
 }
 function closeLibrary(restoreFocus = true, notify = true) {
   if (!libraryVisible) return;
@@ -3417,9 +3448,10 @@ function closeLibrary(restoreFocus = true, notify = true) {
   if (notify) send('libraryClose');
   if (restoreFocus) el('library-open').focus();
 }
-el('library-open').onclick = openLibrary;
+el('library-open').onclick = () => openLibrary();
 el('library-close').onclick = () => closeLibrary();
 el('library-bookmarks').onclick = () => setLibraryKind('bookmarks');
+el('library-queries').onclick = () => setLibraryKind('queries');
 el('library-history').onclick = () => setLibraryKind('history');
 el('library-search').oninput = renderLibraryRows;
 el('bookmark-add').onclick = () => { if (!el('bookmark-add').disabled) send('bookmarkCurrent'); };
@@ -4004,6 +4036,18 @@ function showTabMenu(id, event) {
   earlierCommand.hidden = laterCommand.hidden = !canEarlier && !canLater;
   earlierCommand.disabled = !canEarlier;
   laterCommand.disabled = !canLater;
+  const pip = el('tab-pip');
+  pip.hidden = !node.video;
+  pip.textContent = node.pip ? 'Вернуть видео во вкладку' : 'Картинка в картинке';
+  const documentKey = node.documentKey;
+  pip.onclick = () => {
+    if (menuTarget !== target || !node.video || node.documentKey !== documentKey) return;
+    dismissTabMenu(true);
+    send('tabMedia',{id,document:documentKey,op:'pip'});
+  };
+  target.host = site?.host;
+  el('keepLoaded').hidden = id !== activeId || !site || activePrivate;
+  el('keepLoaded').textContent = site?.keepLoaded ? 'Разрешить выгрузку сайта' : 'Не выгружать сайт из памяти';
   pinCommand.hidden = !node.canPin;
   closeCommand.hidden = false;
   spaceMoveCommand.hidden = spaceMoveCommand.disabled = !canMoveSpaceTab(id);
@@ -4038,7 +4082,7 @@ function showTabMenu(id, event) {
   }
   groupOptions.replaceChildren(...options);
   presentTabMenu(target,node.row.getBoundingClientRect(),event,
-    [pinCommand,earlierCommand,laterCommand,closeCommand,splitOpenCommand,splitCloseCommand,
+    [pinCommand,earlierCommand,laterCommand,pip,el('keepLoaded'),closeCommand,splitOpenCommand,splitCloseCommand,
       spaceMoveCommand,groupCreate,groupExtract,...options]);
 }
 function showGroupMenu(id, event = {}, origin) {
@@ -4048,6 +4092,7 @@ function showGroupMenu(id, event = {}, origin) {
   closeSpacePanel();
   dismissGroupEditor();
   dismissTabMenu();
+  el('tab-pip').hidden = el('keepLoaded').hidden = true;
   pinCommand.hidden = earlierCommand.hidden = laterCommand.hidden = closeCommand.hidden =
     groupCreate.hidden = groupExtract.hidden = spaceMoveCommand.hidden =
     splitOpenCommand.hidden = splitCloseCommand.hidden = true;
@@ -4677,6 +4722,27 @@ function updateTab(node, tab) {
   const privateTab = tab.private === true;
   node.canPin = !privateTab && tab.canPin === true;
   node.pinned = node.canPin && tab.pinned === true;
+  node.documentKey = typeof tab.document === 'string' && /^\d{1,20}:\d{1,20}$/.test(tab.document) ? tab.document : null;
+  const media = node.documentKey && !sleeping && tab.media;
+  node.video = media?.video === true || media?.pip === true;
+  node.pip = media?.pip === true;
+  node.muted = media?.muted === true;
+  const sound = node.muted || media?.audible === true;
+  if (sound && !node.audio) {
+    const button = make('button','media-toggle');
+    button.type='button';
+    button.onclick = () => {
+      if (!button.hidden && node.documentKey) send('tabMedia',{id:tab.id,document:node.documentKey,op:node.muted?'restore':'mute'});
+    };
+    node.row.append(button);
+    node.audio=button;
+  }
+  if (node.audio) {
+    node.audio.hidden=!sound;
+    node.audio.title = node.muted ? 'Включить звук' : 'Выключить звук';
+    node.audio.setAttribute('aria-label',node.audio.title);
+    node.audio.setAttribute('aria-pressed',String(node.muted));
+  }
   node.close.hidden = node.pinned;
   node.row.dataset.pinned = String(node.pinned);
   node.row.dataset.active = String(selected);

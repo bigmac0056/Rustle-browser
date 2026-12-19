@@ -82,6 +82,9 @@ impl Spaces {
             .unwrap_or(1)
     }
 
+    pub fn active_name(&self) -> &str {
+        &self.rows[&self.active].name
+    }
     pub fn snapshot(&self) -> Value {
         json!({
             "activeId": self.active.to_string(),
@@ -321,6 +324,9 @@ impl App {
             Ok(Decision::Commit) => {}
         }
         let new_active = self.active != before.active;
+        let fresh_start = new_active
+            && self.tabs[self.current()].view.is_none()
+            && self.tabs[self.current()].url() == ABOUT;
         // Creating/reloading a target renderer is reversible and done while
         // hidden. Only after the transaction commits is any view made active.
         let commit = (|| {
@@ -334,6 +340,7 @@ impl App {
             before.restore(self);
             return Err(e);
         }
+        self.last_page = None;
         let split_left = self.retire_invisible_split();
         // A pending compositor fallback or pristine check may refer to a
         // moved background tab even when the selected renderer did not change.
@@ -363,6 +370,9 @@ impl App {
             self.cancel_palette_focus();
             self.start_check = None;
             self.opening_start = None;
+            if fresh_start {
+                self.wait_for_start(None);
+            }
             self.find_revision = self.find_revision.wrapping_add(1);
             self.ai_invalidate("Пространство изменилось. Сформируйте предпросмотр заново.");
             self.set_appearance(false)?;

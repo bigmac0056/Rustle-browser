@@ -76,7 +76,19 @@
       if (run === state.run) state.icon = result.length <= 8192 ? result : '';
     })().catch(() => {});
   }
-  return {url:location.href.slice(0,16385), title:document.title.slice(0,960),
+  let playing = false, audible = false, muted = false, video = false, pip = false;
+  const media = document.querySelectorAll('video,audio');
+  for (let i=0; i<Math.min(media.length,64); i++) {
+    const m = media[i];
+    muted ||= !!(m.muted && state.silenced?.get(m)?.src === m.currentSrc);
+    pip ||= m.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === m;
+    if (m.paused || m.ended || !(m.readyState >= 2)) continue;
+    playing = true;
+    audible ||= !m.muted && m.volume > 0 && (!m.audioTracks || m.audioTracks.length > 0);
+    video ||= !!(m.videoWidth && !m.disablePictureInPicture &&
+      (document.pictureInPictureEnabled || m.webkitSupportsPresentationMode?.('picture-in-picture')));
+  }
+  return {playing,audible,muted,video,pip,url:location.href.slice(0,16385), title:document.title.slice(0,960),
           ready:document.readyState === "complete", x:Number(window.scrollX), y:Number(window.scrollY),
           icon:typeof state.icon === 'string' && state.icon.length <= 8192 ? state.icon : ''};
 })()

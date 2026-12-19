@@ -814,7 +814,7 @@ impl WryView {
 
     #[cfg(target_os = "macos")]
     #[allow(unsafe_code)]
-    pub fn prepare_start_frame(&self, waiting: bool) {
+    pub fn prepare_start_frame(&self, waiting: bool, mask: bool) {
         use wry::WebViewExtMacOS;
         let child = self.web.webview();
         // SAFETY: the view is a live, layer-backed NSView on the main thread.
@@ -823,6 +823,13 @@ impl WryView {
             let layer: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
                 objc2::msg_send![&*child, layer];
             if let Some(layer) = layer {
+                // Keep WebKit attached for requestAnimationFrame, masking the
+                // unpainted surface when its predecessor closed or changed space.
+                let alpha: f32 = if mask { 0.0 } else { 1.0 };
+                let previous: f32 = objc2::msg_send![&*layer, opacity];
+                if previous != alpha {
+                    let _: () = objc2::msg_send![&*layer, setOpacity:alpha];
+                }
                 let z: f64 = if waiting { -1. } else { 0. };
                 let current: f64 = objc2::msg_send![&*layer, zPosition];
                 if current != z {

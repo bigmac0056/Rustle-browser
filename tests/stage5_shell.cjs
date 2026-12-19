@@ -2153,3 +2153,41 @@ test('Split rejects overlapping/foreign and stale geometry, and ordinary selecti
   assert.equal(by('split-note').textContent,'');
   assert.equal(messages.length,0);
 });
+
+test('media controls use the background document and discard stale menu requests',()=>{
+  const {ui,by,click,last,messages}=setup();
+  const first={id:'1',title:'One'};
+  const video={id:'2',title:'Two',document:'7:9',media:{audible:true,video:true}};
+  ui.tabs(snapshot('1',[first,video]));
+  const row=by('tabstrip').children[1];
+  row.getBoundingClientRect=()=>({left:20,bottom:40});
+  row.children[2].click();
+  assert.deepEqual(last(),{v:1,action:'tabMedia',id:'2',document:'7:9',op:'mute'});
+  row.oncontextmenu({preventDefault(){},stopPropagation(){}});
+  assert.equal(by('tab-pip').hidden,false);
+  click('tab-pip');
+  assert.deepEqual(last(),{v:1,action:'tabMedia',id:'2',document:'7:9',op:'pip'});
+  row.oncontextmenu({preventDefault(){},stopPropagation(){}});
+  ui.tabs(snapshot('1',[first,{...video,document:'7:10',media:{muted:true}}]));
+  const count=messages.length;
+  click('tab-pip');
+  assert.equal(messages.length,count);
+  row.children[2].click();
+  assert.deepEqual(last(),{v:1,action:'tabMedia',id:'2',document:'7:10',op:'restore'});
+});
+test('recent queries use only recognized search visits and preserve opaque history row IDs',()=>{
+  const {ui,by,click,messages}=setup();
+  click('library-open');click('library-queries');
+  ui.library(state('history',[
+    row('1-1','other','https://google.com.other.test/search?q=bad'),
+    row('1-2','search','https://www.google.com/search?q=%D0%BA%D0%BE%D1%82+abc'),
+    row('1-3','search','https://duckduckgo.com/?q=second'),
+  ]));
+  const list=by('library-list');
+  assert.equal(list.children.length,2);
+  by('library-search').value='кот abc';by('library-search').oninput();
+  assert.equal(list.children.length,1);
+  assert.equal(list.children[0].children[0].children[0].textContent,'кот abc');
+  list.children[0].children[0].click();
+  assert.deepEqual(messages.at(-2),{v:1,action:'libraryOpen',kind:'history',id:'1-2'});
+});

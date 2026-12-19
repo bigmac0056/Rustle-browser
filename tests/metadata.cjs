@@ -57,3 +57,39 @@ test('unsupported URLs, incorrect ICO headers and oversized images stay out of t
     assert.equal(icon,'');
   }
 });
+
+const mediaAction = require('node:fs').readFileSync(
+  require('node:path').join(__dirname, '../crates/rustle/assets/media.js'), 'utf8');
+test('media actions preserve player mutes, use WebKit PiP and never restore replaced sources',()=>{
+  const player={tagName:'VIDEO',currentSrc:'one',videoWidth:128,volume:1,readyState:4,
+    muted:false,paused:false,webkitPresentationMode:'inline',
+    webkitSupportsPresentationMode:()=>true,
+    webkitSetPresentationMode(mode){this.webkitPresentationMode=mode;}};
+  const silent={...player,muted:true};
+  const ctx=vm.createContext({window:{},document:{querySelectorAll:key=>key==='video,audio'?[player,silent]:[],
+    title:'Page',readyState:'complete'},location:new URL('https://example.test')});
+  const read=()=>vm.runInContext(script,ctx);
+  const act=vm.runInContext(mediaAction,ctx);
+  assert.equal(read().audible,true);
+  act('mute');assert.equal(read().muted,true);
+  assert.equal(read().audible,false);
+  act('restore');assert.equal(player.muted,false);assert.equal(silent.muted,true);
+  act('pip');assert.equal(read().pip,true);
+  act('pip');assert.equal(read().pip,false);
+  act('mute');player.currentSrc='two';act('restore');assert.equal(player.muted,true);
+});
+test('explicit restore can restart a video paused by WebKit at mute time',()=>{
+  const listeners={};
+  let sound=true;
+  const player={tagName:'VIDEO',currentSrc:'clip',volume:1,readyState:4,paused:false,
+    addEventListener:(k,f)=>{listeners[k]=f;},
+    get muted(){return !sound;},
+    set muted(value){sound=!value;if(value){this.paused=true;listeners.pause();}},
+    play(){ this.paused=false;listeners.play?.(); }};
+  const ctx=vm.createContext({window:{__RUSTLE_DISPLAY_DATA_V3__:{}},performance,setTimeout:()=>{},
+    document:{querySelectorAll:()=>[player]}});
+  const act=vm.runInContext(mediaAction,ctx);
+  act('mute');assert.equal(player.paused,true);
+  act('restore');assert.equal(player.paused,false);
+  player.paused=true;act('mute');act('restore');assert.equal(player.paused,true);
+});
