@@ -4,6 +4,8 @@
 mod gtk_host;
 #[cfg(target_os = "linux")]
 pub(crate) use gtk_host::GtkHost;
+#[cfg(all(target_os = "linux", debug_assertions, not(test)))]
+pub(crate) use gtk_host::split_fixture;
 
 use crate::WindowProxy;
 use crate::{

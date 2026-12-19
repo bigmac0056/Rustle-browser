@@ -168,6 +168,14 @@ impl WindowProxy {
 
 fn run() -> AppResult<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(all(target_os = "linux", debug_assertions, not(test)))]
+    if matches!(args.as_slice(), [arg] if arg == "--gtk-split-fixture") {
+        if !std::env::var("RUSTLE_STATE_KEY").is_ok_and(|key| key.starts_with("qa-gtk-")) {
+            return Err("GTK fixture requires a dedicated qa-gtk- profile".into());
+        }
+        backend::split_fixture();
+        return Ok(());
+    }
     if matches!(args.as_slice(),[a] if a=="--version"||a=="-V") {
         println!("Rustle {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

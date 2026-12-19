@@ -21,10 +21,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tao::{
-    dpi::LogicalSize, event_loop::EventLoopBuilder, platform::unix::EventLoopBuilderExtUnix,
-    window::WindowBuilder,
-};
+use tao::{dpi::LogicalSize, event_loop::EventLoopBuilder, window::WindowBuilder};
 use webkit2gtk::{DownloadExt, WebContextExt, WebViewExt};
 
 fn wait_for(label: &str, mut ready: impl FnMut() -> bool) {
@@ -147,11 +144,25 @@ fn navigate(v: &WryView, url: &str) {
     );
 }
 
+// WebKit must initialize and tear down on the process main thread. Even
+// --test-threads=1 runs this libtest case on a worker, so delegate to the
+// sibling debug executable built from this same checkout.
 #[test]
 #[ignore = "requires dedicated Linux display, WebKit sandbox and isolated HOME/XDG directories"]
 fn gtk_split_children_stay_live() {
-    let mut builder = EventLoopBuilder::<Routed>::with_user_event();
-    let events = builder.with_any_thread(true).build();
+    let exe = std::env::current_exe().unwrap();
+    let debug = exe.parent().unwrap().parent().unwrap().join("rustle");
+    let status = std::process::Command::new(debug)
+        .arg("--gtk-split-fixture")
+        .env("RUSTLE_STATE_KEY", format!("qa-gtk-{}", std::process::id()))
+        .status()
+        .expect("build the debug rustle executable first");
+    assert!(status.success(), "GTK fixture child failed: {status}");
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn split_fixture() {
+    let events = EventLoopBuilder::<Routed>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("Rustle GTK fixture")
         .with_inner_size(LogicalSize::new(920., 540.))

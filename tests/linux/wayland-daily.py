@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import struct
 import signal
+import select
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -81,10 +83,24 @@ def exercise(executable):
         def run(*args, output=False):
             return sp.run(args, env=env, cwd=cwd, check=True, timeout=6, stdin=sp.DEVNULL,
                           stdout=sp.PIPE if output else sp.DEVNULL, stderr=sp.DEVNULL).stdout
-        # A headless seat has no hardware keyboard. Keep keyboard capability
-        # across wtype invocations, including during GTK initialization and
-        # the browser restart. ExitStack stops this idle device on exit.
-        keyboard = proc('wtype', '-s', '600000', '-k', 'F24')
+        # Use a single US/Russian XKB map and physical evdev key codes. Do
+        # not replace the keymap in the middle of an accelerator or a paste.
+        src = Path(__file__).resolve().parent
+        for mode, target in [('client-header', 'virtual-keyboard.h'), ('private-code', 'protocol.c')]:
+            run('wayland-scanner', mode, str(src / 'virtual-keyboard-unstable-v1.xml'), str(base / target))
+        run('cc', '-I', str(base), str(src / 'fixture-keyboard.c'), str(base / 'protocol.c'),
+            '-lwayland-client', '-lxkbcommon', '-o', str(base / 'keyboard'))
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.connect(str(runtime / env['WAYLAND_DISPLAY']))
+            fd = sock.fileno()
+            keyboard = jobs.enter_context(sp.Popen(
+                [str(base / 'keyboard')], cwd=cwd, env=dict(env, WAYLAND_SOCKET=str(fd)),
+                pass_fds=(fd,), stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL))
+            jobs.callback(keyboard.kill)
+        def ack(expected):
+            if not select.select([keyboard.stdout], [], [], 5)[0] or keyboard.stdout.readline().strip() != expected:
+                raise RuntimeError('headless keyboard protocol failed')
+        ack(b'ready')
         def has_keyboard():
             if keyboard.poll() is not None:
                 raise RuntimeError('headless keyboard disconnected')
@@ -98,13 +114,24 @@ def exercise(executable):
         def focused(app):
             return any(n.get('pid') == app.pid and n.get('shell') == 'xdg_shell' and n.get('focused')
                        for n in windows(json.loads(run('swaymsg', '-r', '-t', 'get_tree', output=True))))
-        def key(*parts):
-            if keyboard.poll() is not None:
-                raise RuntimeError('headless keyboard disconnected')
-            run('wtype', *parts)
+        codes = {'Tab': 15, 'Return': 28, 'F8': 66, ' ': 57, '/': 53, '.': 52, ',': 51,
+                 ':': 39, '!': 2, **dict(zip('1234567890', range(2, 12))),
+                 **dict(zip('qwertyuiop', range(16, 26))), **dict(zip('asdfghjkl', range(30, 39))),
+                 **dict(zip('zxcvbnm', range(44, 51)))}
+        russian = dict(zip('привет', 'ghbdtn'))
+        def key(k, ctrl=False, shift=False):
+            char = k.lower() if len(k) == 1 else k
+            code = codes[russian.get(char, char)]
+            mods = (4 if ctrl else 0) | int(shift or k != char or k in (':', '!'))
+            keyboard.stdin.write(f'{code} {mods} {int(char in russian)}\n'.encode())
+            keyboard.stdin.flush()
+            ack(b'ok')
+            time.sleep(.08 if ctrl or len(k) > 1 else .015)
+        def type_text(value):
+            for char in value:
+                key(char)
         def ctrl(k, shift=False):
-            key('-M', 'ctrl', *(('-M', 'shift') if shift else ()), '-k', k,
-                *(('-m', 'shift') if shift else ()), '-m', 'ctrl')
+            key(k, ctrl=True, shift=shift)
         with Fixture() as server:
             th = threading.Thread(target=server.serve_forever, daemon=True)
             th.start()
@@ -116,7 +143,7 @@ def exercise(executable):
             def page(label):
                 before = count(label)
                 def hit():
-                    key('-k', 'F8')
+                    key('F8')
                     time.sleep(.2)
                     return count(label) > before
                 until(hit, 'focused ' + label)
@@ -124,8 +151,8 @@ def exercise(executable):
                 ctrl('l')
                 # Allow GTK to dispatch the accelerator and focus the Shell.
                 time.sleep(.9)
-                key('-d', '20', url)
-                key('-k', 'Return')
+                type_text(url)
+                key('Return')
             def navigate_cold():
                 # The compositor may still be applying initial keyboard focus.
                 # Retry only the first synthetic navigation, and only until
@@ -182,12 +209,14 @@ def exercise(executable):
                     raise RuntimeError('ungraceful app quit')
             app = open_app()
             navigate_cold()
+            print('PASS Sway Ctrl+L and document GET', flush=True)
             page('first')
-            key('-d', '20', 'Привет, Rustle!')
+            print('PASS Sway content focus', flush=True)
+            type_text('Привет, Rustle!')
             until(lambda: count('typed'), 'trusted Cyrillic entry')
             ctrl('a')
             ctrl('c')
-            key('-k', 'Tab')
+            key('Tab')
             ctrl('v')
             until(lambda: count('pasted'), 'native copy/paste and DOM contents')
             screenshot(app)

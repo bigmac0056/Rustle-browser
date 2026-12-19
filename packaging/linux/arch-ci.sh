@@ -88,7 +88,7 @@ if [[ $mode == package ]]; then
 elif (( cli_rc )); then
   echo 'BLOCKED native GUI: installed CLI check failed' >&2
   gui_rc=1
-elif ! pacman -S --noconfirm --needed weston ttf-dejavu sway wtype grim; then
+elif ! pacman -S --noconfirm --needed weston ttf-dejavu sway wayland libxkbcommon grim; then
   echo 'BLOCKED native GUI: could not install disposable compositor test dependencies' >&2
   gui_rc=1
 elif ! "${builder[@]}" bwrap --unshare-user --unshare-pid --ro-bind / / -- /usr/bin/true >/dev/null 2>&1; then

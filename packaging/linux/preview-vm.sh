@@ -32,7 +32,7 @@ sudo qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 9G -display none -monito
   -serial file:boot.log -no-reboot -daemonize -pidfile "$work/vm.pid" \
   -drive file=arch.qcow2,format=qcow2,if=virtio -drive file=seed.img,format=raw,if=virtio \
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:22222-:22
-trap 'sudo kill "$(cat vm.pid)" || true; rm -- guest' EXIT
+trap 'sudo kill "$(sudo cat vm.pid)" || true; rm -- guest' EXIT
 guest() {
   ssh -i guest -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=4 \
     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$work/known_hosts" \

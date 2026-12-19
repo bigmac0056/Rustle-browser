@@ -41,7 +41,7 @@ run_gui() {
   grep '^PASS ' "$t/result" || :
   if (( rc )) || ! grep -Fq "$required" "$t/result"; then
     # The fixture has no real users, but raw GTK/DBus logs can still include paths.
-    grep -Ei 'smoke timeout|smoke timed out|sandbox|bwrap|unknown option|error.*display' "$t/result" | sed -E 's#/[^ ]{2,}#<path>#g' | head -12 >&2 || :
+    grep -Ei 'smoke timeout|smoke timed out|sandbox|bwrap|unknown option|error.*display|timed out:|fixture assertion:|panicked at|GTK fixture child failed|adblock fixture timeout' "$t/result" | sed -E 's#/[^ ]{2,}#<path>#g' | head -12 >&2 || :
     echo "FAIL $label (exit $rc, required marker: $required)" >&2; return 1
   fi
 }

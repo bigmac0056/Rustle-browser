@@ -229,6 +229,9 @@ pub(super) fn allocated(web: &WebView, expected: rustle_core::Bounds) -> bool {
         && near(a.height(), expected.height)
 }
 
-#[cfg(test)]
+#[cfg(all(debug_assertions, not(test)))]
+pub(crate) use tests::split_fixture;
+
+#[cfg(any(test, debug_assertions))]
 #[path = "backend_gtk_test.rs"]
 mod tests;

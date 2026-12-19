@@ -24,7 +24,7 @@ test "$(git rev-parse FETCH_HEAD)" = "$head" && git switch --detach "$head"
 ```sh
 sudo pacman -Syu --needed base-devel git rustup gtk3 webkit2gtk-4.1 gstreamer gst-plugins-base gst-plugins-good dbus desktop-file-utils
 # Только для тестов:
-sudo pacman -S --needed python nodejs weston sway wtype ttf-dejavu grim
+sudo pacman -S --needed python nodejs weston sway wayland libxkbcommon ttf-dejavu grim
 pacman -Q gtk3 webkit2gtk-4.1 gstreamer
 pkg-config --modversion gtk+-3.0 webkit2gtk-4.1 gstreamer-1.0
 ```
@@ -77,3 +77,10 @@ test ! -e /usr/bin/rustle && (cd "$qa_parent" && sha256sum -c profile.sha256)
 Чтобы повторить, используй отдельный полный клон (**не** bind mount связанного worktree с внешним `.git`) и команду Docker из workflow с чтением `/source` и аргументом `package` или `gui`. Если стандартный Docker блокирует GUI, запусти в **заведомо одноразовой Arch x86_64 VM** с разрешёнными обычными непривилегированными user namespaces, установив проверенный полный клон в доступный на чтение `/source`: `sudo env RUSTLE_DISPOSABLE_ARCH=vm bash /source/packaging/linux/arch-ci.sh gui`. Этот административный сценарий обновляет пакеты и создаёт непривилегированного сборщика: **не запускай его на рабочей Omarchy**. Для сохранения локального проверенного пакета забери файл из VM перед удалением. Публичной публикации нет.
 
 Официальные справки: [Arch WebKitGTK 4.1](https://archlinux.org/packages/extra/x86_64/webkit2gtk-4.1/), [Arch GTK3](https://archlinux.org/packages/extra/x86_64/gtk3/), [Weston](https://man.archlinux.org/man/weston.1.en). Успешная установка библиотек не является доказательством запуска браузера.
+
+
+### Ветка предварительной сборки
+
+Push в `codex/linux-omarchy-review` запускает Arch Linux Preview. На выделенном раннере GitHub с KVM сценарий `preview-vm.sh` загружает фиксированный образ Arch по SHA-256. Одноразовая VM получает только Git bundle и собственный временный SSH-ключ для localhost. Сборка, установка, запуск и удаление выполняются внутри VM. Для теста ввода используется [описание протокола виртуальной клавиатуры](https://github.com/atx/wtype/blob/master/protocol/virtual-keyboard-unstable-v1.xml) с лицензией в XML. Тест получает уже открытый сокет изолированного Sway. GTK-тесту нужен собранный рядом с тестовым бинарником debug Rustle.
+
+Если KVM недоступен, контейнер проверяет только пакет. При запросе gui это оставляет красный статус. Артефакт сохраняется после успешной проверки CLI и удаления даже при сбое GUI. Перед публикацией отдельно проверьте отчёт о запуске установленного пакета и явно укажите все оставшиеся сбои.
