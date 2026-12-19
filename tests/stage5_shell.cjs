@@ -827,6 +827,35 @@ test('IME, repeat Enter, empty query results and native shortcut deduplication k
   assert.deepEqual(last(),{v:1,action:'selectTab',id:'1',source:'palette'});
 });
 
+test('New Window is a local palette command from ordinary or private mode, with no shortcut echo',()=>{
+  const pub=paletteTab('1','Public','public.test'), pvt=paletteTab('2','Private canary','secret.test',{private:true});
+  const {ui,by,click,show,input,key,events,search,selected,messages,last}=paletteFixture([pub,pvt]);
+  const cmd=by('pal-new-window');
+  for (const privateMode of [false,true]) {
+    show([pub,pvt],privateMode?'2':'1',{activePrivate:privateMode});
+    const before=messages.length;
+    click('pal-new-window'); // closed palette
+    assert.equal(ui.togglePalette(),true);
+    click('pal-new-window'); // tab-results mode
+    click('palette-mode-commands');
+    input('окно');
+    assert.equal(cmd.hidden,false);
+    assert.equal(cmd.attrs.get('role'),'option');
+    assert.equal(selected(),'pal-new-window');
+    for (const modifier of [{metaKey:true},{ctrlKey:true}]) {
+      assert.equal(key('n',modifier).prevented,undefined);
+      events.get('keydown')(paletteEvent('n',modifier));
+    }
+    assert.equal(messages.length,before);
+    if (privateMode) click('pal-new-window');
+    else key('Enter');
+    assert.deepEqual(last(),{v:1,action:'newWindow'});
+    assert.equal(by('palette-panel').hidden,true);
+    assert.equal(search.value,'');
+    click('pal-new-window'); // repeated/stale selection cannot open a second
+    assert.equal(messages.length,before+1);
+  }
+});
 test('commands stay usable but hidden private/unavailable commands cannot be invoked from palette',()=>{
   const pub=paletteTab('1','Public','public.test'), pvt=paletteTab('2','Secret','secret.test',{private:true});
   const {ui,by,click,show,input,key,messages,last}=paletteFixture([pub,pvt]);

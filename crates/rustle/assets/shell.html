@@ -1797,6 +1797,7 @@ body[data-dragging-tab="true"] :is(#pins,#tabstrip,.tabname) {
     <div id="palette-results" role="listbox" aria-label="Открытые вкладки"></div>
     <div id="palette-list" role="listbox" aria-label="Доступные команды" hidden>
       <button type="button" id="pal-new-tab" class="pal-cmd">Новая вкладка</button>
+      <button type="button" id="pal-new-window" class="pal-cmd">Новое окно</button>
       <button type="button" id="pal-private-tab" class="pal-cmd">Приватная вкладка (⌘⇧N)</button>
       <button type="button" id="pal-ai" class="pal-cmd">Открыть / скрыть ИИ</button>
       <button type="button" id="pal-library" class="pal-cmd">Закладки и история</button>
@@ -2424,6 +2425,7 @@ function paletteCommand(id, action) {
   };
 }
 paletteCommand('pal-new-tab',() => send('newTab'));
+paletteCommand('pal-new-window',() => send('newWindow'));
 paletteCommand('pal-private-tab',() => send('newPrivateTab'));
 paletteCommand('pal-ai',() => { if (!activePrivate) send('aiToggle'); });
 paletteCommand('pal-library',() => { if (!activePrivate) openLibrary(); });
