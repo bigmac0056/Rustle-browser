@@ -212,6 +212,9 @@ pub(crate) fn split_fixture() {
     let shell = make(0, false, blocked_downloads.clone());
     let left = make(1, false, left_downloads.clone());
     let right = make(2, false, right_downloads.clone());
+    if std::env::var("RUSTLE_QA_PUBLIC_LISTS").as_deref() == Ok("1") {
+        verify_public_lists(&scratch, &left);
+    }
     let left_context = left.web.webview().context().unwrap();
     let right_context = right.web.webview().context().unwrap();
     assert!(left_context.is_sandbox_enabled() && right_context.is_sandbox_enabled());
@@ -367,5 +370,73 @@ pub(crate) fn split_fixture() {
     );
     println!(
         "PASS GTK private native ephemeral readback and same-origin cookie/localStorage isolation, including reopened private"
+    );
+}
+
+// The small loopback list tests behavior. This separate opt-in check catches
+// real-world WebKit rule syntax, shard size, and subscription download errors.
+fn verify_public_lists(scratch: &Scratch, child: &WryView) {
+    use crate::{
+        adblock_engine::{self, Source, WorkerEvent},
+        adblock_native::{GtkAttachment, GtkBlocker},
+        storage::Config,
+    };
+    let (tx, rx) = mpsc::channel();
+    let _worker = adblock_engine::start(
+        scratch.0.join("engine"),
+        Default::default(),
+        Source::Public,
+        move |event| {
+            let _ = tx.send(event);
+        },
+    );
+    let rules = match rx
+        .recv_timeout(Duration::from_secs(110))
+        .expect("public lists timeout")
+    {
+        WorkerEvent::Ready(rules) => rules,
+        WorkerEvent::Failed(e) => panic!("public lists: {e}"),
+    };
+    assert!(!rules.network.is_empty() && !rules.cosmetic.is_empty());
+    let store = GtkBlocker::new(&scratch.0.join("gtk")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    store
+        .stage(1, rules.clone(), move |_, result| {
+            let _ = tx.send(result);
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(100);
+    loop {
+        if let Ok(done) = rx.try_recv() {
+            done.expect("public lists: native compilation");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "public lists: compilation timeout"
+        );
+        if gtk::events_pending() {
+            gtk::main_iteration();
+        } else {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(store.publish(1));
+    let mut attachment = GtkAttachment::default();
+    let config = Config::default();
+    assert!(
+        store
+            .apply(&child.web, &mut attachment, Some(&rules), &config)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .apply(&child.web, &mut attachment, None, &config)
+            .unwrap()
+    );
+    println!(
+        "PASS GTK public EasyList and EasyPrivacy attached and detached ({} network and {} cosmetic shards)",
+        rules.network.len(),
+        rules.cosmetic.len()
     );
 }

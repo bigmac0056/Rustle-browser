@@ -41,7 +41,7 @@ run_gui() {
   grep '^PASS ' "$t/result" || :
   if (( rc )) || ! grep -Fq "$required" "$t/result"; then
     # The fixture has no real users, but raw GTK/DBus logs can still include paths.
-    grep -Ei 'smoke timeout|smoke timed out|sandbox|bwrap|unknown option|error.*display|timed out:|fixture assertion:|panicked at|GTK fixture child failed|missing GTK debug binary|build the debug rustle|adblock fixture timeout' "$t/result" | sed -E 's#/[^ ]{2,}#<path>#g' | head -12 >&2 || :
+    grep -Ei 'smoke timeout|smoke timed out|sandbox|bwrap|unknown option|error.*display|timed out:|fixture assertion:|panicked at|GTK fixture child failed|public lists:|GTK pristine start|missing GTK debug binary|build the debug rustle|adblock fixture timeout' "$t/result" | sed -E 's#/[^ ]{2,}#<path>#g' | head -12 >&2 || :
     echo "FAIL $label (exit $rc, required marker: $required)" >&2; return 1
   fi
 }
@@ -60,7 +60,7 @@ echo 'PASS release outside checkout on a dedicated Wayland socket, no X11 displa
 failed=0
 if [[ -n $gtk_test ]]; then
   export RUSTLE_GTK_TEST_BINARY="$debug"
-  run_gui 'GTK Split native' 90 '1 passed;' "$gtk_test" gtk_split_children_stay_live --ignored --test-threads=1 --nocapture || failed=1
+  run_gui 'GTK Split native' 300 '1 passed;' "$gtk_test" gtk_split_children_stay_live --ignored --test-threads=1 --nocapture || failed=1
   grep -Fq 'PASS GTK actual allocations:' "$t/result" || failed=1
   grep -Fq 'PASS GTK private native ephemeral readback' "$t/result" || failed=1
 fi

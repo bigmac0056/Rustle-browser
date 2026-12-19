@@ -99,7 +99,7 @@ else
   "${qa_builder[@]}" bash -euo pipefail <<'WESTON' || weston_rc=$?
 cd /tmp/rustle-ci || exit 1
 gtk_test=$(cat "$HOME/gtk-test-exe") || exit 1
-tests/linux/weston-smoke.sh /usr/bin/rustle target/debug/rustle "$gtk_test" || exit $?
+RUSTLE_QA_PUBLIC_LISTS=1 tests/linux/weston-smoke.sh /usr/bin/rustle target/debug/rustle "$gtk_test" || exit $?
 cd "$RUSTLE_QA_PACKAGE_PARENT" || exit 1
 # Do not leave a hash file that purports to have checked an absent database.
 profile=$(sha256sum qa-release-installed/browser.sqlite3) || exit 1

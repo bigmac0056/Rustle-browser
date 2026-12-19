@@ -887,6 +887,14 @@ impl App {
             self.shell.set_bounds(shell)?;
         }
         self.shell.set_visible(shell.has_area())?;
+        #[cfg(target_os = "linux")]
+        self.gtk_host.show_start_progress(
+            !manager
+                && split.is_none()
+                && self
+                    .opening_start
+                    .is_some_and(|o| o.target == self.tabs[self.current()].key()),
+        );
         let behind = self.opening_start.and_then(|o| o.backdrop);
         let pair_ref = self.split.borrow();
         for t in &self.tabs {
@@ -1568,7 +1576,7 @@ impl App {
         self.start_check = None;
         self.set_appearance(false)?;
         let dest = &self.tabs[target];
-        if cfg!(target_os = "macos")
+        if cfg!(any(target_os = "macos", target_os = "linux"))
             && !self.memory
             && dest.manager.is_none()
             && dest.view.is_none()
@@ -1580,6 +1588,14 @@ impl App {
             for source in
                 std::iter::once(current).chain((0..self.tabs.len()).filter(|&i| i != current))
             {
+                // GTK uses one ephemeral context per document owner. Only
+                // reuse the visible pristine start view, never a background
+                // page, another space or a child still awaiting its first load.
+                if cfg!(target_os = "linux")
+                    && (source != current || self.opening_start.is_some() || self.in_private())
+                {
+                    break;
+                }
                 let t = &self.tabs[source];
                 if t.private
                     || t.manager.is_some()

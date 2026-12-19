@@ -150,6 +150,10 @@ impl Smoke {
                     if app.start_pending() {
                         return Ok(false);
                     }
+                    #[cfg(target_os = "linux")]
+                    if app.content().web.id() != self.original {
+                        return Err("GTK pristine start child recreated during Ctrl+T burst".into());
+                    }
                     // Exercise the real native tab path without taking OS focus.
                     // Occlusion can mark an unfocused macOS window as
                     // document.hidden even when its child is correctly shown.
@@ -235,6 +239,8 @@ impl Smoke {
                             "PASS new tab visible, toolbar fits and search receives DOM focus"
                         );
                         self.round = 3;
+                        #[cfg(target_os = "linux")]
+                        println!("PASS GTK six new tabs retained the pristine start view");
                         #[cfg(target_os = "macos")]
                         use wry::WebViewExtMacOS;
                         #[cfg(target_os = "macos")]

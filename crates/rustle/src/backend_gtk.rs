@@ -12,6 +12,7 @@ use wry::{WebView, WebViewExtUnix};
 
 pub(crate) struct GtkHost {
     viewport: gtk::Overlay,
+    start_progress: gtk::Spinner,
     pub(super) fixed: gtk::Fixed,
 }
 
@@ -26,6 +27,15 @@ impl GtkHost {
         let viewport = gtk::Overlay::new();
         let base = gtk::DrawingArea::new();
         viewport.add(&base);
+        // Below the fixed layer, without affecting its client size or focus.
+        // Never show a stale site under the address of a new tab.
+        let start_progress = gtk::Spinner::new();
+        start_progress.set_size_request(36, 36);
+        start_progress.set_halign(gtk::Align::Center);
+        start_progress.set_valign(gtk::Align::Center);
+        start_progress.set_no_show_all(true);
+        viewport.add_overlay(&start_progress);
+        viewport.set_overlay_pass_through(&start_progress, true);
         let fixed = gtk::Fixed::new();
         fixed.set_halign(gtk::Align::Fill);
         fixed.set_valign(gtk::Align::Fill);
@@ -34,7 +44,24 @@ impl GtkHost {
         // Only now, when the container is still empty: never show_all on an
         // existing host, which would also reveal hidden pages or the AI view.
         viewport.show_all();
-        Ok(Self { viewport, fixed })
+        Ok(Self {
+            viewport,
+            fixed,
+            start_progress,
+        })
+    }
+
+    pub(crate) fn show_start_progress(&self, waiting: bool) {
+        if waiting == self.start_progress.is_active() {
+            return;
+        }
+        if waiting {
+            self.start_progress.show();
+            self.start_progress.start();
+        } else {
+            self.start_progress.stop();
+            self.start_progress.hide();
+        }
     }
 
     pub(crate) fn extent(&self, window: &Window) -> (f64, f64) {

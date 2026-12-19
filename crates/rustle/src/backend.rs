@@ -341,7 +341,7 @@ impl BrowserEngine for WryEngine<'_> {
                 #[cfg(target_os = "macos")]
                 capture_process_alive: Cell::new(true),
                 shareable: Cell::new(
-                    cfg!(target_os = "macos")
+                    cfg!(any(target_os = "macos", target_os = "linux"))
                         && self.start_html.is_some()
                         && !self.private
                         && self.memory_url.is_none(),
