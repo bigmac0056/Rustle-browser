@@ -426,14 +426,29 @@ fn verify_public_lists(scratch: &Scratch, child: &WryView) {
     let config = Config::default();
     assert!(
         store
-            .apply(&child.web, &mut attachment, Some(&rules), &config)
+            .apply(
+                &child.web,
+                &mut attachment,
+                Some(&rules),
+                &config,
+                rules.allowlist()
+            )
             .unwrap()
     );
+    assert!(attachment.youtube_registered());
     assert!(
         !store
-            .apply(&child.web, &mut attachment, None, &config)
+            .apply(
+                &child.web,
+                &mut attachment,
+                None,
+                &config,
+                rules.allowlist()
+            )
             .unwrap()
     );
+    // Removing subscription filters must leave the built-in filter active.
+    assert!(attachment.youtube_registered());
     println!(
         "PASS GTK public EasyList and EasyPrivacy attached and detached ({} network and {} cosmetic shards)",
         rules.network.len(),
