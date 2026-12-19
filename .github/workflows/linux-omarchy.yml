@@ -1,0 +1,33 @@
+name: Rustle / Arch Linux x86_64 (local package and Wayland)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Package lifecycle only, or also require native GUI (needs namespace support)
+        type: choice
+        options: [package, gui]
+        default: package
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Arch build, checks and package lifecycle in a disposable image
+        shell: bash
+        env:
+          RUSTLE_LINUX_TEST_MODE: ${{ inputs.mode }}
+        run: |
+          # No push, publication, upload, access to host desktop or disabled WebKit sandbox.
+          docker pull --platform linux/amd64 archlinux:base-devel
+          image=$(docker image inspect --format='{{index .RepoDigests 0}}' archlinux:base-devel)
+          printf 'Arch image: %s\n' "$image"
+          docker run --rm --platform linux/amd64 --shm-size=1g \
+            -e RUSTLE_DISPOSABLE_ARCH=yes -v "$GITHUB_WORKSPACE:/source:ro" \
+            "$image" /bin/bash /source/packaging/linux/arch-ci.sh "$RUSTLE_LINUX_TEST_MODE"

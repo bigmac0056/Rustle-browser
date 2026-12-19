@@ -2,7 +2,7 @@
 
 Rustle — открытый настольный браузер на Rust. Он поддерживает вкладки, закладки,
 историю, приватный режим, адблок и отдельный ИИ-сайдбар. Движок — WKWebView на
-macOS и WebView2 на Windows. Это предварительная версия, не замена браузера с
+macOS, WebView2 на Windows и WebKitGTK (GTK 3, API 4.1) в Linux-порте. Это предварительная версия, не замена браузера с
 проверенной поддержкой всех сайтов.
 
 ## Развитие Rustle
@@ -22,7 +22,8 @@ macOS и WebView2 на Windows. Это предварительная верси
 | --- | --- | --- |
 | macOS, Apple Silicon | `Rustle-<версия>-macos-arm64.dmg` | Нативный запуск из образа, смонтированного только для чтения, проверен локально. |
 | Windows x64 | MSI или переносимый EXE | Сборка и упаковка настроены в GitHub Actions; Windows не запускалась. |
-| macOS Intel, Windows ARM64, Linux | — | Пакетов пока нет. |
+| Arch Linux / Omarchy x86_64 | Локальный `.pkg.tar.zst` | Предварительный порт. [Сборка и проверка на Omarchy](OMARCHY-QUICKSTART.md). |
+| macOS Intel, Windows ARM64 | — | Пакетов пока нет. |
 
 На Mac открой DMG и перетащи `Rustle.app` в папку программ. На Windows
 запусти MSI для установки текущему пользователю либо EXE без установки Rustle.
@@ -39,7 +40,8 @@ macOS и WebView2 на Windows. Это предварительная верси
 ### Сборка из исходников
 
 Нужны Rust/Cargo (в CI зафиксирован Rust 1.100.1) и нативные инструменты:
-Xcode Command Line Tools на Mac либо MSVC x64 и Windows SDK на Windows.
+Xcode Command Line Tools на Mac, MSVC x64 и Windows SDK на Windows либо
+GTK 3 и WebKitGTK 4.1 на Arch.
 Первой сборке нужен доступ к crates.io. Отладочная сборка из корня проекта:
 
 ```sh
@@ -58,7 +60,11 @@ cargo run --locked -p rustle
 Пакетная версия не обращается к каталогу исходников, установки или текущему
 рабочему каталогу за данными. На macOS она использует системный
 `~/Library/Application Support/Rustle/`, на Windows — пользовательский
-`%LOCALAPPDATA%\Rustle\`. Внутри одного каталога лежат SQLite, `config.json`,
+`%LOCALAPPDATA%\Rustle\`, в Linux — `$XDG_DATA_HOME/Rustle`
+(если переменная не задана или непригодна, `$HOME/.local/share/Rustle`).
+В Linux обычные вкладки сохраняют сессию Rustle, но данные самих сайтов
+временные и разделены по WebView; это не обозначение приватного режима.
+Внутри одного каталога лежат SQLite, `config.json`,
 `ai-profiles.json`, `adblock/` и `downloads/`. Старые данные разработческих
 профилей не переносятся автоматически. `RUSTLE_STATE_KEY` и локальные
 фикстуры доступны в debug-версии; DevTools в релизе выключены.

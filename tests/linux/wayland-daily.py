@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Drive an unmodified installed release in a private headless Sway, never the desktop."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import struct
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import time
+
+sys.dont_write_bytecode = True
+from fixture import Fixture
+
+
+def until(check, label, timeout=18):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(.15)
+    raise RuntimeError('timeout: ' + label)
+
+
+def exercise(executable):
+    if not sys.platform.startswith('linux') or os.getuid() == 0:
+        raise ValueError('requires unprivileged Linux')
+    if os.environ.get('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS', '0') not in ('', '0'):
+        raise ValueError('refusing a disabled sandbox')
+    binary = str(Path(executable).resolve(strict=True))
+    with tempfile.TemporaryDirectory(prefix='rustle-wayland-') as t, contextlib.ExitStack() as jobs:
+        base = Path(t)
+        env = dict(os.environ)
+        for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'I3SOCK', 'DBUS_SESSION_BUS_ADDRESS'):
+            env.pop(name, None)
+        for name in ('HOME', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME'):
+            env[name] = str(base / name)
+            Path(env[name]).mkdir(mode=0o700)
+        env.update(GDK_BACKEND='wayland', XDG_CURRENT_DESKTOP='sway', XDG_SESSION_TYPE='wayland',
+                   WLR_BACKENDS='headless', WLR_RENDERER='pixman', WLR_LIBINPUT_NO_DEVICES='1')
+        cwd = base / 'empty'
+        cwd.mkdir()
+        runtime = Path(env['XDG_RUNTIME_DIR'])
+        bus = base / 'qa-dbus'
+        def proc(*args):
+            child = sp.Popen(args, cwd=cwd, env=env, stdin=sp.DEVNULL,
+                             stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+            def finish():
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGTERM)
+                    try:
+                        child.wait(5)
+                    except sp.TimeoutExpired:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        child.wait()
+            jobs.callback(finish)
+            return child
+        # Only children of this one test share these sockets.
+        proc('dbus-daemon', '--session', '--nofork', '--nopidfile', '--address=unix:path=' + str(bus))
+        until(bus.is_socket, 'session bus')
+        env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + str(bus)
+        config = base / 'sway-qa.conf'
+        config.write_text('xwayland disable\noutput * resolution 1280x800\n')
+        compositor = proc('sway', '-c', str(config))
+        until(lambda: any(runtime.glob(f'sway-ipc.*.{compositor.pid}.sock')), 'private compositor IPC')
+        env['SWAYSOCK'] = str(next(runtime.glob(f'sway-ipc.*.{compositor.pid}.sock')))
+        until(lambda: any(p.is_socket() for p in runtime.glob('wayland-*')), 'private Wayland')
+        env['WAYLAND_DISPLAY'] = next(p.name for p in runtime.glob('wayland-*') if p.is_socket())
+        def run(*args, output=False):
+            return sp.run(args, env=env, cwd=cwd, check=True, timeout=6, stdin=sp.DEVNULL,
+                          stdout=sp.PIPE if output else sp.DEVNULL, stderr=sp.DEVNULL).stdout
+        def windows(n):
+            yield n
+            for child in n.get('nodes', []) + n.get('floating_nodes', []):
+                yield from windows(child)
+        def focused(app):
+            return any(n.get('pid') == app.pid and n.get('shell') == 'xdg_shell' and n.get('focused')
+                       for n in windows(json.loads(run('swaymsg', '-r', '-t', 'get_tree', output=True))))
+        def key(*parts):
+            run('wtype', *parts)
+        def ctrl(k, shift=False):
+            key('-M', 'ctrl', *(('-M', 'shift') if shift else ()), '-k', k,
+                *(('-m', 'shift') if shift else ()), '-m', 'ctrl')
+        with Fixture() as server:
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            jobs.callback(server.shutdown)
+            origin = f'http://127.0.0.1:{server.server_port}/'
+            def count(label):
+                with server.lock:
+                    return server.events[label]
+            def page(label):
+                before = count(label)
+                def hit():
+                    key('-k', 'F8')
+                    time.sleep(.2)
+                    return count(label) > before
+                until(hit, 'focused ' + label)
+            def go(url):
+                ctrl('l')
+                key('-d', '5', url)
+                key('-k', 'Return')
+            def navigate_cold():
+                # A mapped xdg_shell surface can precede live Shell IPC.
+                # Retry only the first synthetic navigation, and only until
+                # the fixture sees the real document GET. F8 remains a
+                # separate DOM/focus proof below.
+                def receipt():
+                    with server.lock:
+                        return server.page_gets['/']
+                before = receipt()
+                for _ in range(5):
+                    if receipt() > before:
+                        return
+                    go(origin)
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        if receipt() > before:
+                            return
+                        time.sleep(.1)
+                raise RuntimeError('cold Ctrl+L navigation produced no loopback document GET')
+            def open_app():
+                app = proc(binary)
+                until(lambda: focused(app), 'own focused native xdg_shell window')
+                return app
+            def screenshot(app):
+                # Private compositor only; fetch and export the exact focused Rustle rect.
+                destination = os.environ.get('RUSTLE_QA_SCREENSHOT')
+                if not destination:
+                    return
+                dest = Path(destination)
+                if not dest.is_absolute() or not dest.parent.is_dir() or dest.suffix != '.png':
+                    raise ValueError('invalid synthetic screenshot destination')
+                tree = json.loads(run('swaymsg', '-r', '-t', 'get_tree', output=True))
+                matches = [n['rect'] for n in windows(tree) if n.get('pid') == app.pid and
+                           n.get('shell') == 'xdg_shell' and n.get('focused')]
+                if len(matches) != 1:
+                    raise ValueError('cannot isolate own window')
+                r = matches[0]
+                geometry = '{x},{y} {width}x{height}'.format(**r)
+                data = run('grim', '-g', geometry, '-t', 'png', '-', output=True)
+                if (data[:8] != bytes.fromhex('89504e470d0a1a0a') or len(data) < 4096 or
+                        struct.unpack('>2I', data[16:24]) != (r['width'], r['height'])):
+                    raise ValueError('unexpected screenshot')
+                with dest.open('xb') as out:
+                    out.write(data)
+            def close_app(app):
+                ctrl('q')
+                if app.wait(timeout=12):
+                    raise RuntimeError('ungraceful app quit')
+            app = open_app()
+            navigate_cold()
+            page('first')
+            key('-d', '20', 'Привет, Rustle!')
+            until(lambda: count('typed'), 'trusted Cyrillic entry')
+            ctrl('a')
+            ctrl('c')
+            key('-k', 'Tab')
+            ctrl('v')
+            until(lambda: count('pasted'), 'native copy/paste and DOM contents')
+            screenshot(app)
+            ctrl('t')
+            go(origin + 'second')
+            page('second')
+            ctrl('Tab')
+            page('first')
+            ctrl('Tab')
+            page('second')
+            ctrl('w')
+            page('first')
+            ctrl('t', shift=True)
+            page('second')
+            close_app(app)
+            if not (Path(env['XDG_DATA_HOME']) / 'Rustle' / 'browser.sqlite3').is_file():
+                raise RuntimeError('normal quit did not leave SQLite in the isolated XDG profile')
+            app = open_app()
+            page('second')
+            ctrl('Tab')
+            page('first')
+            close_app(app)
+            server.shutdown()
+            th.join()
+        print('PASS installed release: own native Wayland window, local HTTP, Cyrillic, clipboard, Ctrl+L/T/Tab/W/Shift+T/Q, two tabs after normal restart')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.exit('Usage: wayland-daily.py /absolute/path/to/release/rustle')
+    try:
+        exercise(sys.argv[1])
+    except (OSError, RuntimeError, ValueError, sp.SubprocessError) as e:
+        # Do not include raw window data, environment or command arguments.
+        msg = str(e) if isinstance(e, (RuntimeError, ValueError)) else type(e).__name__
+        sys.exit('FAIL isolated release everyday scenario: ' + msg)
