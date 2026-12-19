@@ -57,7 +57,13 @@ function setup() {
     'palette-results','palette-empty','palette-count']) by('palette-panel').append(by(id));
   for (const id of ['group-name','group-color','group-save','group-cancel','group-error']) by('group-editor').append(by(id));
   for (const id of ['tab-menu-pin','tab-menu-earlier','tab-menu-later','tab-menu-close',
-    'tab-group-create','tab-group-extract','tab-group-edit','tab-group-remove','tab-group-options']) by('tab-menu').append(by(id));
+    'tab-group-create','tab-group-extract','tab-group-edit','tab-group-remove','tab-group-options','tab-space-move']) by('tab-menu').append(by(id));
+  for (const id of ['space-panel-title','space-create','space-rename','space-remove','space-close','space-list',
+    'space-profile-note','space-form']) by('space-panel').append(by(id));
+  for (const id of ['space-name','space-target','space-confirm','space-cancel','space-error','space-destination-help'])
+    by('space-form').append(by(id));
+  by('space-open').append(by('space-active-label'));
+  by('space-profile-note').raw=/<p id="space-profile-note"[^>]*>([^<]+)<\/p>/.exec(html)[1];
   const allowed = new Set('button div p span option img'.split(' '));
   const events = new Map();
   const document = {body:new Element('body'),hasFocus:()=>true,getElementById:by,addEventListener:(evt,fn)=>events.set(evt,fn),
@@ -1179,5 +1185,183 @@ test('native scope/target changes erase an unsent editor and never restore stale
   assert.equal(by('group-name').value,'');
   assert.notEqual(document.activeElement,select);
   by('group-editor').onsubmit(actionKey('Enter'));
+  assert.equal(messages.length,0);
+});
+
+const personalSpaces = {activeId:'1',items:[{id:'1',name:'Личное'},{id:'2',name:'Учёба'},{id:'3',name:'Разработка'}]};
+const spaceOp = (op,fields) => ({v:1,action:'space',op,...fields});
+function spaceFixture(placement='top') {
+  const pub=paletteTab('1','Public','public.test');
+  const pvt=paletteTab('2','Private','secret.test',{private:true});
+  const f=paletteFixture([pub,pvt],'1',placement);
+  const spaces=(model=personalSpaces,active='1',tabs=[pub,pvt])=>
+    f.show(tabs,active,{spaces:model,activePrivate:active==='2'});
+  const submit=()=>f.by('space-form').onsubmit(actionKey('Enter'));
+  const selectTarget=id=>{
+    f.by('space-target').value=id;
+    f.by('space-target').onchange();
+  };
+  const tabMenu=(row)=>{
+    row.getBoundingClientRect=()=>({left:20,bottom:50});
+    row.oncontextmenu(actionKey());
+  };
+  spaces();
+  return {...f,spaces,submit,selectTarget,tabMenu,pub,pvt};
+}
+
+test('Space switcher announces current and uses the layout axis in all four tab positions',()=>{
+  for (const placement of ['top','bottom','left','right']) {
+    const {by,click,document,last,messages,spaces}=spaceFixture(placement);
+    assert.equal(by('space-open').hidden,false);
+    assert.match(by('space-open').attrs.get('aria-label'),/Личное/);
+    click('space-open');
+    const pane=by('space-panel'), [active,study,dev]=by('space-list').children;
+    assert.equal(pane.hidden,false);
+    assert.match(by('space-profile-note').textContent,/Входы используют один профиль/);
+    assert.equal(active.attrs.get('aria-current'),'true');
+    assert.equal(document.activeElement,active);
+    pane.onkeydown(actionKey(placement==='left'||placement==='right' ? 'ArrowDown':'ArrowRight'));
+    assert.equal(document.activeElement,study);
+    pane.onkeydown(actionKey('End'));
+    assert.equal(document.activeElement,dev);
+    assert.equal(messages.length,0);
+    study.click();
+    assert.deepEqual(last(),spaceOp('select',{spaceId:'2'}));
+    assert.equal(pane.hidden,true);
+    assert.match(by('space-open').attrs.get('aria-label'),/Личное/); // waits for native snapshot
+    study.click();
+    assert.equal(messages.length,1);
+    spaces({...personalSpaces,activeId:'2'});
+    assert.match(by('space-open').attrs.get('aria-label'),/Учёба/);
+    click('space-open');
+    pane.onkeydown(actionKey('Escape'));
+    assert.equal(document.activeElement,by('space-open'));
+    assert.equal(messages.length,1);
+  }
+});
+
+test('Space palette command is discoverable and retains pre-palette focus, never the stale search',()=>{
+  const {ui,by,click,input,search,key,pub,pvt,document,messages,last,spaces}=spaceFixture();
+  const address=by('address');
+  address.focus();
+  assert.equal(ui.togglePalette(),true);
+  click('palette-mode-commands');
+  input('пространства');
+  assert.equal(by('pal-spaces').hidden,false);
+  input('новое окно');
+  spaces(personalSpaces,'1',[pub,pvt]); // a normal snapshot does not re-expose a nonmatching command
+  assert.equal(by('pal-spaces').hidden,true);
+  input('пространства');
+  key('Enter');
+  assert.equal(by('space-panel').hidden,false);
+  assert.equal(by('palette-panel').hidden,true);
+  assert.equal(search.value,'');
+  by('space-panel').onkeydown(actionKey('Escape'));
+  assert.equal(document.activeElement,address);
+  assert.equal(messages.length,0);
+  document.hasFocus=()=>false;
+  ui.togglePalette();
+  document.hasFocus=()=>true;
+  ui.focus('palette');
+  click('palette-mode-commands'); input('пространства'); key('Enter');
+  by('space-panel').onkeydown(actionKey('Escape'));
+  assert.deepEqual(last(),{v:1,action:'focusContent'});
+});
+
+test('Space create and rename validate duplicate/invalid names, suppress IME and emit exact IDs',()=>{
+  const {by,click,submit,messages,last}=spaceFixture(), name=by('space-name');
+  click('space-open'); click('space-create');
+  for (const invalid of ['', 'x'.repeat(49), 'Bad\u202e', '  учЁба ']) {
+    name.value=invalid; submit();
+    assert.equal(name.attrs.get('aria-invalid'),'true');
+  }
+  assert.equal(messages.length,0);
+  name.value='  <пробы> 🌱 ';
+  name.oncompositionstart(); submit();
+  assert.equal(messages.length,0);
+  name.oncompositionend(); submit();
+  assert.deepEqual(last(),spaceOp('create',{name:'<пробы> 🌱'}));
+  assert.equal(name.value,'');
+  assert.equal(by('space-panel').hidden,true);
+  click('space-open'); click('space-rename');
+  assert.equal(name.value,'Личное');
+  submit(); // unchanged name is inert
+  assert.equal(messages.length,1);
+  click('space-open'); click('space-rename');
+  name.value='Personal';
+  submit();
+  assert.deepEqual(last(),spaceOp('rename',{spaceId:'1',name:'Personal'}));
+});
+
+test('Space deletion requires a distinct explicit live destination and never emits closeTab',()=>{
+  const {by,click,submit,selectTarget,spaces,messages,last}=spaceFixture();
+  click('space-open'); click('space-remove');
+  assert.equal(by('space-target').value,'');
+  assert.equal(by('space-confirm').disabled,true);
+  assert.match(by('space-destination-help').textContent,/Ничего не закроется/);
+  for (const invalid of ['', '1', '99', '02']) {
+    selectTarget(invalid);
+    assert.equal(by('space-confirm').disabled,true);
+    submit();
+  }
+  assert.equal(messages.length,0);
+  selectTarget('2');
+  assert.equal(by('space-confirm').disabled,false);
+  submit(); submit();
+  assert.deepEqual(last(),spaceOp('remove',{spaceId:'1',targetSpaceId:'2'}));
+  assert.equal(messages.length,1);
+  spaces({activeId:'2',items:[personalSpaces.items[1]]});
+  click('space-open');
+  assert.equal(by('space-remove').disabled,true);
+  by('space-remove').onclick(); // forged control, no editor or mutation
+  assert.equal(by('space-form').hidden,true);
+  assert.equal(messages.length,1);
+});
+
+test('Space move supports pinned tabs and rejects off-mode or stale source tabs',()=>{
+  const {by,click,pub,pvt,spaces,tabMenu,submit,selectTarget,messages,last}=spaceFixture();
+  const pin={...pub,pinned:true,canPin:true};
+  spaces(personalSpaces,'1',[pin,pvt]);
+  const privateRow=by('tabstrip').children[0];
+  tabMenu(privateRow);
+  assert.equal(by('tab-space-move').hidden,true);
+  by('tab-space-move').onclick();
+  assert.equal(by('space-panel').hidden,true);
+  const pinned=by('pins').children[0];
+  tabMenu(pinned);
+  assert.equal(by('tab-space-move').hidden,false);
+  click('tab-space-move'); selectTarget('2'); submit();
+  assert.deepEqual(last(),spaceOp('moveTab',{tabId:'1',targetSpaceId:'2'}));
+  tabMenu(pinned); click('tab-space-move'); selectTarget('3');
+  const replacement=paletteTab('3','Replacement','local.test');
+  spaces(personalSpaces,'3',[replacement,pvt]); // source tab disappears
+  assert.equal(by('space-panel').hidden,true);
+  submit();
+  assert.equal(messages.length,1);
+});
+
+test('Space capability clears all names/actions on private or legacy snapshots and cancels a stale delete',()=>{
+  const {ui,by,click,input,spaces,show,pub,pvt,submit,selectTarget,messages}=spaceFixture();
+  const hostile='<img src=secret.test>';
+  const named={activeId:'1',items:[{id:'1',name:hostile},{id:'2',name:'Study'}]};
+  spaces(named);
+  assert.equal(by('space-active-label').textContent,hostile);
+  assert.equal(by('space-active-label').children.length,0);
+  click('space-open'); click('space-remove'); selectTarget('2');
+  spaces({...named,items:[named.items[0],{id:'3',name:'Other'}]});
+  assert.equal(by('space-panel').hidden,true);
+  assert.equal(by('space-target').children.length,0);
+  submit();
+  spaces(named,'2');
+  assert.equal(by('space-open').hidden,true);
+  assert.equal(by('space-active-label').textContent,'');
+  assert.doesNotMatch(by('space-open').attrs.get('aria-label'),/secret/);
+  ui.togglePalette(); click('palette-mode-commands'); input('пространства');
+  assert.equal(by('pal-spaces').hidden,true);
+  by('pal-spaces').onclick();
+  assert.equal(by('space-panel').hidden,true);
+  show([pub,pvt]); // legacy capability signal absent
+  assert.equal(by('space-open').hidden,true);
+  assert.equal(by('space-list').children.length,0);
   assert.equal(messages.length,0);
 });
