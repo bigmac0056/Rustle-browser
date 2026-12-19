@@ -46,6 +46,20 @@ pub struct TabLayout {
 }
 
 impl TabLayout {
+    /// Wry rounds the position and size independently on Windows. Snap the
+    /// shared endpoints first so adjacent children agree at fractional DPI.
+    pub fn snap_edges(b: Bounds, scale: f64) -> Bounds {
+        let snap = |n: f64| (n * scale).round() / scale;
+        let x = snap(b.x);
+        let y = snap(b.y);
+        Bounds {
+            x,
+            y,
+            width: snap(b.x + b.width) - x,
+            height: snap(b.y + b.height) - y,
+        }
+    }
+
     /// Split the window in logical points with a top-left origin, without overlap or gaps.
     pub fn new(width: f64, height: f64, placement: TabPlacement) -> Self {
         let extent = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
@@ -350,6 +364,31 @@ mod tests {
                 );
                 assert!(split.left.width >= 220. && split.right.width >= 220.);
                 assert!((split.min..=split.max).contains(&split.permille));
+            }
+        }
+    }
+
+    #[test]
+    fn split_children_share_physical_edges_at_windows_display_scales() {
+        for placement in PLACEMENTS {
+            let page = TabLayout::new(1365., 769., placement).content;
+            for ratio in [350, 499, 600] {
+                let pair = SplitBounds::new(page, ratio).unwrap();
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    let physical = |v: f64| (v * scale).round() as i32;
+                    let [left, gap, right] = [pair.left, pair.gutter, pair.right]
+                        .map(|b| TabLayout::snap_edges(b, scale));
+                    assert_eq!(physical(left.x) + physical(left.width), physical(gap.x));
+                    assert_eq!(physical(gap.x) + physical(gap.width), physical(right.x));
+                    assert_eq!(
+                        physical(right.x) + physical(right.width),
+                        physical(page.x + page.width)
+                    );
+                    assert_eq!(
+                        physical(right.y) + physical(right.height),
+                        physical(page.y + page.height)
+                    );
+                }
             }
         }
     }

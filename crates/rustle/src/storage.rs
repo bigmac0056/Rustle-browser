@@ -1275,7 +1275,19 @@ impl BrowserStore {
             .flatten())
     }
 
-    pub(crate) fn delete_window_session(&mut self, window: i64) -> StoreResult<()> {
+    pub(crate) fn close_window_session(
+        &mut self,
+        window: i64,
+        snapshot: Option<&WindowSpaces>,
+        placement: Option<TabPlacement>,
+    ) -> StoreResult<()> {
+        if let Some(spaces) = snapshot {
+            return self.save_window_spaces(window, spaces, placement);
+        }
+        self.delete_window_session(window)
+    }
+
+    fn delete_window_session(&mut self, window: i64) -> StoreResult<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2126,6 +2138,122 @@ mod tests {
         assert_eq!(reopened.restore_windows().unwrap(), vec![2]);
         assert_eq!(reopened.load_window_session(1).unwrap(), Session::default());
         assert_eq!(reopened.load_window_session(2).unwrap(), second);
+    }
+
+    #[test]
+    fn windows_close_restores_only_the_final_window_and_latest_snapshot() {
+        use crate::app::session_on_close;
+
+        let profile = TestProfile::new();
+        let mut store = BrowserStore::open(&profile.0).unwrap();
+        let mut saved = WindowSpaces::default();
+        saved.rows[0].session.tabs = vec![tab(1)];
+        saved.rows[0].session.active = Some(0);
+        store.save_window_spaces(1, &saved, None).unwrap();
+        store.save_window_spaces(2, &saved, None).unwrap();
+        let first = session_on_close(false, false, true, || unreachable!());
+        store.close_window_session(1, first.as_ref(), None).unwrap();
+
+        saved.rows[0].session.tabs[0].pinned = true;
+        saved.rows[0].session.tabs.push(tab(2));
+        saved.rows[0].session.active = Some(1);
+        saved.rows[0].session.closed = vec![tab(3), tab(4)];
+        saved.rows.push(SavedSpace {
+            id: 2,
+            name: "Work".into(),
+            session: Session {
+                tabs: vec![tab(5)],
+                active: Some(0),
+                ..Session::default()
+            },
+        });
+        saved.next_id = 3;
+        let last = session_on_close(true, false, true, || saved.clone());
+        store
+            .close_window_session(2, last.as_ref(), Some(TabPlacement::Right))
+            .unwrap();
+        drop(store);
+
+        let reopened = BrowserStore::open(&profile.0).unwrap();
+        assert_eq!(reopened.restore_windows().unwrap(), vec![2]);
+        assert_eq!(
+            reopened.window_placement(2).unwrap(),
+            Some(TabPlacement::Right)
+        );
+        let mut restored = reopened.load_window_spaces(2).unwrap();
+        assert_eq!(restored, saved);
+        assert_eq!(restored.rows[0].session.closed.pop(), Some(tab(4)));
+        assert_eq!(restored.rows[0].session.closed.pop(), Some(tab(3)));
+    }
+
+    #[test]
+    fn failed_final_window_close_preserves_previous_session_on_relaunch() {
+        let profile = TestProfile::new();
+        let mut store = BrowserStore::open(&profile.0).unwrap();
+        let mut original = WindowSpaces::default();
+        original.rows[0].session = Session {
+            tabs: vec![tab(1), tab(2)],
+            active: Some(1),
+            closed: vec![tab(3)],
+            ..Default::default()
+        };
+        store
+            .save_window_spaces(1, &original, Some(TabPlacement::Left))
+            .unwrap();
+        // Fail after the old rows were deleted and the first new row inserted.
+        store
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_final_close BEFORE INSERT ON session_tabs
+             WHEN NEW.bucket=0 AND NEW.ordinal=1
+             BEGIN SELECT RAISE(ABORT, 'injected final snapshot failure'); END;",
+            )
+            .unwrap();
+        let mut updated = original.clone();
+        updated.rows[0].session.tabs[0] = tab(4);
+        assert!(
+            store
+                .close_window_session(1, Some(&updated), Some(TabPlacement::Right))
+                .is_err()
+        );
+        drop(store);
+
+        assert_eq!(
+            crate::profile_session_ids(&profile.0).unwrap(),
+            (vec![1], 2)
+        );
+        let reopened = BrowserStore::open(&profile.0).unwrap();
+        assert_eq!(reopened.load_window_spaces(1).unwrap(), original);
+        assert_eq!(
+            reopened.window_placement(1).unwrap(),
+            Some(TabPlacement::Left)
+        );
+    }
+
+    #[test]
+    fn closing_the_final_tab_keeps_only_the_bounded_reopen_stack() {
+        use crate::app::session_on_close;
+
+        let profile = TestProfile::new();
+        let mut store = BrowserStore::open(&profile.0).unwrap();
+        let mut saved = WindowSpaces::default();
+        saved.rows[0].session.tabs = vec![tab(99)];
+        saved.rows[0].session.active = Some(0);
+        saved.rows[0].session.closed = (0..MAX_CLOSED_TABS).map(tab).collect();
+        store.save_window_spaces(2, &saved, None).unwrap();
+        let last = session_on_close(true, true, true, || saved);
+        store.close_window_session(2, last.as_ref(), None).unwrap();
+        drop(store);
+
+        let reopened = BrowserStore::open(&profile.0).unwrap();
+        assert_eq!(reopened.restore_windows().unwrap(), vec![2]);
+        let mut session = reopened.load_window_session(2).unwrap();
+        assert!(session.tabs.is_empty());
+        assert_eq!(session.active, None);
+        assert_eq!(session.closed.len(), MAX_CLOSED_TABS);
+        assert_eq!(session.closed.pop(), Some(tab(99)));
+        assert_eq!(session.closed.pop(), Some(tab(MAX_CLOSED_TABS - 1)));
+        assert_eq!(session.closed.first(), Some(&tab(1)));
     }
 
     #[test]

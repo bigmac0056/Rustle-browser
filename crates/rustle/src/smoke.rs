@@ -15,6 +15,7 @@ pub struct Smoke {
     round: u8,
     matches: [bool; 2],
     original: String,
+    split_peer: String,
 }
 
 impl Smoke {
@@ -31,6 +32,7 @@ impl Smoke {
             round: 0,
             matches: [false; 2],
             original: String::new(),
+            split_peer: String::new(),
         }
     }
 
@@ -54,6 +56,71 @@ impl Smoke {
                             .abs()
                             > 1.)
                 {
+                    return Ok(false);
+                }
+                if matches!(self.round, 9 | 10) {
+                    let layout = app.split_layout().ok_or("Split was not retained")?;
+                    let expected_active = if self.round == 9 {
+                        &layout.left_id
+                    } else {
+                        &layout.right_id
+                    };
+                    if app
+                        .content()
+                        .native_content_key()
+                        .is_none_or(|key| key.id.to_string() != *expected_active)
+                    {
+                        return Err("Split selection did not follow tab command".into());
+                    }
+                    let panes = app
+                        .split_renderers()
+                        .ok_or("Split renderers were replaced")?;
+                    let bounds = [
+                        layout.left.ok_or("Left pane hidden")?.into(),
+                        layout.right.ok_or("Right pane hidden")?.into(),
+                    ];
+                    #[cfg(target_os = "windows")]
+                    if !app.split_native_order(panes)? {
+                        return Ok(false);
+                    }
+                    let round = self.round;
+                    let scale = app.window.scale_factor();
+                    let exact_bounds = |b| {
+                        if cfg!(target_os = "windows") {
+                            rustle_core::TabLayout::snap_edges(b, scale)
+                        } else {
+                            b
+                        }
+                    };
+                    // Both native panes must match during the same round,
+                    // individually, regardless of which one has focus.
+                    let seen = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+                    for (i, (view, bounds)) in panes.into_iter().zip(bounds).enumerate() {
+                        let seen = seen.clone();
+                        let proxy = self.proxy.clone();
+                        view.inspect(Surface::Content, exact_bounds(bounds), scale, move |ok| {
+                            if ok {
+                                let bit = 1 << i;
+                                if seen.fetch_or(bit, std::sync::atomic::Ordering::AcqRel) | bit
+                                    == 3
+                                {
+                                    let _ = proxy.send_event(Message::Observed {
+                                        round,
+                                        surface: Surface::Content,
+                                        ok,
+                                    });
+                                }
+                            }
+                        })?;
+                    }
+                    let gutter = layout.gutter.ok_or("Split gutter not visible")?;
+                    let (x, y) = (gutter.x + gutter.width / 2., gutter.y + gutter.height / 2.);
+                    let proxy = self.proxy.clone();
+                    app.shell.evaluate_script_with_callback(&format!(
+                        "document.body.dataset.split === 'visible' && document.elementFromPoint({x},{y})?.id === 'split-gutter'"
+                    ), move |ok| {
+                        let _ = proxy.send_event(Message::Observed {round, surface: Surface::Shell, ok: ok == "true"});
+                    })?;
                     return Ok(false);
                 }
                 if self.round >= 3 {
@@ -205,6 +272,10 @@ impl Smoke {
                         return Ok(false);
                     }
                     if self.round == 5 {
+                        if let Some(key) = app.content().native_content_key() {
+                            app.content().pin();
+                            self.split_peer = key.id.to_string();
+                        }
                         self.round = 6;
                         app.native(Action::NewTab)?;
                         return Ok(false);
@@ -226,6 +297,45 @@ impl Smoke {
                     }
                     if self.round == 8 {
                         println!("PASS reload restores the start page");
+                        if self.split_peer.is_empty() {
+                            return Ok(true);
+                        }
+                        let left = app
+                            .content()
+                            .native_content_key()
+                            .ok_or("Missing split owner")?;
+                        app.shell_command(
+                            &serde_json::json!({"v":1,"action":"splitView","op":"open",
+                            "leftId":left.id.to_string(),"rightId":self.split_peer})
+                            .to_string(),
+                        )?;
+                        self.matches = [false; 2];
+                        self.round = 9;
+                        return Ok(false);
+                    }
+                    if self.round == 9 {
+                        let current = app.split_layout().ok_or("Missing split layout")?;
+                        app.shell_command(
+                            &serde_json::json!({"v":1,"action":"splitView","op":"resize",
+                            "receipt":current.receipt,"permille":600})
+                            .to_string(),
+                        )?;
+                        app.shell_command(
+                            &serde_json::json!({"v":1,"action":"selectTab","id":self.split_peer})
+                                .to_string(),
+                        )?;
+                        let next = app.split_layout().ok_or("Lost split layout")?;
+                        if next.permille == current.permille {
+                            return Err("Split did not resize".into());
+                        }
+                        self.matches = [false; 2];
+                        self.round = 10;
+                        return Ok(false);
+                    }
+                    if self.round == 10 {
+                        println!(
+                            "PASS split both native and DOM pane bounds, gutter hit area, resize and pane selection"
+                        );
                         return Ok(true);
                     }
                     println!(

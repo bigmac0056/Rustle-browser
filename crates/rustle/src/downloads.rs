@@ -17,12 +17,19 @@ struct Entry {
     name: String,
     state: State,
 }
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Active,
-    Done,
+    Done(u64),
+    Unavailable,
     Failed,
     Unclear,
+}
+
+fn file_size(path: &Path) -> Option<u64> {
+    crate::storage::check_directory(path.parent()?, false).ok()?;
+    let metadata = fs::symlink_metadata(path).ok()?;
+    metadata.is_file().then_some(metadata.len())
 }
 /// Counts tracked records in one window, not files on disk or profile totals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -116,36 +123,42 @@ impl Downloads {
                 entry.state = State::Unclear;
             }
         } else if let Some(e) = candidates.into_iter().next() {
-            e.state = if success
-                && fs::symlink_metadata(&e.path).is_ok_and(|m| m.file_type().is_file())
-            {
-                State::Done
+            e.state = if success {
+                file_size(&e.path).map_or(State::Failed, State::Done)
             } else {
                 State::Failed
             };
         }
     }
-    pub fn rows(&self) -> Vec<String> {
-        self.entries
-            .iter()
+    /// Recheck completed transfers on explicit request, not on every tabs update.
+    /// Only the native menu receives paths. The shell gets the four counts.
+    pub fn menu_snapshot(&mut self) -> (DownloadSummary, Vec<String>) {
+        let rows = self
+            .entries
+            .iter_mut()
             .map(|e| {
-                format!(
-                    "{} — {}",
-                    match e.state {
-                        State::Active => "загружается",
-                        State::Done => "готово",
-                        State::Failed => "ошибка",
-                        State::Unclear => "статус неоднозначен",
-                    },
-                    e.name,
-                )
+                let status = match e.state {
+                    State::Active => "Загружается",
+                    State::Done(bytes) if file_size(&e.path) == Some(bytes) => {
+                        return format!("Сохранено · {bytes} Б — {}", e.path.display());
+                    }
+                    State::Done(_) | State::Unavailable => {
+                        // Creating a different file later must not restore a successful status.
+                        e.state = State::Unavailable;
+                        "Файл изменён или недоступен"
+                    }
+                    State::Failed => "Ошибка или отмена загрузки",
+                    State::Unclear => "Результат не подтверждён",
+                };
+                format!("{status} — {}", e.name)
             })
-            .collect()
+            .collect();
+        (self.summary(), rows)
     }
     pub fn matches_file(&self, url: &str, expected: &[u8]) -> bool {
         self.entries.iter().any(|entry| {
             entry.url == url
-                && entry.state == State::Done
+                && entry.state == State::Done(expected.len() as u64)
                 && fs::symlink_metadata(&entry.path)
                     .is_ok_and(|m| m.is_file() && m.len() == expected.len() as u64)
                 && fs::read(&entry.path).is_ok_and(|b| b == expected)
@@ -170,9 +183,9 @@ impl Downloads {
         for entry in &self.entries {
             match entry.state {
                 State::Active => summary.active += 1,
-                State::Done => summary.done += 1,
+                State::Done(_) => summary.done += 1,
                 State::Failed => summary.failed += 1,
-                State::Unclear => summary.unclear += 1,
+                State::Unclear | State::Unavailable => summary.unclear += 1,
             }
         }
         summary
@@ -215,7 +228,7 @@ mod tests {
         downloads.finish(key, url, None, false);
         assert_eq!(downloads.summary().done, 1);
         assert_eq!(fs::read(first).unwrap(), b"original");
-        assert!(downloads.rows()[0].contains("ошибка"));
+        assert!(downloads.menu_snapshot().1[0].starts_with("Ошибка"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -261,11 +274,45 @@ mod tests {
         a.view_closed(key);
         assert_eq!(a.summary(), before, "different renderer generation");
         assert!(
-            a.rows()
+            a.menu_snapshot()
+                .1
                 .iter()
-                .any(|row| row.starts_with("статус неоднозначен — "))
+                .any(|row| row.starts_with("Результат не подтверждён — "))
         );
         assert!(a.matches_file(url, b"test-only fixture"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_menu_rechecks_paths_and_sizes_without_exporting_file_details() {
+        let root = fixture_root();
+        let mut downloads = Downloads::new(root.clone());
+        let key = ViewKey {
+            id: 1,
+            generation: 1,
+        };
+        let url = "https://example.test/report.pdf?private-query";
+        let mut path = PathBuf::new();
+        for _ in 0..2 {
+            assert!(downloads.start(key, url, &mut path));
+            fs::write(&path, b"test").unwrap();
+            downloads.finish(key, url, Some(&path), true);
+        }
+        let (summary, rows) = downloads.menu_snapshot();
+        assert_eq!(summary.done, 2);
+        assert!(rows[0].contains(&path.display().to_string()));
+        assert!(rows[0].contains("4 Б"));
+        assert_ne!(rows[0], rows[1]);
+        assert!(!rows[0].contains("private-query"));
+        assert!(!serde_json::to_string(&summary).unwrap().contains("report"));
+        fs::remove_file(&path).unwrap();
+        fs::write(&downloads.entries[1].path, b"changed").unwrap();
+        let (summary, rows) = downloads.menu_snapshot();
+        assert_eq!((summary.done, summary.unclear), (0, 2));
+        assert!(rows.iter().all(|row| row.contains("недоступен")));
+        assert_eq!(downloads.summary(), summary);
+        fs::write(&path, b"test").unwrap();
+        assert_eq!(downloads.menu_snapshot().0, summary);
         fs::remove_dir_all(root).unwrap();
     }
 

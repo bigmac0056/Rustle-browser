@@ -58,6 +58,10 @@ pub(crate) mod reviewed;
 pub(crate) mod reviewed_smoke;
 #[path = "spaces.rs"]
 mod spaces;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+#[path = "windows_split.rs"]
+mod windows_split;
 
 #[derive(Default)]
 pub(crate) struct ProfileRuntime {
@@ -305,6 +309,34 @@ fn new_window_request(body: &str) -> bool {
             action: NewWindowAction::NewWindow
         })
     )
+}
+
+// A Windows close request (Alt+F4 or the title-bar button) on the final
+// window is also the normal way to quit. Ctrl+W explicitly closes a tab.
+pub(crate) fn session_on_close(
+    last_window: bool,
+    last_tab: bool,
+    restore_on_window_close: bool,
+    snapshot: impl FnOnce() -> WindowSpaces,
+) -> Option<WindowSpaces> {
+    if !last_window || !(last_tab || restore_on_window_close) {
+        return None;
+    }
+    let mut spaces = snapshot();
+    if last_tab {
+        let session = &mut spaces
+            .rows
+            .iter_mut()
+            .find(|s| s.id == spaces.active_id)
+            .expect("active space")
+            .session;
+        // The snapshot already excludes private tabs, including a sole one.
+        if let Some(tab) = session.tabs.pop() {
+            spaces::push_closed(&mut session.closed, tab);
+            session.active = None;
+        }
+    }
+    Some(spaces)
 }
 
 fn palette_host(t: &Tab, active_private: bool) -> Option<String> {
@@ -826,20 +858,12 @@ impl App {
             let areas = json!([rect(l.shell), rect(drawer)]);
             self.shell_js(&format!("window.rustleUi?.appearance({areas})"))?;
         }
+        let expanded_split = split.as_ref().is_some_and(|state| !state.suspended);
         if let Some(state) = &split
             && !state.suspended
             && let Some(right) = state.right
         {
-            shell = rustle_core::Bounds {
-                x: 0.,
-                y: 0.,
-                width: (l.shell.x + l.shell.width)
-                    .max(l.content.x + l.content.width)
-                    .round(),
-                height: (l.shell.y + l.shell.height)
-                    .max(l.content.y + l.content.height)
-                    .round(),
-            };
+            shell = Self::split_shell_frame(l);
             if side.has_area() {
                 let end = (side.x + side.width).round();
                 side.x = right.x + right.width;
@@ -848,14 +872,27 @@ impl App {
                 side.width = end - side.x;
             }
         }
+        let child_frame = |bounds| {
+            if cfg!(target_os = "windows") && expanded_split {
+                TabLayout::snap_edges(bounds, self.window.scale_factor())
+            } else {
+                bounds
+            }
+        };
         if let Some(v) = &self.ai_view {
             if side.has_area() {
-                v.set_bounds(side)?;
+                v.set_bounds(child_frame(side))?;
             }
             v.set_visible(side.has_area())?;
         }
+        #[cfg(target_os = "windows")]
+        if expanded_split {
+            // An expanded shell supplies the gutter, not the panes' input
+            // surface. Establish native sibling order before growing it.
+            windows_split::keep_shell_behind(&self.window, &self.shell)?;
+        }
         if shell.has_area() {
-            self.shell.set_bounds(shell)?;
+            self.shell.set_bounds(child_frame(shell))?;
         }
         self.shell.set_visible(shell.has_area())?;
         let behind = self.opening_start.and_then(|o| o.backdrop);
@@ -880,7 +917,7 @@ impl App {
                 };
                 let target = target.filter(|area| !manager && area.has_area());
                 if let Some(bounds) = target {
-                    v.set_bounds(bounds)?;
+                    v.set_bounds(child_frame(bounds))?;
                     #[cfg(target_os = "macos")]
                     v.prepare_start_frame(waiting, waiting && behind.is_none());
                 }
@@ -1317,13 +1354,17 @@ impl App {
         let bypass = bh
             .as_deref()
             .is_some_and(|h| self.blocker.borrow().excluded(h));
-        let phase = if self.blocker.borrow().usable() && !current.blocker_applied {
+        let windows_private = cfg!(target_os = "windows") && current.private;
+        let phase = if windows_private {
+            "off"
+        } else if self.blocker.borrow().usable() && !current.blocker_applied {
             "failed"
         } else {
             self.blocker.borrow().phase()
         };
-        let adblock = json!({"host":bh,"siteDisabled":bypass,"network":self.config.adblock_network,
-            "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
+        let adblock = json!({"host":bh,"siteDisabled":bypass,"network":!windows_private && self.config.adblock_network,
+            "cosmetic":!cfg!(target_os="windows") && self.config.adblock_cosmetic,
+            "scriptlets":!cfg!(target_os="windows") && self.config.adblock_scriptlets,"state":phase,
             "sponsor":(cfg!(target_os="macos") && !current.private).then_some(self.config.adblock_sponsor),
             "youtube":cfg!(target_os="macos") && self.config.adblock_youtube,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
@@ -2102,26 +2143,16 @@ impl App {
         self.save()
     }
     pub fn close_window(&mut self, last: bool, last_tab: bool) -> AppResult<()> {
-        if last && last_tab {
-            let mut spaces = self.window_spaces();
-            let active = &self.tabs[self.current()];
-            if !active.private {
-                let session = &mut spaces
-                    .rows
-                    .iter_mut()
-                    .find(|s| s.id == active.space)
-                    .expect("active ordinary space")
-                    .session;
-                spaces::push_closed(&mut session.closed, active.state.clone());
-                session.tabs.clear();
-                session.active = None;
-            }
-            let placement = (!active.private).then_some(self.config.placement);
-            if let Some(store) = &mut self.store {
-                store.save_window_spaces(self.session_id, &spaces, placement)?;
-            }
-        } else if let Some(store) = &mut self.store {
-            store.delete_window_session(self.session_id)?;
+        let snapshot = session_on_close(last, last_tab, cfg!(target_os = "windows"), || {
+            self.window_spaces()
+        });
+        if let Some(store) = &mut self.store {
+            let placement = self
+                .tabs
+                .iter()
+                .any(|t| !t.private)
+                .then_some(self.config.placement);
+            store.close_window_session(self.session_id, snapshot.as_ref(), placement)?;
         }
         for tab in self.tabs.iter().filter(|t| !t.private) {
             self.downloads.borrow_mut().view_closed(tab.key());
@@ -2290,6 +2321,30 @@ impl App {
                     _ => "closeLibrary(false);openBrowserProfiles(null)",
                 })?;
             }
+            #[cfg(target_os = "windows")]
+            Action::SplitFocusPeer => {
+                if self.accept_focus
+                    && self.split_layout().is_some_and(|s| !s.suspended)
+                    && let Some(peer) = self.split_peer(self.active)
+                {
+                    self.select_split_pane(peer, false)?;
+                } else {
+                    self.native(Action::FocusAddress)?;
+                }
+            }
+            #[cfg(target_os = "windows")]
+            Action::SplitFocusDivider => {
+                if self.accept_focus
+                    && self
+                        .split_layout()
+                        .is_some_and(|s| s.gutter.is_some() && !s.suspended)
+                {
+                    self.shell.focus()?;
+                    self.shell_js(
+                        "document.getElementById('split-gutter')?.focus({preventScroll:true})",
+                    )?;
+                }
+            }
             Action::TabPalette => self.toggle_palette()?,
             Action::Appearance => {
                 if self.accept_focus && palette_window_active(&self.window) {
@@ -2355,10 +2410,8 @@ impl App {
                 if !self.accept_focus || !palette_window_active(&self.window) {
                     return Ok(());
                 }
-                let (summary, rows) = {
-                    let downloads = self.downloads.borrow();
-                    (downloads.summary(), downloads.rows())
-                };
+                let (summary, rows) = self.downloads.borrow_mut().menu_snapshot();
+                self.tabs_ui()?;
                 self.menu
                     .show_downloads(&self.window, summary, &rows, self.layout().shell)?;
             }
@@ -3419,8 +3472,16 @@ impl App {
             Message::Native(a) => self.native(*a)?,
             Message::PaletteOpened(serial, opening) => self.palette_opened(*serial, *opening)?,
             #[cfg(target_os = "windows")]
-            Message::NativeFrom(k, a) if k.id == self.active && self.key_index(*k).is_some() => {
-                self.native(*a)?
+            Message::ContentFocused(k) if self.split_protects(*k) => {
+                self.split_focus_from_responder()?;
+            }
+            #[cfg(target_os = "windows")]
+            Message::NativeFrom(k, a) if self.key_index(*k).is_some() => {
+                // A controller accelerator can race the queued GotFocus message.
+                self.split_focus_from_responder()?;
+                if k.id == self.active {
+                    self.native(*a)?;
+                }
             }
             Message::Popup(k, u)
                 if k.id == self.active

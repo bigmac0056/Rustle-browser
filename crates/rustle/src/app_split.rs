@@ -45,6 +45,35 @@ impl App {
         pair.layout(self.split_envelope(layout), self.tabs[self.current()].key())
     }
 
+    pub(crate) fn split_shell_frame(layout: TabLayout) -> rustle_core::Bounds {
+        rustle_core::Bounds {
+            x: 0.,
+            y: 0.,
+            width: (layout.shell.x + layout.shell.width)
+                .max(layout.content.x + layout.content.width)
+                .round(),
+            height: (layout.shell.y + layout.shell.height)
+                .max(layout.content.y + layout.content.height)
+                .round(),
+        }
+    }
+
+    /// Resolve each original renderer, not just whichever tab is active.
+    pub(crate) fn split_renderers(&self) -> Option<[&WryView; 2]> {
+        let split = self.split.borrow();
+        let pair = split.as_ref()?;
+        if !self.split_pair_live(pair) {
+            return None;
+        }
+        let at = |key| self.tabs[self.key_index(key)?].view.as_ref();
+        Some([at(pair.left)?, at(pair.right)?])
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn split_native_order(&self, panes: [&WryView; 2]) -> AppResult<bool> {
+        windows_split::panes_above_shell(&self.window, &self.shell, panes)
+    }
+
     pub(crate) fn split_layout(&self) -> Option<LayoutState> {
         self.split_layout_for(self.layout())
     }
@@ -193,7 +222,7 @@ impl App {
     }
 
     /// Adopt native focus without ever setting the responder ourselves. When
-    /// Shell/AI/another NSWindow owns focus, keep the last selected pane.
+    /// Shell/AI/another window owns focus, keep the last selected pane.
     pub(crate) fn split_focus_from_responder(&mut self) -> AppResult<()> {
         let Some(candidate) = self.split_peer(self.active) else {
             return Ok(());

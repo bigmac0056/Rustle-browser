@@ -1093,7 +1093,7 @@ body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:
   <textarea id="ai-question" rows="2" maxlength="3000" placeholder="Ваш вопрос…" spellcheck="false" aria-label="Сообщение"></textarea>
   <div class="actions">
     <button id="ai-submit" class="primary" disabled>Отправить</button>
-    <span class="kbd-hint">⌘/Ctrl + Enter</span>
+    <span id="ai-submit-shortcut" class="kbd-hint"></span>
   </div>
   <p id="ai-status" class="hint" role="status" aria-live="polite"></p>
 </footer>
@@ -1101,6 +1101,7 @@ body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:
 <script nonce="rustle-ai">
 'use strict';
 const by = id => document.getElementById(id);
+by('ai-submit-shortcut').textContent = /^Mac/.test(window.navigator?.platform) ? '⌘ + Enter' : 'Ctrl + Enter';
 const send = (action, fields = {}) => window.ipc.postMessage(JSON.stringify({v:1, action, ...fields}));
 const put = (tag, text, cls) => {
   const n = document.createElement(tag);

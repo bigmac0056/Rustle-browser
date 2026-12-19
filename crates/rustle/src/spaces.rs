@@ -248,6 +248,16 @@ impl Before {
     }
 }
 
+fn ordinary_tabs(
+    tabs: &[Tab],
+    space: u64,
+    chosen: Option<u64>,
+) -> (Vec<SessionTab>, Option<usize>) {
+    let ordinary = tabs.iter().filter(|t| !t.private && t.space == space);
+    let active = ordinary.clone().position(|t| Some(t.id) == chosen);
+    (ordinary.map(|t| t.state.clone()).collect(), active)
+}
+
 impl App {
     pub(super) fn window_spaces(&self) -> WindowSpaces {
         let rows = self
@@ -261,13 +271,13 @@ impl App {
                 } else {
                     meta.chosen
                 };
-                let ordinary = self.tabs.iter().filter(|t| !t.private && t.space == id);
+                let (tabs, active) = ordinary_tabs(&self.tabs, id, chosen);
                 SavedSpace {
                     id,
                     name: meta.name.clone(),
                     session: Session {
-                        active: ordinary.clone().position(|t| Some(t.id) == chosen),
-                        tabs: ordinary.map(|t| t.state.clone()).collect(),
+                        active,
+                        tabs,
                         groups: if current {
                             self.normal_groups()
                         } else {
@@ -758,6 +768,63 @@ mod tests {
         );
         assert_eq!(tabs[3].state.group_id, None);
         assert_eq!(tabs[3].generation, 21);
+    }
+
+    #[test]
+    fn closing_with_private_tabs_keeps_only_the_last_normal_selection() {
+        let mut tabs = [1, 2, 3, 4].map(|id| {
+            Tab::new(
+                id,
+                SessionTab {
+                    url: Some(format!("https://example.test/{id}")),
+                    ..Default::default()
+                },
+            )
+        });
+        tabs[1].private = true;
+        tabs[3].space = 2;
+        let mut saved = WindowSpaces::default();
+        let session = &mut saved.rows[0].session;
+        (session.tabs, session.active) = ordinary_tabs(&tabs, 1, Some(3));
+        let restored = session_on_close(true, false, true, || saved).unwrap();
+        let session = &restored.rows[0].session;
+        assert_eq!(
+            session.tabs,
+            vec![tabs[0].state.clone(), tabs[2].state.clone()]
+        );
+        assert_eq!(session.active, Some(1));
+        assert!(session.closed.is_empty());
+        let (mut spaces, live, _) = Spaces::restore(restored);
+        let (selected, _, closed) = spaces.take_meta(spaces.active);
+        assert_eq!(live.len(), 2);
+        assert_eq!(live[0].state, tabs[0].state);
+        assert_eq!(live[1].state, tabs[2].state);
+        assert_eq!(selected, Some(live[1].id));
+        assert!(closed.is_empty());
+
+        for last_tab in [false, true] {
+            let mut saved = WindowSpaces::default();
+            let session = &mut saved.rows[0].session;
+            (session.tabs, session.active) = ordinary_tabs(&tabs[1..2], 1, None);
+            session.closed.push(tabs[0].state.clone());
+            let restored = session_on_close(true, last_tab, true, || saved).unwrap();
+            let session = &restored.rows[0].session;
+            assert!(session.tabs.is_empty());
+            assert_eq!(session.active, None);
+            assert_eq!(session.closed, vec![tabs[0].state.clone()]);
+        }
+    }
+
+    #[test]
+    fn earlier_windows_and_explicit_macos_closes_are_not_restored() {
+        for (last, last_tab, restore) in [
+            (false, true, true),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            assert!(session_on_close(last, last_tab, restore, || unreachable!()).is_none());
+        }
+        assert!(session_on_close(true, true, false, WindowSpaces::default).is_some());
     }
 
     #[test]
