@@ -1299,6 +1299,8 @@ test('Space deletion requires a distinct explicit live destination and never emi
   assert.equal(by('space-target').value,'');
   assert.equal(by('space-confirm').disabled,true);
   assert.match(by('space-destination-help').textContent,/Ничего не закроется/);
+  assert.equal(by('space-confirm').textContent,'Удалить');
+  assert.match(by('space-confirm').attrs.get('aria-label'),/Перенести вкладки/);
   for (const invalid of ['', '1', '99', '02']) {
     selectTarget(invalid);
     assert.equal(by('space-confirm').disabled,true);

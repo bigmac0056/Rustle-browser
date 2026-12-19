@@ -1518,7 +1518,13 @@ body[data-dragging-tab="true"] :is(#pins,#tabstrip,.tabname) {
 @media (max-width:540px) {
   body:is([data-placement="top"],[data-placement="bottom"]) #space-active-label { display:none; }
 }
-body:is([data-placement="left"],[data-placement="right"]) #space-open { flex:1; max-width:none; }
+/* Bound the bordered button, not just its label's min-content width. */
+body:is([data-placement="left"],[data-placement="right"]) #tabactions:has(#space-open:not([hidden])) {
+  display:grid; grid-template-columns:minmax(0,1fr) auto auto; width:100%;
+  position:sticky; top:0; right:auto; z-index:2; background:var(--bg-elevated);
+}
+body:is([data-placement="left"],[data-placement="right"]) #space-open { width:100%; max-width:100%; }
+body:is([data-placement="left"],[data-placement="right"]) #space-active-label { flex:1 1 0; text-align:left; }
 #space-panel {
   position:fixed; z-index:102; inset:4px 4px auto auto; width:min(480px,calc(100vw - 8px));
   max-height:calc(100vh - 8px); overflow:auto; overscroll-behavior:contain;
@@ -1557,7 +1563,9 @@ body[data-placement="bottom"] #space-panel { inset:auto 4px 4px auto; }
 }
 #space-name[aria-invalid="true"] { outline:2px solid #d36363; }
 #space-destination-help { margin:0; font-size:12px; }
-body:is([data-placement="left"],[data-placement="right"]) #space-list { flex-direction:column; }
+body:is([data-placement="left"],[data-placement="right"]) #space-list {
+  flex-direction:column; max-height:calc(100vh - 92px);
+}
 body:is([data-placement="left"],[data-placement="right"]) .space-choice { max-width:none; }
 body:is([data-placement="left"],[data-placement="right"]) .space-head { flex-wrap:wrap; }
 body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { flex-basis:100%; }
@@ -3453,7 +3461,8 @@ function showSpaceEditor(op,id = spaceModel?.activeId) {
   spaceForm.hidden = false;
   spaceName.hidden = !nameEditor;
   spaceTarget.hidden = spaceHelp.hidden = nameEditor;
-  spaceConfirm.textContent = nameEditor ? 'Сохранить' : isRemoval ? 'Перенести и удалить' : 'Перенести';
+  spaceConfirm.textContent = nameEditor ? 'Сохранить' : isRemoval ? 'Удалить' : 'Перенести';
+  spaceConfirm.setAttribute('aria-label',isRemoval ? 'Перенести вкладки и удалить пространство' : spaceConfirm.textContent);
   spaceConfirm.disabled = !nameEditor;
   if (nameEditor) {
     spaceName.value = op === 'rename' ? (spaceById(id)?.name ?? '') : '';
