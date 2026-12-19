@@ -1,7 +1,7 @@
 name: Arch Linux preview
 on:
   push:
-    branches: [codex/linux-omarchy-review]
+    branches: [codex/linux-omarchy-review, codex/omarchy-youtube]
   workflow_dispatch:
     inputs:
       mode:

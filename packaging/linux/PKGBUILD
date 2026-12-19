@@ -1,7 +1,7 @@
 # Prepared by prepare.sh from an exact, reviewed commit; not an AUR recipe.
 pkgname=rustle
 pkgver=0.1.0
-pkgrel=3
+pkgrel=4
 pkgdesc='Rustle desktop browser (experimental native Wayland port)'
 arch=('x86_64')
 url='https://github.com/bigmac0056/Rustle-browser'

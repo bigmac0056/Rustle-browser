@@ -46,7 +46,7 @@ cd "$build/input"
 export SOURCE_DATE_EPOCH=$(cat SOURCE_DATE_EPOCH)
 makepkg --verifysource
 makepkg --cleanbuild --check
-"$root/packaging/linux/verify-package.sh" ./rustle-0.1.0-3-x86_64.pkg.tar.zst
+"$root/packaging/linux/verify-package.sh" ./rustle-0.1.0-4-x86_64.pkg.tar.zst
 ```
 
 В генерируемом `PKGBUILD` зафиксирован SHA-256 точного локального tar, а не `SKIP`. Сборка вызывает `cargo build --release --locked --offline -p rustle`: нужен прогретый кэш, отсутствующая зависимость останавливает процесс. Даты берутся из коммита. Побитовое равенство разных сборок не предполагается без одинакового toolchain, набора системных пакетов, makepkg.conf и окружения. Если зафиксированный Rust пока недоступен зеркалу, зарегистрируй ошибку и фактическую версию при отдельном повторе; другой Rust не объявляй исходной проверкой.
@@ -54,7 +54,7 @@ makepkg --cleanbuild --check
 Проверка до установки сверяет **полное содержимое** pacman-пакета, отсутствие install-скриптов/ссылок, .desktop, архитектуру ELF, GTK3/WebKitGTK API 4.1, динамические пути и зависимости. В одноразовой VM установи именно полученный пакет, проверь установленный экземпляр из пустого рабочего каталога и удаление:
 
 ```sh
-sudo pacman -U ./rustle-0.1.0-3-x86_64.pkg.tar.zst
+sudo pacman -U ./rustle-0.1.0-4-x86_64.pkg.tar.zst
 pacman -Qo /usr/bin/rustle
 qa_parent=$(mktemp -d /tmp/qa-arch-install-XXXXXXXX)
 RUSTLE_QA_PACKAGE_PARENT="$qa_parent" "$root/tests/linux/weston-smoke.sh" /usr/bin/rustle
@@ -81,6 +81,6 @@ test ! -e /usr/bin/rustle && (cd "$qa_parent" && sha256sum -c profile.sha256)
 
 ### Ветка предварительной сборки
 
-Push в `codex/linux-omarchy-review` запускает Arch Linux Preview. На выделенном раннере GitHub с KVM сценарий `preview-vm.sh` загружает фиксированный образ Arch по SHA-256. Одноразовая VM получает только Git bundle и собственный временный SSH-ключ для localhost. Сборка, установка, запуск и удаление выполняются внутри VM. Для теста ввода используется [описание протокола виртуальной клавиатуры](https://github.com/atx/wtype/blob/master/protocol/virtual-keyboard-unstable-v1.xml) с лицензией в XML. Тест получает уже открытый сокет изолированного Sway. GTK-тесту нужен собранный рядом с тестовым бинарником debug Rustle.
+Push в `codex/linux-omarchy-review` или `codex/omarchy-youtube` запускает Arch Linux Preview. На выделенном раннере GitHub с KVM сценарий `preview-vm.sh` загружает фиксированный образ Arch по SHA-256. Одноразовая VM получает только Git bundle и собственный временный SSH-ключ для localhost. Сборка, установка, запуск и удаление выполняются внутри VM. Для теста ввода используется [описание протокола виртуальной клавиатуры](https://github.com/atx/wtype/blob/master/protocol/virtual-keyboard-unstable-v1.xml) с лицензией в XML. Тест получает уже открытый сокет изолированного Sway. GTK-тесту нужен собранный рядом с тестовым бинарником debug Rustle.
 
 Если KVM недоступен, контейнер проверяет только пакет. При запросе gui это оставляет красный статус. Артефакт сохраняется после успешной проверки CLI и удаления даже при сбое GUI. Перед публикацией отдельно проверьте отчёт о запуске установленного пакета и явно укажите все оставшиеся сбои.
