@@ -305,6 +305,26 @@ test('Local compare cancel drains a late preparation receipt and never reconsent
   ai.comparePreview(null); ai.comparePreview({...p,token:'201'}); click('compare-apply');
   assert.ok(messages.every(m=>m.action!=='aiCompareApply'));
 });
+test('Local compare cancels native checking and never displays a raced result for that receipt',()=>{
+  const f=setup(), {ai,by,click,last,messages}=f;
+  compareStart(f);
+  ai.comparePreview(frozen());
+  click('compare-apply');
+  assert.deepEqual(last(),compareOp('Apply',{token:'200'}));
+  click('compare-cancel');
+  assert.deepEqual(last(),compareOp('Cancel',{token:'200'}));
+  assert.equal(by('ai-compare-panel').hidden,true);
+  assert.equal(by('ai-compare-open').disabled,true);
+  ai.compareResult(null);
+  ai.compareResult({token:'200'});
+  ai.compareResult({token:'201',summary:'wrong receipt'});
+  assert.equal(by('ai-compare-open').disabled,true);
+  ai.compareResult({token:'200',summary:'already finished when cancel arrived'});
+  assert.equal(by('ai-compare-open').disabled,false);
+  assert.equal(by('ai-compare-result').hidden,true);
+  assert.equal(by('ai-compare-result-text').textContent,'');
+  assert.deepEqual(messages.map(m=>m.action),['aiComparePrepare','aiCompareApply','aiCompareCancel']);
+});
 test('Choosing another existing AI profile invalidates local consent including A→B→A and late results',()=>{
   const f=setup(), {ai,by,click,edit,last,messages}=f;
   const first=frozen('200');

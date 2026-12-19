@@ -874,6 +874,8 @@ body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:
 @media(max-height:280px) {
   #ai-compare-panel { padding:4px 6px; gap:4px; }
   #ai-compare-destination { font-size:12px; }
+  #ai-compare-panel #ai-compare-local-note { margin-block:1px; font-size:10px; line-height:1.2; }
+  #ai-compare-question { min-height:34px; height:36px; padding-block:3px; margin-block:2px; }
 }
 @media (prefers-reduced-motion:reduce) {
   *, *::before, *::after { animation:none !important; transition:none !important; }
@@ -1736,9 +1738,10 @@ function clearCompareContent() {
 }
 function clearCompare(notify = false, drain = false) {
   const old = compareJob;
-  if (notify && old?.phase === 'preview') send('aiCompareCancel',{token:old.token});
+  const cancellable = old?.phase === 'preview' || old?.phase === 'applying';
+  if (notify && cancellable) send('aiCompareCancel',{token:old.token});
   compareJob = drain && old?.phase === 'preparing' ? {...old,phase:'draining'}
-    : drain && notify && old?.phase === 'preview' ? {...old,phase:'canceling'} : null;
+    : drain && notify && cancellable ? {...old,phase:'canceling'} : null;
   compareInput.value = '';
   clearCompareContent();
   by('ai-compare-status').textContent = '';
@@ -1823,8 +1826,10 @@ function comparePreview(packet) {
 }
 function compareResult(packet) {
   const job = compareJob;
-  if (job?.phase !== 'applying' || !compareMatches(job.scope) || packet?.token !== job.token ||
-      !withinCompareLimits(packet.summary,4000,16384)) return;
+  if ((job?.phase !== 'applying' && job?.phase !== 'canceling') ||
+      !compareMatches(job.scope) || packet?.token !== job.token ||
+      !withinCompareLimits(packet?.summary,4000,16384)) return;
+  if (job.phase === 'canceling') { clearCompare(); redraw(); return; }
   compareJob = {phase:'result',scope:job.scope};
   by('ai-compare-result-text').textContent = packet.summary;
   by('ai-compare-status').textContent = '';
