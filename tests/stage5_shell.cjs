@@ -1533,13 +1533,34 @@ test('Bookmark import only allows explicit Apply for the fresh receipt, includin
   const applied=messages.length;
   for (const token of ['2','1','003','bad','0']) ui.bookmarkImportPreview(previewOf(token));
   assert.equal(pane.hidden,true);
+  by('bookmark-import-rows').scrollTop=80;
   ui.bookmarkImportPreview(previewOf('3',[{title:'Replanned',host:'replanned.test'}]));
   assert.equal(pane.hidden,false);
+  assert.equal(by('bookmark-import-rows').scrollTop,0);
   assert.match(by('bookmark-import-rows').textContent,/Replanned/);
   assert.equal(messages.length,applied);
   click('bookmark-import-apply'); by('bookmark-import-apply').onclick();
   assert.deepEqual(last(),{v:1,action:'bookmarkImportApply',token:'3'});
   assert.equal(messages.length,applied+1);
+});
+test('Bookmark preview native clear erases consent without lowering the receipt high-water mark',()=>{
+  const {ui,by,click,document,messages,last}=importFixture();
+  click('bookmark-import');
+  ui.bookmarkImportPreview(previewOf('10'));
+  const before=messages.length;
+  ui.bookmarkImportPreview(null);
+  assert.equal(by('bookmark-import-preview').hidden,true);
+  assert.equal(by('bookmark-import-rows').children.length,0);
+  assert.equal(document.activeElement,by('bookmark-import'));
+  by('bookmark-import-apply').onclick();
+  assert.equal(messages.length,before);
+  click('bookmark-import');
+  ui.bookmarkImportPreview(previewOf('10'));
+  assert.equal(by('bookmark-import-preview').hidden,true);
+  ui.bookmarkImportPreview(previewOf('11'));
+  assert.equal(by('bookmark-import-preview').hidden,false);
+  click('bookmark-import-apply');
+  assert.deepEqual(last(),{v:1,action:'bookmarkImportApply',token:'11'});
 });
 test('Bookmark preview rejects invalid display data and does not survive tab, navigation, profile or library transitions',()=>{
   const {ui,by,click,show,messages}=importFixture(), pane=by('bookmark-import-preview');

@@ -1223,6 +1223,21 @@ body:is([data-placement="left"], [data-placement="right"]) :is(.pal-result,.pal-
   .import-example { flex-direction:column; align-items:stretch; gap:0; }
 }
 
+/* At the minimum window height TabLayout gives the library only 95pt. */
+@media (max-height: 140px) {
+  #library:has(#bookmark-import-preview:not([hidden])) :is(.library-top,#library-status) { display:none; }
+  #bookmark-import-preview {
+    display:grid; grid-template-columns:auto minmax(0,1fr);
+    grid-template-rows:auto auto minmax(0,1fr) auto; gap:2px 8px;
+  }
+  #bookmark-import-preview :is(h2,#bookmark-import-summary,#bookmark-import-rows) { grid-column:1/-1; }
+  #bookmark-import-title { font-size:12px; line-height:1.15; }
+  #bookmark-import-summary, #bookmark-import-note { font-size:11px; line-height:1.15; }
+  #bookmark-import-note { grid-row:4; grid-column:2; align-self:center; }
+  .import-preview-actions { grid-row:4; grid-column:1; }
+  .import-example { flex-direction:row; align-items:center; gap:6px; padding:1px 4px; }
+}
+
 @media (max-width: 720px) {
   .keep-text { display: none; }
 }
@@ -2770,6 +2785,12 @@ function resetBookmarkImport() {
   clearBookmarkPreview();
 }
 function bookmarkImportPreview(value) {
+  if (value === null) {
+    const restore = document.hasFocus() && bookmarkPreview.contains(document.activeElement);
+    resetBookmarkImport();
+    if (restore && canReviewImport()) el('bookmark-import').focus({preventScroll:true});
+    return;
+  }
   if (!liveImportScope(bookmarkWait) || !value || !groupId(value.token) ||
       BigInt(value.token) <= lastBookmarkReceipt || !Array.isArray(value.rows) || value.rows.length > 12) return;
   const {token,newCount,duplicateCount,skippedCount,remaining} = value;
@@ -2800,6 +2821,7 @@ function bookmarkImportPreview(value) {
   bookmarkApply.disabled = !newCount;
   bookmarkApply.textContent = newCount ? 'Добавить ('+newCount+')' : 'Добавить';
   bookmarkPreview.hidden = false;
+  bookmarkExamples.scrollTop = 0;
   if (document.hasFocus()) el('bookmark-import-title').focus({preventScroll:true});
 }
 function cancelBookmarkImport() {
