@@ -19,6 +19,7 @@ pub enum Action {
     #[cfg(debug_assertions)]
     DevTools,
     Downloads,
+    Appearance,
     NewTab,
     NewWindow,
     NewPrivateTab,
@@ -118,6 +119,7 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
             Code::KeyK,
         ),
         Action::Find => ("find", "Найти на странице…", CMD_OR_CTRL, Code::KeyF),
+        Action::Appearance => ("appearance", "Оформление…", CMD_OR_CTRL, Code::Comma),
         Action::Reload => ("reload", "Обновить страницу", CMD_OR_CTRL, Code::KeyR),
         #[cfg(target_os = "macos")]
         Action::Back => ("back", "Назад", CMD_OR_CTRL, Code::BracketLeft),
@@ -166,6 +168,7 @@ const ACTIONS: &[Action] = &[
     Action::Reload,
     Action::Find,
     Action::Downloads,
+    Action::Appearance,
     #[cfg(debug_assertions)]
     Action::DevTools,
 ];
@@ -382,7 +385,8 @@ pub fn wire_webview_accelerators(
         },
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT,
+        GetKeyState, VK_CONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_OEM_COMMA, VK_RIGHT, VK_RWIN,
+        VK_SHIFT,
     };
     use wry::WebViewExtWindows;
 
@@ -413,6 +417,7 @@ pub fn wire_webview_accelerators(
             0x54 => Some(Code::KeyT),
             0x4e => Some(Code::KeyN),
             0x57 => Some(Code::KeyW),
+            k if k == u32::from(VK_OEM_COMMA) => Some(Code::Comma),
             k if k == u32::from(VK_LEFT) => Some(Code::ArrowLeft),
             k if k == u32::from(VK_RIGHT) => Some(Code::ArrowRight),
             _ => None,
@@ -463,6 +468,12 @@ mod tests {
     fn popup_labels_cannot_set_shortcuts() {
         assert_eq!(label("done\tX&Y\n\u{202e}txt"), "doneX&&Ytxt");
         assert_eq!(label(&"я".repeat(180)).chars().count(), 120);
+    }
+    #[test]
+    fn appearance_uses_the_native_comma_shortcut() {
+        let (id, _, mods, key) = binding(Action::Appearance);
+        assert!(ACTIONS.contains(&Action::Appearance));
+        assert_eq!((id, mods, key), ("appearance", CMD_OR_CTRL, Code::Comma));
     }
     #[test]
     fn each_native_action_has_one_unique_menu_id_and_shortcut() {

@@ -1907,6 +1907,11 @@ impl App {
                 })?;
             }
             Action::TabPalette => self.toggle_palette()?,
+            Action::Appearance => {
+                if self.accept_focus && palette_window_active(&self.window) {
+                    self.set_appearance(true)?;
+                }
+            }
             Action::Back => {
                 if self.content().can_go_back()? {
                     self.ai_navigation();
