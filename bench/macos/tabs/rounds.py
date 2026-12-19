@@ -1,4 +1,4 @@
-"""Opt-in stress runs. Only public uses the network outside loopback."""
+"""Opt-in stress runs. Only public and latency use the network outside loopback."""
 
 import time
 
@@ -32,11 +32,13 @@ def run(suite, op, sample, data, port):
                 time.sleep(2)
                 sample(f"after{cycle}")
         return
-    if suite == "public":
-        ids = [op("public", index=0)["active"]]
+    if suite in ("public", "latency"):
+        # The first three Go references were cold in the guarded 30-page run.
+        pages = range(30) if suite == "public" else range(18, 27)
+        ids = [op("public", index=pages[0])["active"]]
         op("close")
-        ids.extend(op("public", index=i)["active"] for i in range(1, 30))
-        assert len(set(ids)) == 30
+        ids.extend(op("public", index=i)["active"] for i in pages[1:])
+        assert len(set(ids)) == len(pages)
         for _ in range(20):
             if not op("state")["busy"]:
                 break
@@ -46,10 +48,11 @@ def run(suite, op, sample, data, port):
             op("select", id=i)
             data["pages"][i] = op("inspect")
         sample("loaded")
-        data["burst"] = op("burst")
-        sample("events")
+        if suite == "public":
+            data["burst"] = op("burst")
+            sample("events")
         op("age")
-        time.sleep(13)
+        time.sleep(13 if suite == "public" else 6)
         state = sample("idle")
         data["restore"] = []
         for i in ids[:3]:

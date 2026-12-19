@@ -196,7 +196,9 @@ def run(name, suite=None):
             sample("idle")
             op("close")
         start = time.monotonic()
-        for delta in () if suite in ("blank", "media", "split") else (10, 30, 60):
+        for delta in (
+            () if suite in ("blank", "media", "split", "latency") else (10, 30, 60)
+        ):
             time.sleep(max(0, start + delta - time.monotonic() - 0.12))
             sample(f"close{delta}")
     finally:

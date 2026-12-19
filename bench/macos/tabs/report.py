@@ -61,6 +61,13 @@ def validate(data, suite):
                     f"WebContent retention at +{delta}s, pid {pid}: {counts}",
                     file=sys.stderr,
                 )
+    if suite == "latency":
+        assert len(data["pages"]) == data["loaded"]["state"]["tabs"] == 9
+        assert len(data["restore"]) == 3
+        for item in data["restore"]:
+            for doc in (data["pages"][str(item["id"])], item["doc"]):
+                assert all(doc[k] for k in ("ready", "secure", "title", "body"))
+            assert item["cold"] == (item["gen"] > 1)
     if suite == "media":
         assert data["initial2"]["draft"] and data["initial3"]["scroll"] > 0
         for i in (2, 3, 4, 5, 10, 11, 13):
