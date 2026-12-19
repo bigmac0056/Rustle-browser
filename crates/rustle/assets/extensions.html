@@ -5,9 +5,9 @@
 <style>
 :root{color-scheme:light dark;--ink:light-dark(#1e2532,#eef0f5);--panel:light-dark(white,#24262c);--line:light-dark(#dde0e7,#41444c);--muted:light-dark(#515d70,#c4c9d5)}
 body{margin:0;background:light-dark(#f3f4f7,#18191d);color:var(--ink);font:15px/1.5 system-ui}
-main{max-width:670px;margin:7vh auto;padding:24px}h1{font-size:32px;letter-spacing:-1px;margin:6px 0 24px}
+main{max-width:670px;margin:1vh auto;padding:24px}h1{font-size:32px;letter-spacing:-1px;margin:6px 0 24px}
 article{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:26px}
-header{display:flex;align-items:center;gap:16px}strong{font-size:21px}small,p{color:var(--muted)}
+header{display:flex;align-items:center;flex-wrap:wrap;gap:12px}strong{font-size:21px}small,p{color:var(--muted)}
 svg{width:48px;height:48px}aside{margin-left:auto;color:light-dark(#11634b,#8be6c2);font-weight:600}
 ol{padding-left:24px}li{padding:6px}li::marker{font-weight:700;color:#5175e6}
 footer{margin-top:18px;padding:16px 0 0;border-top:1px solid var(--line);font-size:14px}
@@ -16,8 +16,8 @@ footer{margin-top:18px;padding:16px 0 0;border-top:1px solid var(--line);font-si
 <article><header><svg viewBox="0 0 48 48"><rect width="48" height="48" rx="12" fill="#175ddc"/><path fill="white" d="M24 7 38 12V23Q38 34 24 41 10 34 10 23V12Z"/><path fill="#175ddc" d="M24 11 34 15V23Q34 31 24 36Z"/></svg>
 <div><strong>Bitwarden</strong><br><small>2026.11.2 · Локальная тестовая копия</small></div><aside id="state">Запуск…</aside></header>
 <p>Команды находятся в меню «Расширения» в верхней строке macOS.</p>
-<ol><li>Нажмите <b>«Открыть Bitwarden»</b>. Используйте отдельное тестовое хранилище без личных данных.</li>
+<ol><li>Войдите в отдельном окне <b>Bitwarden</b>. Если закрыли его, выберите в меню «Расширения → Открыть Bitwarden». Используйте отдельное тестовое хранилище без личных данных.</li>
 <li>Проверьте настройку ключей доступа в Bitwarden. Для входа понадобится ключ, сохранённый именно в этом хранилище.</li>
 <li>Выберите <b>«Разрешить на accounts.google.com и открыть»</b>. Расширение получит доступ к странице входа только в этом окне.</li></ol>
-<footer>Мгновенные уведомления об изменениях отключены. После изменения ключа на другом устройстве запустите синхронизацию в Bitwarden вручную.<br><br>Сеанс временный. Закрытие окна отключает расширение и очищает локальный сеанс. Изменения на сервере Bitwarden сохраняются. Ключи из iCloud не импортируются.</footer>
+<footer>Мгновенные уведомления об изменениях отключены. После изменения ключа на другом устройстве запустите синхронизацию в Bitwarden вручную.<br><br>Сеанс временный. Закрытие менеджера расширений отключает расширение и очищает локальный сеанс. Изменения на сервере Bitwarden сохраняются. Ключи из iCloud не импортируются.</footer>
 </article></main></html>

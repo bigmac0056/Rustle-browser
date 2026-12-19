@@ -267,6 +267,8 @@ pub fn run(manager: bool, smoke: bool) {
         NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path.to_str().unwrap()), true);
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
+        .with_inner_size(tao::dpi::LogicalSize::new(820., 680.))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(480., 420.))
         .with_title(if manager {
             "Rustle — Расширения"
         } else {
@@ -308,7 +310,8 @@ pub fn run(manager: bool, smoke: bool) {
         menu.init_for_nsapp();
     }
     let granted = Rc::new(Cell::new(false));
-    let mut shown = false;
+    let mut opened = false;
+    let mut vault: Option<(wry::WebView, tao::window::Window)> = None;
     let panel_ready = Arc::new(AtomicBool::new(false));
     let loaded = Rc::new(RefCell::new(None));
     let ready = loaded.clone();
@@ -340,6 +343,21 @@ pub fn run(manager: bool, smoke: bool) {
     let mut reloaded = false;
     let mut finished = false;
     const POPUP: &str = "!!document.querySelector('app-root input,app-root button') && !window.ipc";
+    // Smoke only. Never inspect an interactive vault or submit a form.
+    const VISIBLE_LOGIN: &str = r#"(() => {
+      if (window.ipc || innerWidth < 360 || innerHeight < 500) return false;
+      const visible = el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 40 && r.height > 15 && r.left >= 0 && r.top >= 0 &&
+          r.right <= innerWidth && r.bottom <= innerHeight &&
+          el.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2));
+      };
+      if ([...document.querySelectorAll('input[type=email]')].some(visible)) return true;
+      const login = [...document.querySelectorAll('button')].find(b =>
+        /^(Log in|Войти)$/i.test(b.innerText.trim()) && visible(b));
+      if (login) login.click();
+      return false;
+    })()"#;
     const CAPABILITY: &str = "(() => { void PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v=>window.labAvailable=v); return window.labAvailable === true; })()";
     const LOADED: &str = "document.documentElement.dataset.labScript==='loaded' && !window.ipc";
     const ROUND_TRIP: &str = "document.documentElement.dataset.extension==='pong' && document.documentElement.dataset.world==='true' && window.rustleLabPage===true && !window.rustleLabIsolated && !window.ipc";
@@ -356,6 +374,10 @@ pub fn run(manager: bool, smoke: bool) {
             if *window_id == window.id() {
                 *flow = ControlFlow::Exit;
                 return;
+            }
+            if vault.as_ref().is_some_and(|(_,win)| win.id()==*window_id) {
+                vault=None;
+                window.set_focus();
             }
             if let Some((win, _, tab)) = &confirmation
                 && win.id() == *window_id
@@ -596,25 +618,46 @@ pub fn run(manager: bool, smoke: bool) {
                         }
                         granted.set(true);
                         google.set_enabled(false);
+                        vault=None;
+                        window.set_minimized(false);
+                        window.set_focus();
                         window.set_title("Rustle — accounts.google.com");
                         let _ = view.load_url(target);
                     }
                     _ => {}
                 }
-                if reloaded && (cmd.as_deref() == Some("open") || (smoke && !shown)) {
-                    use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize};
-                    unsafe {
-                        let action = ctx.actionForTab(Some(Tab::from_ref(&**_tab))).unwrap();
-                        if let Some(pop) = action.popupPopover() {
-                            pop.showRelativeToRect_ofView_preferredEdge(
-                                NSRect::new(NSPoint::new(200., 40.), NSSize::new(4., 4.)),
-                                &view.webview(),
-                                NSRectEdge::MaxY,
-                            );
-                            shown = pop.isShown();
-                            if smoke {
-                                popup = action.popupWebView();
-                            }
+                if reloaded && (!opened || cmd.as_deref()==Some("open")) {
+                    opened=true;
+                    if let Some((_,win))=&vault {
+                        win.set_minimized(false);
+                        win.set_focus();
+                    } else {
+                        // WebKit can report a tiny intrinsic popover size before Angular renders.
+                        // Give the vault a stable, resizable viewport in its own extension view.
+                        let new_vault=(||{
+                            let base=unsafe{ctx.baseURL()}.absoluteString()?;
+                            let page=format!("{base}popup/index.html?uilocation=popout");
+                            let cfg=unsafe{ctx.webViewConfiguration()}?;
+                            let win=WindowBuilder::new()
+                                .with_title("Rustle — Bitwarden")
+                                .with_inner_size(tao::dpi::LogicalSize::new(460.,680.))
+                                .with_min_inner_size(tao::dpi::LogicalSize::new(380.,530.))
+                                .build(target).ok()?;
+                            let web=WebViewBuilder::new()
+                                .with_webview_configuration(cfg)
+                                .with_url(&page)
+                                .with_navigation_handler(move|u|u.split('#').next()==Some(page.as_str()))
+                                .with_permission_handler(|_|PermissionResponse::Deny)
+                                .with_new_window_req_handler(|_,_|NewWindowResponse::Deny)
+                                .build(&win).ok()?;
+                            win.set_focus();
+                            Some((web,win))
+                        })();
+                        if let Some((web,win))=new_vault{
+                            if smoke {popup=Some(web.webview().into_super());}
+                            vault=Some((web,win));
+                        }else if !smoke {
+                            rfd::MessageDialog::new().set_description("Не удалось открыть окно Bitwarden. Повторите через меню «Расширения».").show();
                         }
                     }
                 }
@@ -630,7 +673,7 @@ pub fn run(manager: bool, smoke: bool) {
                     *flow = ControlFlow::ExitWithCode(1);
                     return;
                 }
-                if !smoke || !shown {
+                if !smoke || vault.is_none() {
                     return;
                 }
             }
@@ -655,14 +698,14 @@ pub fn run(manager: bool, smoke: bool) {
                     );
                     unsafe {
                         web.evaluateJavaScript_completionHandler(
-                            &NSString::from_str(POPUP),
+                            &NSString::from_str(if manager {VISIBLE_LOGIN}else{POPUP}),
                             Some(&cb),
                         );
                     }
                 }
                 if manager {
                     if popup_ready.load(Ordering::Relaxed) {
-                        println!("manager popup visible and ready");
+                        println!("Bitwarden login field visible and reachable");
                         *flow = ControlFlow::Exit;
                         finished = true;
                     }
