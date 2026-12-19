@@ -41,8 +41,11 @@ const CACHE_HEADER: usize = MAGIC.len() + 3 * (8 + 32);
 const CACHE_MAX: usize = CACHE_HEADER + 2 * BODY_MAX + ENGINE_MAX;
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(25);
+#[cfg(any(target_os = "macos", test))]
 const MARKER_FILTER: &str = "127.0.0.1##+js(rustle-stage35-marker)";
+#[cfg(any(target_os = "macos", test))]
 const MARKER_FILTER_V6: &str = "[::1]##+js(rustle-stage35-marker)";
+#[cfg(any(target_os = "macos", test))]
 const EKITAN_FILTERS: [(&str, &str); 2] = [
     (
         "ekitan.com##+js(set, executeImpressionTicketTracking, noopFunc)",
@@ -55,6 +58,7 @@ const EKITAN_FILTERS: [(&str, &str); 2] = [
 ];
 type Result<T> = std::result::Result<T, String>;
 
+#[cfg(any(target_os = "macos", test))]
 pub struct Shard {
     pub id: String,
     pub json: String,
@@ -62,13 +66,17 @@ pub struct Shard {
 
 pub struct Rules {
     pub generation: String,
+    #[cfg(any(target_os = "macos", test))]
     pub network: Vec<Shard>,
+    #[cfg(any(target_os = "macos", test))]
     pub cosmetic: Vec<Shard>,
     engine: Arc<Engine>,
     allowlist: HashSet<String>,
+    #[cfg(any(target_os = "macos", test))]
     scriptlet_bundle: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub struct Candidate {
     pub url: String,
     pub resource_type: String,
@@ -79,6 +87,7 @@ impl Rules {
         &self.allowlist
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub fn scriptlet_bundle(&self) -> &str {
         &self.scriptlet_bundle
     }
@@ -100,6 +109,7 @@ impl Rules {
 
     // This is deliberately not a network interception counter. Usually the DOM
     // cannot describe all WebKit-blocked subresources or their actual method.
+    #[cfg(any(target_os = "macos", test))]
     pub fn estimate(&self, document_url: &str, candidates: &[Candidate]) -> usize {
         if !self.document_blocks(document_url) {
             return 0;
@@ -357,16 +367,13 @@ fn read_limit(reader: impl Read, max: usize) -> io::Result<Vec<u8>> {
 
 // Prepared lives for the worker lifetime. Keep each normalized rule as one
 // compact JSON value instead of retaining all of its maps, keys and arrays.
-// Only serde_json can create these fragments, never raw subscription text.
-#[derive(Clone)]
-struct EncodedRule(Box<str>);
+// Serialize each fragment with serde_json, never splice raw subscription text.
+type EncodedRule = Box<str>;
 
-impl EncodedRule {
-    fn new(rule: &Value) -> Result<Self> {
-        serde_json::to_string(rule)
-            .map(|s| Self(s.into_boxed_str()))
-            .map_err(|e| e.to_string())
-    }
+fn encode_rule(rule: &Value) -> Result<EncodedRule> {
+    serde_json::to_string(rule)
+        .map(String::into_boxed_str)
+        .map_err(|e| e.to_string())
 }
 
 struct Prepared {
@@ -375,6 +382,7 @@ struct Prepared {
     cosmetic: Vec<EncodedRule>,
     exceptions: Vec<EncodedRule>,
     engine: Arc<Engine>,
+    #[cfg(any(target_os = "macos", test))]
     scripts: Vec<(&'static str, &'static str)>,
 }
 
@@ -407,7 +415,7 @@ impl Prepared {
                     }
                 }
             }
-            let item = EncodedRule::new(&item)?;
+            let item = encode_rule(&item)?;
             match kind {
                 CbType::CssDisplayNone => cosmetic.push(item),
                 CbType::IgnorePreviousRules => exceptions.push(item),
@@ -417,6 +425,7 @@ impl Prepared {
         if !fixture && network.is_empty() {
             return Err("adblock conversion produced no network rules".into());
         }
+        #[cfg(any(target_os = "macos", test))]
         let scripts = selected_scripts(raw, fixture);
         // Keep the engine non-debug so serialized data doesn't duplicate all original lines.
         let mut production = FilterSet::new(false);
@@ -429,6 +438,7 @@ impl Prepared {
             cosmetic,
             exceptions,
             engine: Arc::new(Engine::new_with_filter_set(production)),
+            #[cfg(any(target_os = "macos", test))]
             scripts,
         })
     }
@@ -439,10 +449,16 @@ impl Prepared {
         if !hosts.is_empty() {
             let urls: Vec<_> = hosts.iter().map(|h| host_pattern(h)).collect();
             // WK exceptions are scoped to their own list, so every shard ends with this rule.
-            exceptions.push(EncodedRule::new(&json!({
+            exceptions.push(encode_rule(&json!({
                 "trigger": {"url-filter": ".*", "if-top-url": urls},
                 "action": {"type": "ignore-previous-rules"}
             }))?);
+        }
+        // Preserve the same last-good generation checks on WebView2, without
+        // publishing WebKit JSON or scriptlets that only WKWebView consumes.
+        #[cfg(not(any(target_os = "macos", test)))]
+        if !self.network.is_empty() || !self.cosmetic.is_empty() {
+            shard_size(CAP, exceptions.len())?;
         }
         let mut id = Sha256::new();
         id.update(self.id.as_bytes());
@@ -453,10 +469,13 @@ impl Prepared {
         let generation = hex(&id.finalize());
         Ok(Rules {
             generation,
+            #[cfg(any(target_os = "macos", test))]
             network: shard("network", &self.network, &exceptions, CAP)?,
+            #[cfg(any(target_os = "macos", test))]
             cosmetic: shard("cosmetic", &self.cosmetic, &exceptions, CAP)?,
             engine: self.engine.clone(),
             allowlist: allowlist.clone(),
+            #[cfg(any(target_os = "macos", test))]
             scriptlet_bundle: scriptlet_bootstrap(&self.scripts, allowlist),
         })
     }
@@ -490,6 +509,13 @@ fn host_pattern(host: &str) -> String {
     format!(r"^https?://([^/?#@]*@)?{host}{trailing}(:[0-9]+)?/")
 }
 
+fn shard_size(cap: usize, exceptions: usize) -> Result<usize> {
+    cap.checked_sub(exceptions)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| "adblock: exceptions exceed the WK shard rule budget".into())
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn shard(
     kind: &str,
     actions: &[EncodedRule],
@@ -499,22 +525,19 @@ fn shard(
     if actions.is_empty() {
         return Ok(vec![]);
     }
-    let size = cap
-        .checked_sub(exceptions.len())
-        .filter(|n| *n > 0)
-        .ok_or("adblock: exceptions exceed the WK shard rule budget")?;
+    let size = shard_size(cap, exceptions.len())?;
     actions
         .chunks(size)
         .map(|part| {
             let rules = part.iter().chain(exceptions);
-            let bytes = rules.clone().map(|r| r.0.len() + 1).sum::<usize>();
+            let bytes = rules.clone().map(|r| r.len() + 1).sum::<usize>();
             let mut json = String::with_capacity(bytes + 1);
             json.push('[');
             for (index, rule) in rules.enumerate() {
                 if index != 0 {
                     json.push(',');
                 }
-                json.push_str(&rule.0);
+                json.push_str(rule);
             }
             json.push(']');
             let id = format!("rustle-stage35-v1-{kind}-{}", hash(json.as_bytes()));
@@ -523,6 +546,7 @@ fn shard(
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn selected_scripts(raw: &[String; 2], fixture: bool) -> Vec<(&'static str, &'static str)> {
     let lines: HashSet<_> = raw
         .iter()
@@ -553,6 +577,7 @@ fn selected_scripts(raw: &[String; 2], fixture: bool) -> Vec<(&'static str, &'st
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn scriptlet_bootstrap(
     scripts: &[(&'static str, &'static str)],
     allow: &HashSet<String>,
@@ -592,6 +617,7 @@ fn input_id(raw: &[String; 2], fixture: bool) -> String {
     hex(&digest.finalize())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
@@ -804,8 +830,8 @@ mod tests {
 
     #[test]
     fn every_shard_repeats_exceptions_within_cap() {
-        let actions = [json!(1), json!(2), json!(3)].map(|v| EncodedRule::new(&v).unwrap());
-        let exceptions = [EncodedRule::new(&json!("except")).unwrap()];
+        let actions = [json!(1), json!(2), json!(3)].map(|v| encode_rule(&v).unwrap());
+        let exceptions = [encode_rule(&json!("except")).unwrap()];
         let partitions = shard("network", &actions, &exceptions, 3).unwrap();
         assert_eq!(partitions.len(), 2);
         assert_eq!(partitions[0].json, r#"[1,2,"except"]"#);
@@ -821,8 +847,8 @@ mod tests {
             json!({"args":[1,true,null]}),
         ];
         let ignored = json!({"action":{"type":"ignore-previous-rules"}});
-        let encoded = actions.each_ref().map(|v| EncodedRule::new(v).unwrap());
-        let exceptions = [EncodedRule::new(&ignored).unwrap()];
+        let encoded = actions.each_ref().map(|v| encode_rule(v).unwrap());
+        let exceptions = [encode_rule(&ignored).unwrap()];
         for extra in [&exceptions[..], &[][..]] {
             let shards = shard("network", &encoded, extra, 3).unwrap();
             let chunks = actions.chunks(3 - extra.len());
