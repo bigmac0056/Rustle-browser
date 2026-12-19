@@ -43,3 +43,20 @@ windows-core = "=0.62.2"
 windows = { version = "=0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 webview2-com = "=0.39.1"
+
+[features]
+webkit-lab = [
+    "objc2-web-kit/WKWebExtension",
+    "objc2-web-kit/WKWebExtensionContext",
+    "objc2-web-kit/WKWebExtensionController",
+    "objc2-web-kit/WKWebExtensionControllerConfiguration",
+    "objc2-web-kit/WKWebExtensionPermission",
+    "objc2-web-kit/WKWebExtensionAction",
+    "objc2-web-kit/WKWebExtensionMatchPattern",
+    "objc2-web-kit/WKWebExtensionWindow",
+    "objc2-web-kit/WKWebExtensionTab",
+]
+
+[[example]]
+name = "webkit_lab"
+required-features = ["webkit-lab"]

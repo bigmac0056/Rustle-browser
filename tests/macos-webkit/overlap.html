@@ -1,0 +1,32 @@
+<!doctype html><title>Local WebAuthn cancellation probe</title>
+<script>
+(async () => {
+  if (location.hostname !== 'localhost' || !isSecureContext) return;
+  const available = () => PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+  const result = {before:await available(), conditional:await PublicKeyCredential.isConditionalMediationAvailable()};
+  // Synthetic requests on a disposable origin. No registration or assertion data is inspected.
+  function request() {
+    const controller = new AbortController();
+    const done = navigator.credentials.get({
+      signal:controller.signal, mediation:'conditional',
+      publicKey:{challenge:crypto.getRandomValues(new Uint8Array(32)),rpId:'localhost'}
+    }).then(()=>'unexpected', e=>e.name);
+    return {done, abort:()=>controller.abort()};
+  }
+  const wait = ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const first=request();
+  await wait(150);
+  const second=request();
+  await wait(150);
+  first.abort(); second.abort();
+  const bounded = r=>Promise.race([r.done,wait(1500).then(()=>'timeout')]);
+  result.overlap=await Promise.all([bounded(first),bounded(second)]);
+  await wait(400);
+  const third=request();
+  await wait(150);
+  third.abort();
+  result.retry=await bounded(third);
+  result.after=await available();
+  document.title=JSON.stringify(result);
+})().catch(e=>document.title=JSON.stringify({error:e.name}));
+</script>

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Rustle loopback test",
+  "description": "Tests a message round trip on loopback.",
+  "version": "1.0",
+  "permissions": ["storage", "scripting"],
+  "host_permissions": ["http://localhost/*"],
+  "background": {"service_worker": "worker.js"},
+  "content_scripts": [{"matches":["http://localhost/*"],"js":["test.js"]}]
+}
