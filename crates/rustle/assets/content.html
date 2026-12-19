@@ -431,6 +431,13 @@ window.rustleStartPage = Object.freeze({
   apply(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
     if (['classic','porcelain','tokyo','night','edge'].includes(cfg.skin)) document.body.dataset.skin = cfg.skin;
+    if (cfg.skin === 'porcelain' && cfg.theme) {
+      for (const [id, mode] of [['day-palette','light'], ['night-peak','dark']]) {
+        const style = by(id);
+        if (style) style.media = cfg.theme === 'system' ? '(prefers-color-scheme: ' + mode + ')' :
+          cfg.theme === mode ? 'all' : 'not all';
+      }
+    }
     if (typeof cfg.eva === 'boolean') state.eva = cfg.eva;
     if (typeof cfg.clock_visible === 'boolean') state.clock_visible = cfg.clock_visible;
     if (['orbit', 'glass', 'board', 'contour'].includes(cfg.clock_style)) state.clock_style = cfg.clock_style;

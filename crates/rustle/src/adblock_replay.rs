@@ -228,6 +228,20 @@ impl Probe {
                 if !a.config.adblock_sponsor {
                     return Err("Expected SponsorBlock on in a fresh GTK profile".into());
                 }
+                if !a.content().blocker.youtube_registered() {
+                    return Err("GTK YouTube filter was not attached".into());
+                }
+                layer(a, "youtube", false)?;
+                if a.content().blocker.youtube_registered() || !a.config.adblock_sponsor {
+                    return Err(
+                        "GTK YouTube disable affected SponsorBlock or kept the script".into(),
+                    );
+                }
+                layer(a, "youtube", true)?;
+                if !a.content().blocker.youtube_registered() || a.pending_blocker_reload.is_some() {
+                    return Err("GTK YouTube toggle failed or scheduled an unrelated reload".into());
+                }
+                println!("PASS GTK YouTube filter registration and removal");
                 layer(a, "sponsor", false)?;
                 if a.config.adblock_sponsor
                     || !a.config.adblock_network

@@ -1971,7 +1971,8 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
         <button type="button" id="theme-porcelain" aria-pressed="false">Porcelain</button>
         <button type="button" id="theme-tokyo" aria-pressed="false">Tokyo Day</button>
       </div>
-      <div class="seg" role="group" aria-label="Неоновые темы">
+      <div class="seg" role="group" aria-label="Другие темы">
+        <button type="button" id="theme-classic" aria-pressed="false">Classic</button>
         <button type="button" id="theme-night" aria-pressed="false">Night City</button>
         <button type="button" id="theme-edge" aria-pressed="false">Edgerunner</button>
       </div>
@@ -2011,7 +2012,7 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
     <button type="button" id="sp-photo" title="Выбрать JPEG, PNG или WebP с диска">＋　Выбрать своё фото</button>
     <div class="wall-options" role="group" aria-label="Обои новой вкладки">
       <button id="sp-wall-custom" aria-pressed="false" hidden>Моё фото</button>
-      <button id="sp-wall-porcelain" aria-pressed="false" hidden>Туман</button>
+      <button id="sp-wall-porcelain" aria-pressed="false" hidden>Горы по теме</button>
       <button id="sp-wall-tokyo" aria-pressed="false" hidden>Синдзюку</button>
       <button id="sp-wall-night" aria-pressed="false" hidden>Неон</button>
       <button id="sp-wall-edge" aria-pressed="false" hidden>Импульс</button>
@@ -2299,9 +2300,9 @@ let prefs = {
   order: [...toolKeys],
 };
 let startPage = {
-  wallpaper: 'eva',
-  eva: true,
-  skin: 'classic',
+  wallpaper: 'porcelain',
+  eva: false,
+  skin: 'porcelain',
   clock_visible: true,
   clock_style: 'glass',
   clock_size: 100,
@@ -2353,13 +2354,14 @@ function syncTheme() {
   document.body.dataset.eva = String(startPage.eva);
   el('theme-eva').setAttribute('aria-pressed', String(startPage.eva));
   const custom = customSkins.includes(startPage.skin);
+  el('theme-classic').setAttribute('aria-pressed', String(!custom && !startPage.eva));
   document.body.dataset.skin = custom ? startPage.skin : 'classic';
   for (const skin of customSkins) {
     el('theme-' + skin).setAttribute('aria-pressed', String(startPage.skin === skin));
     el('sp-wall-' + skin).hidden = startPage.skin !== skin;
   }
   for (const a of accents) el('accent-' + a).disabled = startPage.eva || custom;
-  for (const t of themes) el('theme-' + t)?.setAttribute('aria-pressed', String(!startPage.eva && !custom && prefs.theme === t));
+  for (const t of themes) el('theme-' + t)?.setAttribute('aria-pressed', String(!startPage.eva && (!custom || startPage.skin === 'porcelain') && prefs.theme === t));
 }
 function applyStartPageUi(sp) {
   if (!sp || typeof sp !== 'object') return;
@@ -2831,7 +2833,7 @@ for (const t of themes) {
     if (activePrivate) return;
     prefs.theme = t;
     applyPrefs();
-    updateStartPage({eva:false, toolbar:prefs});
+    updateStartPage({skin:'porcelain', eva:false, toolbar:prefs});
   };
 }
 for (const a of accents) {
@@ -2862,6 +2864,7 @@ el('order-cycle').onclick = () => {
 };
 
 for (const skin of customSkins) el('theme-' + skin).onclick = () => updateStartPage({skin});
+el('theme-classic').onclick = () => updateStartPage({skin:'classic',eva:false});
 el('theme-eva').onclick = () => updateStartPage({eva:true});
 el('sp-photo').onclick = () => {
   if (activePrivate) return;
@@ -3019,6 +3022,10 @@ el('keepLoaded').onclick = () => {
   send('siteSettings', {host: site.host, keepLoaded: !site.keepLoaded});
 };
 
+function supportsYoutube(state) {
+  return typeof state.youtube === 'boolean' && (state.platform === 'macos' ||
+    (document.body?.dataset.rustlePlatform === 'linux' && typeof state.sponsor === 'boolean'));
+}
 function supportsSponsor(state) {
   return (state.platform === 'macos' || document.body?.dataset.rustlePlatform === 'linux')
     && typeof state.sponsor === 'boolean';
@@ -3033,7 +3040,7 @@ el('shield').onchange = () => {
     send('adblockSite', {host: blocker.host, disabled: !blocker.siteDisabled});
   } else if (['network', 'cosmetic', 'scriptlets'].includes(value) ||
              (value === 'sponsor' && supportsSponsor(blocker) && blocker.state !== 'off') ||
-             (value === 'youtube' && blocker.platform === 'macos' && typeof blocker.youtube === 'boolean')) {
+             (value === 'youtube' && supportsYoutube(blocker) && blocker.state !== 'off')) {
     send('adblockToggle', {layer: value, enabled: !blocker[value]});
   }
 };
@@ -3048,7 +3055,7 @@ function renderBlocker(state) {
   el('shieldScriptlets').hidden = linuxGtk;
   el('shieldScriptlets').disabled = linuxGtk;
   if (!linuxGtk) switches.push(['scriptlets','shieldScriptlets','Скриптлеты']);
-  const hasYoutube = state.platform === 'macos' && typeof state.youtube === 'boolean';
+  const hasYoutube = supportsYoutube(state);
   el('shieldYoutube').hidden = !hasYoutube;
   el('shieldYoutube').disabled = !hasYoutube;
   if (hasYoutube) switches.push(['youtube','shieldYoutube','Видеореклама YouTube']);
@@ -5144,6 +5151,7 @@ function renderTabs(state) {
   el('sp-clock-size').disabled = activePrivate;
   el('sp-photo').disabled = activePrivate;
   el('pal-customize').disabled = activePrivate;
+  el('theme-classic').disabled = activePrivate;
   el('theme-eva').disabled = activePrivate;
   for (const skin of customSkins) el('theme-' + skin).disabled = activePrivate;
   el('sp-wall-custom').hidden = activePrivate || state.hasWallpaper !== true;

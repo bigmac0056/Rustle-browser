@@ -24,6 +24,26 @@ pub const YOUTUBE_HOSTS: &[&str] = &[
     "music.youtube.com",
 ];
 
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+pub fn youtube_hosts(enabled: bool, excluded: &HashSet<String>) -> Vec<&'static str> {
+    YOUTUBE_HOSTS
+        .iter()
+        .copied()
+        .filter(|host| enabled && !excluded.contains(*host))
+        .collect()
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn youtube_registration_respects_exclusions() {
+    let excluded = HashSet::from(["www.youtube.com".to_string()]);
+    assert!(youtube_hosts(false, &excluded).is_empty());
+    let hosts = youtube_hosts(true, &excluded);
+    assert!(!hosts.contains(&"www.youtube.com"));
+    assert!(hosts.contains(&"m.youtube.com"));
+    assert!(youtube_hosts(true, &YOUTUBE_HOSTS.iter().map(|h| h.to_string()).collect()).is_empty());
+}
+
 pub struct Blocker {
     worker: Option<Worker>,
     allow: HashSet<String>,
@@ -294,6 +314,7 @@ impl Blocker {
                 &mut view.blocker,
                 self.current.as_deref().filter(|_| ready),
                 flags,
+                &self.allow,
             )
         } else {
             Ok(false)

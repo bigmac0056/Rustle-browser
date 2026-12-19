@@ -1,6 +1,6 @@
 //! Public WebKitGTK 4.1 user-content filters for ordinary Content views.
 //! gtk-rs 3.1.0 omits the boxed filter/store from its safe API. Keep the
-//! missing ownership and async ABI here; do not inject scripts or intercept IPC.
+//! missing ownership and async ABI here; manage the built-in YouTube script independently of subscriptions.
 use crate::{adblock_engine::Rules, storage::Config};
 use std::{
     cell::RefCell,
@@ -66,6 +66,13 @@ pub struct GtkAttachment {
     // Remember only our registrations; never remove foreign filters/scripts.
     generation: String,
     slots: Vec<String>,
+    youtube: Option<(Vec<&'static str>, webkit2gtk::UserScript)>,
+}
+
+impl GtkAttachment {
+    pub(crate) fn youtube_registered(&self) -> bool {
+        self.youtube.is_some()
+    }
 }
 
 impl GtkBlocker {
@@ -137,11 +144,45 @@ impl GtkBlocker {
         attachment: &mut GtkAttachment,
         wanted: Option<&Rules>,
         flags: &Config,
+        excluded: &HashSet<String>,
     ) -> Result<bool, String> {
         let manager = view
             .webview()
             .user_content_manager()
             .ok_or("No content manager for WebKitGTK filters")?;
+        // Only ordinary content views reach this point. Do not remove Wry scripts.
+        let hosts = crate::blocker::youtube_hosts(flags.adblock_youtube, excluded);
+        if attachment
+            .youtube
+            .as_ref()
+            .map_or(&[][..], |(h, _)| h.as_slice())
+            != hosts.as_slice()
+        {
+            if let Some((_, old)) = attachment.youtube.take() {
+                manager.remove_script(&old);
+            }
+            if !hosts.is_empty() {
+                let patterns: Vec<_> = hosts
+                    .iter()
+                    .map(|host| format!("https://{host}/*"))
+                    .collect();
+                let patterns: Vec<_> = patterns.iter().map(String::as_str).collect();
+                let source = format!(
+                    "{}({});",
+                    include_str!("../assets/youtube.js"),
+                    serde_json::json!(hosts)
+                );
+                let script = webkit2gtk::UserScript::new(
+                    &source,
+                    webkit2gtk::UserContentInjectedFrames::TopFrame,
+                    webkit2gtk::UserScriptInjectionTime::Start,
+                    &patterns,
+                    &[],
+                );
+                manager.add_script(&script);
+                attachment.youtube = Some((hosts, script));
+            }
+        }
         let state = self.0.borrow();
         let published = state
             .published

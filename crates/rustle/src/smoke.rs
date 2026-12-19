@@ -121,7 +121,22 @@ impl Smoke {
                     let proxy = self.proxy.clone();
                     let js = match round {
                         3 => "document.getElementById('search-input')?.value === ''",
-                        4 => "document.getElementById('search-input')?.value === 'local draft'",
+                        4 => {
+                            r#"(() => {
+                            const page = window.rustleStartPage;
+                            const wall = document.getElementById('wallpaper');
+                            if (!page || !wall) return false;
+                            const appearance = theme => {
+                              page.apply({skin:'porcelain', theme});
+                              return [getComputedStyle(document.body).color, getComputedStyle(wall).backgroundImage];
+                            };
+                            const day = appearance('light'), night = appearance('dark'), auto = appearance('system');
+                            const expected = matchMedia('(prefers-color-scheme: dark)').matches ? night : day;
+                            return day[0] !== night[0] && day[1] !== night[1] &&
+                              auto[0] === expected[0] && auto[1] === expected[1] &&
+                              document.getElementById('search-input')?.value === 'local draft';
+                        })()"#
+                        }
                         5 => {
                             "document.getElementById('sp-search-google')?.getAttribute('aria-pressed') === 'true'"
                         }

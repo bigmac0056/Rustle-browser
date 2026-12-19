@@ -15,6 +15,10 @@ function setup(hidden=false, initial=null){
     assert(!ids.has(m[1]),'duplicate '+m[1]);
     ids.set(m[1],node());
   }
+  // These styles are injected by start_html only for the paired mountain preset.
+  if (initial?.skin === 'porcelain' && initial.theme) {
+    for (const id of ['day-palette','night-peak']) ids.set(id,node());
+  }
   const by=id=>{assert(ids.has(id),'missing '+id);return ids.get(id)};
   const document={hidden,getElementById:by,createElement:node,createTextNode:nodeValue=>({nodeValue,nodeType:3}),
     documentElement:node(),body:node(),addEventListener(){}};
@@ -143,4 +147,16 @@ test('search choice sends only the selected provider and keeps draft text local'
   assert.equal(targets[2],'rustle:search/duckduckgo');
   enter('rust');
   assert.equal(targets[3],'https://duckduckgo.com/?q=rust');
+});
+
+test('Porcelain follows the system or an explicit choice without losing the draft',()=>{
+  const {by,apply,input}=setup(false,{skin:'porcelain',theme:'system',eva:false});
+  input.value='local draft';
+  for(const [theme,day,night] of [['dark','not all','all'],['light','all','not all'],
+    ['system','(prefers-color-scheme: light)','(prefers-color-scheme: dark)']]){
+    apply({skin:'porcelain',theme});
+    assert.equal(by('day-palette').media,day);
+    assert.equal(by('night-peak').media,night);
+    assert.equal(input.value,'local draft');
+  }
 });

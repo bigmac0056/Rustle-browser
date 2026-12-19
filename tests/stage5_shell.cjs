@@ -227,6 +227,7 @@ test('EVA, tab symbols and a path-free native wallpaper request', () => {
   click('theme-dark');
   assert.equal(last().eva,false);
   assert.equal(last().toolbar.theme,'dark');
+  assert.equal(last().skin,'porcelain');
   click('theme-eva');
   assert.deepEqual(last(),{v:1,action:'startPageSettings',eva:true});
   click('sp-photo');
@@ -319,18 +320,22 @@ test('Linux Shield exposes the separate sponsor toggle only in normal tabs',()=>
   const {ui,by,document,last,messages}=setup();
   document.body.dataset.rustlePlatform='linux';
   const show = sponsor => ui.tabs(snapshot('1',[{id:'1',title:'Video'}],{
-    adblock:{state:'ready',platform:'preview',network:true,cosmetic:true,sponsor}
+    adblock:{state:'ready',platform:'preview',network:true,cosmetic:true,youtube:!sponsor,sponsor}
   }));
   for (const enabled of [true,false]) {
     show(enabled);
     assert.equal(by('shieldSponsor').hidden,false);
     assert.equal(by('shieldSponsor').disabled,false);
     assert.equal(by('shieldScriptlets').hidden,true);
-    assert.equal(by('shieldYoutube').hidden,true);
+    assert.equal(by('shieldYoutube').hidden,false);
+    assert.equal(by('shieldYoutube').disabled,false);
+    by('shield').value='youtube'; by('shield').onchange();
+    assert.deepEqual(last(),{v:1,action:'adblockToggle',layer:'youtube',enabled});
     by('shield').value='sponsor'; by('shield').onchange();
     assert.deepEqual(last(),{v:1,action:'adblockToggle',layer:'sponsor',enabled:!enabled});
   }
   show(null);
+  assert.equal(by('shieldYoutube').hidden,true);
   assert.equal(by('shieldSponsor').hidden,true);
   const before=messages.length;
   by('shield').value='sponsor'; by('shield').onchange();
@@ -405,7 +410,7 @@ test('Themes restore native wallpaper and respect private mode',() => {
     assert.equal(by('sp-wall-'+skin).hidden,false);
     for (const name of ['theme-'+skin,'sp-wall-'+skin]) assert.equal(by(name).attrs.get('aria-pressed'),'true');
     for (const name of ['theme-eva','theme-system','theme-dark','theme-light']) {
-      assert.equal(by(name).attrs.get('aria-pressed'),'false');
+      assert.equal(by(name).attrs.get('aria-pressed'), String(name === 'theme-system' && skin === 'porcelain'));
     }
     click('sp-wall-'+skin);
     assert.deepEqual(last(),{v:1,action:'startPageSettings',wallpaper:skin});
