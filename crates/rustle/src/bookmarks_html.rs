@@ -19,21 +19,29 @@ const MAX_URL_BYTES: usize = 4096;
 const MAX_TITLE: usize = 300;
 const MAX_DATE: u64 = 253_402_300_799; // 9999-12-31T23:59:59Z.
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HtmlBookmark {
     pub url: String,
     pub title: String,
     pub added_at: Option<u64>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportResult {
     pub bookmarks: Vec<HtmlBookmark>,
     pub skipped: usize,
+    pub duplicates: usize,
 }
 
 pub fn read_import(path: &Path) -> Result<ImportResult, String> {
     validate_path(path)?;
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("html") || s.eq_ignore_ascii_case("htm"))
+    {
+        return Err("Выберите файл закладок .html или .htm.".into());
+    }
     let before = fs::symlink_metadata(path).map_err(|_| "Не удалось открыть файл закладок.")?;
     if !before.is_file() {
         return Err("Выберите обычный HTML-файл, а не папку или ссылку.".into());
@@ -68,23 +76,28 @@ fn parse_html(data: &[u8]) -> Result<ImportResult, String> {
     let mut result = ImportResult {
         bookmarks: Vec::new(),
         skipped: 0,
+        duplicates: 0,
     };
     let mut seen = HashSet::new();
     for element in visible_tree(document.root_element()).filter_map(|node| match node {
         Visible::Element(e) if e.value().name() == "a" => Some(e),
         _ => None,
     }) {
-        if result.bookmarks.len() + result.skipped >= MAX_ANCHORS {
+        if result.bookmarks.len() + result.skipped + result.duplicates >= MAX_ANCHORS {
             return Err(
                 "Слишком много ссылок в HTML-файле. Разбейте его на несколько файлов.".into(),
             );
         }
-        let Some(url) = element.attr("href").and_then(canonical_url) else {
+        let Some(url) = element
+            .attr("href")
+            .and_then(canonical_url)
+            .and_then(|url| crate::storage::canonical_record_url(&url))
+        else {
             result.skipped += 1;
             continue;
         };
         if !seen.insert(url.clone()) {
-            result.skipped += 1;
+            result.duplicates += 1;
             continue;
         }
         if result.bookmarks.len() >= MAX_ENTRIES {
@@ -474,7 +487,8 @@ mod tests {
           <DT><a>missing href</a>
           </DL>"#;
         let result = parse_html(sample).unwrap();
-        assert_eq!(result.skipped, 12);
+        assert_eq!(result.skipped, 11);
+        assert_eq!(result.duplicates, 1);
         assert_eq!(result.bookmarks.len(), 2);
         assert_eq!(result.bookmarks[0].title, "first");
         assert_eq!(result.bookmarks[1].url, "https://example.org/#second");
@@ -594,6 +608,54 @@ mod tests {
         assert!(write_export(&scope.0, &items).is_err());
         assert!(read_import(Path::new("relative.html")).is_err());
         assert!(write_export(&scope.0.join("../traversal.html"), &items).is_err());
+    }
+    #[test]
+    fn immutable_file_choice_survives_replacement_and_respects_other_sqlite_window() {
+        use crate::storage::{BrowserStore, ImportDecision};
+        let dir = TestDir::new();
+        let path = dir.0.join("pick.HTM");
+        fs::write(
+            &path,
+            r#"<a href="https://example.test/a">A</a>
+                  <a href="https://example.test/b">B</a><a href="file:///fixture">ignored</a>"#,
+        )
+        .unwrap();
+        let mut first = BrowserStore::open(&dir.0).unwrap();
+        let mut second = BrowserStore::open(&dir.0).unwrap();
+        let input = read_import(&path).unwrap();
+        let approved = first.preview_bookmarks(&input).unwrap();
+        assert_eq!(approved.rows, [0, 1]);
+        assert_eq!(approved.skipped, 1);
+        assert!(second.list_bookmarks(4).unwrap().is_empty());
+        fs::write(
+            &path,
+            r#"<a href="https://not-consented.test/changed">new file</a>"#,
+        )
+        .unwrap();
+        second
+            .upsert_bookmark("https://example.test/a", "Another window")
+            .unwrap();
+        let ImportDecision::Changed(fresh) = first.apply_bookmarks(&input, &approved).unwrap()
+        else {
+            panic!("old preview allowed a changed plan")
+        };
+        assert_eq!(fresh.rows, [1]);
+        assert_eq!(fresh.duplicates, 1);
+        assert_eq!(second.list_bookmarks(4).unwrap().len(), 1);
+        assert!(matches!(
+            first.apply_bookmarks(&input, &fresh),
+            Ok(ImportDecision::Applied(1))
+        ));
+        let rows = second.list_bookmarks(4).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r.title == "Another window"));
+        assert!(
+            rows.iter()
+                .any(|r| r.title == "B" && r.url == "https://example.test/b")
+        );
+        let not_html = dir.0.join("wrong.txt");
+        fs::write(&not_html, b"<a href='https://example.test/'>fixture</a>").unwrap();
+        assert!(read_import(&not_html).is_err());
     }
     #[cfg(unix)]
     #[test]

@@ -8,6 +8,8 @@ pub(crate) struct Probe {
     step: usize,
     deadline: Instant,
     old_private: u64,
+    import_attempt: u8,
+    cancelled_token: String,
 }
 impl Probe {
     pub fn new(origin: Url, restoring: bool) -> Self {
@@ -17,6 +19,8 @@ impl Probe {
             step: 0,
             deadline: Instant::now() + Duration::from_secs(25),
             old_private: 0,
+            import_attempt: 0,
+            cancelled_token: String::new(),
         }
     }
     fn url(&self, path: &str) -> AppResult<String> {
@@ -91,6 +95,56 @@ impl Probe {
         if !self.restoring && self.step == 10 {
             let db = a.store.as_ref().ok_or("No QA SQLite")?;
             let n = db.list_bookmarks(8)?.len();
+            if let Some((token, new, duplicates, skipped)) = a.fixture_import_preview() {
+                if n != 1 || (new, duplicates, skipped) != (2, 1, 2) {
+                    return Err(
+                        "Import preview wrote before consent or misclassified fixture".into(),
+                    );
+                }
+                let send = |a: &mut App, action: &str, token: &str| {
+                    a.shell_command(&json!({"v":1,"action":action,"token":token}).to_string())
+                };
+                match self.import_attempt {
+                    0 => {
+                        send(a, "bookmarkImportCancel", &token)?;
+                        send(a, "bookmarkImportApply", &token)?;
+                        self.cancelled_token = token;
+                    }
+                    1 => {
+                        send(a, "bookmarkImportApply", &self.cancelled_token)?;
+                        if !a.fixture_import_preview().is_some_and(|p| p.0 == token) {
+                            return Err("Foreign/stale receipt cleared the current preview".into());
+                        }
+                        a.library_hide()?;
+                        a.library_show(library::Kind::Bookmarks)?;
+                        send(a, "bookmarkImportApply", &token)?;
+                        self.cancelled_token = token;
+                    }
+                    2 => {
+                        send(a, "bookmarkImportApply", &token)?;
+                        send(a, "bookmarkImportApply", &token)?;
+                        self.import_attempt += 1;
+                        return Ok(());
+                    }
+                    _ => return Err("Consumed receipt remained live".into()),
+                }
+                if a.fixture_import_preview().is_some()
+                    || a.store
+                        .as_ref()
+                        .ok_or("No QA SQLite")?
+                        .list_bookmarks(8)?
+                        .len()
+                        != 1
+                {
+                    return Err("Cancel/close replay wrote a bookmark".into());
+                }
+                a.library_start_io(
+                    library::Transfer::Import,
+                    crate::paths::fixture_path("stage5_bookmarks.html")?,
+                )?;
+                self.import_attempt += 1;
+                return Ok(());
+            }
             if n == 3 {
                 let path = a.dir.join("stage5-bookmark-roundtrip.html");
                 if path.exists() {
@@ -98,7 +152,7 @@ impl Probe {
                 }
                 a.library_start_io(library::Transfer::Export, path)?;
                 self.advance(
-                    "HTML import transaction merged two valid and rejected duplicate/unsafe URLs",
+                    "preview classified 2 new / 1 duplicate / 2 skipped; cancel, stale, close/reopen and replay rejected; explicit Apply wrote exactly 2",
                 );
             }
             return Ok(());

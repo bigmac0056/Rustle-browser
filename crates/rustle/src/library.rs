@@ -3,9 +3,79 @@
 use super::*;
 use crate::{
     bookmarks_html::{self, HtmlBookmark, ImportResult},
-    storage::{self, MAX_BOOKMARKS},
+    storage::{self, ImportDecision, ImportPlan, MAX_BOOKMARKS},
 };
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const PREVIEW_ROWS: usize = 12;
+// Window proxies route completions to the issuing App, whose profile/SQLite binding is
+// fixed for its lifetime. Process-wide receipts additionally refuse foreign-window replay.
+static NEXT_RECEIPT: AtomicU64 = AtomicU64::new(1);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ImportScope {
+    key: ViewKey,
+    navigation: u64,
+}
+struct Preview {
+    token: u64,
+    scope: ImportScope,
+    input: ImportResult,
+    plan: ImportPlan,
+}
+#[derive(Clone, Copy)]
+struct Job {
+    serial: u64,
+    kind: Transfer,
+    scope: ImportScope,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+enum ReceiptAction {
+    BookmarkImportApply,
+    BookmarkImportCancel,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptWire {
+    v: u8,
+    action: ReceiptAction,
+    token: String,
+}
+fn decode_receipt(body: &str) -> Option<(ReceiptAction, u64)> {
+    let wire: ReceiptWire = serde_json::from_str(body).ok()?;
+    let token = wire.token.parse::<u64>().ok()?;
+    (wire.v == 1 && token != 0 && token.to_string() == wire.token).then_some((wire.action, token))
+}
+fn preview_packet(token: u64, input: &ImportResult, plan: &ImportPlan) -> Value {
+    let rows = plan
+        .rows
+        .iter()
+        .take(PREVIEW_ROWS)
+        .map(|&i| {
+            let row = &input.bookmarks[i];
+            let host = storage::normalized_host(&row.url).expect("planned canonical HTTP(S) URL");
+            // A missing Netscape title falls back to the complete URL on disk. Never send that
+            // fallback (or a URL/path/markup-looking title) to the shell, including query tokens.
+            let title = if row.title.is_empty()
+                || row.title == row.url
+                || row.title.contains(['/', '\\', '<', '>', '@'])
+                || row.title.starts_with(['~', '?', '#'])
+            {
+                host.clone()
+            } else {
+                row.title.chars().take(120).collect()
+            };
+            json!({"title":title,"host":host})
+        })
+        .collect::<Vec<_>>();
+    json!({"token":token.to_string(),"newCount":plan.rows.len(),"duplicateCount":plan.duplicates,
+        "skippedCount":plan.skipped,"remaining":plan.rows.len()-rows.len(),"rows":rows})
+}
 
 const VISIBLE_ROWS: usize = 200;
 
@@ -35,9 +105,10 @@ pub(super) struct Library {
     rows: Vec<(String, String)>,
     generation: u64,
     io_serial: u64,
-    transfer: Option<(u64, ViewKey)>,
+    transfer: Option<Job>,
+    preview: Option<Preview>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Transfer {
     Import,
     Export,
@@ -48,6 +119,56 @@ pub(crate) enum IoResult {
 }
 
 impl App {
+    fn import_scope(&self) -> Option<ImportScope> {
+        let t = &self.tabs[self.current()];
+        (!t.private
+            && self.library.visible == Some(Kind::Bookmarks)
+            && self.store.is_some()
+            && t.view.as_ref().and_then(|v| v.url().ok()).as_deref() == Some(t.url()))
+        .then_some(ImportScope {
+            key: t.key(),
+            navigation: t.navigation,
+        })
+    }
+    fn discard_bookmark_import(&mut self) -> bool {
+        let was_preview = self.library.preview.take().is_some();
+        let was_read = self
+            .library
+            .transfer
+            .is_some_and(|j| j.kind == Transfer::Import);
+        if was_read {
+            self.library.transfer = None;
+        }
+        was_read || was_preview
+    }
+    fn invalidate_bookmark_import(&mut self) {
+        if self.discard_bookmark_import() {
+            let _ = self.shell_js("window.rustleUi?.bookmarkImportPreview?.(null)");
+        }
+    }
+    fn prune_bookmark_import(&mut self) {
+        if self.library.preview.is_none()
+            && !self
+                .library
+                .transfer
+                .is_some_and(|j| j.kind == Transfer::Import)
+        {
+            return;
+        }
+        let current = self.import_scope();
+        if self
+            .library
+            .preview
+            .as_ref()
+            .is_some_and(|p| Some(p.scope) != current)
+            || self
+                .library
+                .transfer
+                .is_some_and(|j| j.kind == Transfer::Import && Some(j.scope) != current)
+        {
+            self.invalidate_bookmark_import();
+        }
+    }
     pub(super) fn library_status(&self, text: &str) -> AppResult<()> {
         self.shell_js(&format!(
             "window.rustleUi?.libraryStatus?.({})",
@@ -55,6 +176,7 @@ impl App {
         ))
     }
     pub(super) fn library_hide(&mut self) -> AppResult<()> {
+        self.invalidate_bookmark_import();
         let kind = self.library.visible.take().unwrap_or(Kind::Bookmarks);
         self.library.rows.clear();
         self.shell_js(&format!(
@@ -70,11 +192,15 @@ impl App {
         if self.store.is_none() {
             return self.status("Хранилище закладок недоступно в этом режиме.");
         }
+        if self.library.visible != Some(kind) {
+            self.invalidate_bookmark_import();
+        }
         self.library.visible = Some(kind);
         self.resize()?;
         self.library_rows()
     }
     pub(super) fn library_rows(&mut self) -> AppResult<()> {
+        self.prune_bookmark_import();
         let Some(kind) = self.library.visible else {
             return Ok(());
         };
@@ -168,13 +294,24 @@ impl App {
         self.library_status("Закладка удалена.")
     }
     pub(super) fn pick_library_file(&mut self, kind: Transfer) -> AppResult<()> {
-        if self.in_private()
-            || self.library.visible != Some(Kind::Bookmarks)
-            || self.library.transfer.is_some()
-        {
+        if self.in_private() || self.library.visible != Some(Kind::Bookmarks) {
+            return Ok(());
+        }
+        if kind == Transfer::Import {
+            // The shell is already waiting for the *new* chooser; a null callback here
+            // would clear that wait as well as the old receipt.
+            self.discard_bookmark_import();
+        }
+        if self.library.transfer.is_some() {
             return Ok(());
         }
         let requester = self.tabs[self.current()].key();
+        let import_request = (kind == Transfer::Import)
+            .then(|| self.import_scope())
+            .flatten();
+        if kind == Transfer::Import && import_request.is_none() {
+            return Ok(());
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let path = {
             let chooser = rfd::FileDialog::new()
@@ -190,7 +327,10 @@ impl App {
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let path: Option<PathBuf> = None;
-        if self.in_private() || requester != self.tabs[self.current()].key() {
+        if self.in_private()
+            || self.tabs[self.current()].key() != requester
+            || (kind == Transfer::Import && self.import_scope() != import_request)
+        {
             return Ok(());
         }
         if let Some(path) = path {
@@ -199,6 +339,12 @@ impl App {
         Ok(())
     }
     pub(super) fn library_start_io(&mut self, kind: Transfer, path: PathBuf) -> AppResult<()> {
+        if kind == Transfer::Import {
+            self.discard_bookmark_import();
+            if self.import_scope().is_none() {
+                return Ok(());
+            }
+        }
         if self.in_private() || self.library.transfer.is_some() {
             return Ok(());
         }
@@ -234,38 +380,207 @@ impl App {
                 let _ = p.send_event(Message::LibraryIo(serial, result));
             })
             .map_err(|_| "Не удалось запустить обмен закладками.")?;
-        self.library.transfer = Some((serial, self.tabs[self.current()].key()));
+        let t = &self.tabs[self.current()];
+        self.library.transfer = Some(Job {
+            serial,
+            kind,
+            scope: ImportScope {
+                key: t.key(),
+                navigation: t.navigation,
+            },
+        });
         self.library_status("Обработка HTML…")
     }
     pub(super) fn library_io(&mut self, serial: u64, result: &IoResult) -> AppResult<()> {
-        let Some((_, from)) = self.library.transfer.filter(|(id, _)| *id == serial) else {
+        let Some(job) = self.library.transfer.filter(|j| j.serial == serial) else {
             return Ok(());
         };
         self.library.transfer = None;
-        if self.in_private() || from != self.tabs[self.current()].key() {
+        if self.in_private()
+            || job.scope.key != self.tabs[self.current()].key()
+            || (job.kind == Transfer::Import && self.import_scope() != Some(job.scope))
+        {
+            // Only the matching job may clear the shell's wait; an older completion
+            // after a newer chooser returned above without touching the newer receipt.
+            if job.kind == Transfer::Import {
+                self.shell_js("window.rustleUi?.bookmarkImportPreview?.(null)")?;
+            }
             return Ok(());
         }
-        let text = match result {
-            IoResult::Import(Ok(v)) => {
+        match result {
+            IoResult::Import(Ok(input)) if job.kind == Transfer::Import => {
                 let Some(db) = &mut self.store else {
                     return Ok(());
                 };
-                let items = v
-                    .bookmarks
-                    .iter()
-                    .map(|b| (b.url.clone(), b.title.clone(), b.added_at))
-                    .collect::<Vec<_>>();
-                let imported = db.import_bookmarks(&items)?;
-                format!(
-                    "Добавлено: {}; пропущено: {}.",
-                    imported.inserted,
-                    imported.skipped + v.skipped
-                )
+                let plan = match db.preview_bookmarks(input) {
+                    Ok(plan) => plan,
+                    Err(_) => {
+                        return self
+                            .library_status("Не удалось прочитать закладки для предпросмотра.");
+                    }
+                };
+                self.show_import_preview(job.scope, input.clone(), plan)
             }
-            IoResult::Export(Ok(())) => "Закладки экспортированы.".into(),
-            IoResult::Import(Err(e)) | IoResult::Export(Err(e)) => e.clone(),
+            IoResult::Export(Ok(())) if job.kind == Transfer::Export => {
+                self.library_rows()?;
+                self.library_status("Закладки экспортированы.")
+            }
+            IoResult::Import(Err(e)) | IoResult::Export(Err(e)) => self.library_status(e),
+            _ => Ok(()),
+        }
+    }
+    fn show_import_preview(
+        &mut self,
+        scope: ImportScope,
+        input: ImportResult,
+        plan: ImportPlan,
+    ) -> AppResult<()> {
+        let token = NEXT_RECEIPT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| "Слишком много операций импорта.")?;
+        let packet = preview_packet(token, &input, &plan);
+        self.shell_js(&format!(
+            "window.rustleUi?.bookmarkImportPreview?.({packet})"
+        ))?;
+        self.library.preview = Some(Preview {
+            token,
+            scope,
+            input,
+            plan,
+        });
+        Ok(())
+    }
+    pub(super) fn bookmark_import_decide(&mut self, body: &str) -> AppResult<()> {
+        let Some((action, token)) = decode_receipt(body) else {
+            return Ok(());
         };
-        self.library_rows()?;
-        self.library_status(&text)
+        self.prune_bookmark_import();
+        if self
+            .library
+            .preview
+            .as_ref()
+            .is_none_or(|p| p.token != token)
+        {
+            return Ok(());
+        }
+        let p = self.library.preview.take().expect("receipt matched");
+        if action == ReceiptAction::BookmarkImportCancel {
+            self.shell_js("window.rustleUi?.bookmarkImportPreview?.(null)")?;
+            return self.library_status("Импорт отменён. Закладки не изменились.");
+        }
+        let Some(db) = &mut self.store else {
+            return Ok(());
+        };
+        match db.apply_bookmarks(&p.input, &p.plan) {
+            Ok(ImportDecision::Changed(fresh)) => {
+                self.show_import_preview(p.scope, p.input, fresh)?;
+                self.library_status("Состав импорта изменился. Проверьте новый список.")
+            }
+            Ok(ImportDecision::Applied(n)) => {
+                self.library_rows()?;
+                self.library_status(&format!("Добавлено закладок: {n}."))
+            }
+            Err(_) => self.library_status("Не удалось сохранить закладки. Импорт не выполнен."),
+        }
+    }
+    // Read-only access for the existing synthetic library replay. No IPC exposes this.
+    pub(super) fn fixture_import_preview(&self) -> Option<(String, usize, usize, usize)> {
+        self.library.preview.as_ref().map(|p| {
+            (
+                p.token.to_string(),
+                p.plan.rows.len(),
+                p.plan.duplicates,
+                p.plan.skipped,
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wire_refuses_noncanonical_foreign_fields_and_ambiguous_receipts() {
+        let valid = r#"{"v":1,"action":"bookmarkImportApply","token":"18446744073709551615"}"#;
+        assert_eq!(
+            decode_receipt(valid),
+            Some((ReceiptAction::BookmarkImportApply, u64::MAX))
+        );
+        for token in [
+            r#""0""#,
+            r#""01""#,
+            r#""+1""#,
+            r#"" 1""#,
+            r#""-1""#,
+            r#""18446744073709551616""#,
+            "1",
+            "null",
+            "true",
+        ] {
+            let body = format!(r#"{{"v":1,"action":"bookmarkImportCancel","token":{token}}}"#);
+            assert!(decode_receipt(&body).is_none(), "{token}");
+        }
+        for body in [
+            r#"{"v":1,"action":"bookmarkImportApply","token":"1","path":"extra"}"#,
+            r#"{"v":1,"action":"bookmarkImportCancel","token":"1","token":"2"}"#,
+            r#"{"v":1,"action":"bookmarkImport","token":"1"}"#,
+            r#"{"v":2,"action":"bookmarkImportApply","token":"1"}"#,
+        ] {
+            assert!(decode_receipt(body).is_none());
+        }
+    }
+    #[test]
+    fn preview_contains_only_bounded_public_labels_not_urls_file_paths_or_markup() {
+        let mut input = ImportResult {
+            bookmarks: vec![],
+            duplicates: 2,
+            skipped: 3,
+        };
+        for i in 0..14 {
+            let url = format!("https://example.test/private/{i}?token=fixture-only");
+            let title = match i {
+                0 => url.clone(),
+                1 => "/local/private/file".into(),
+                2 => "<em>label</em>".into(),
+                3 => "🦀".repeat(160),
+                _ => format!("Label {i}"),
+            };
+            input.bookmarks.push(HtmlBookmark {
+                url,
+                title,
+                added_at: Some(123),
+            });
+        }
+        let plan = ImportPlan {
+            rows: (0..14).collect(),
+            duplicates: 2,
+            skipped: 3,
+        };
+        let packet = preview_packet(11, &input, &plan);
+        let text = packet.to_string();
+        for value in [
+            "private",
+            "file",
+            "fixture-only",
+            "<em>",
+            "https:",
+            "added_at",
+        ] {
+            assert!(!text.contains(value));
+        }
+        assert_eq!(packet.as_object().unwrap().len(), 6);
+        assert_eq!(packet["newCount"], 14);
+        assert_eq!(packet["remaining"], 2);
+        assert_eq!(packet["duplicateCount"], 2);
+        assert_eq!(packet["skippedCount"], 3);
+        assert_eq!(packet["token"], "11");
+        let rows = packet["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 12);
+        assert_eq!(rows[0]["title"], "example.test");
+        assert_eq!(rows[3]["title"].as_str().unwrap().chars().count(), 120);
+        assert!(
+            rows.iter()
+                .all(|r| r.as_object().unwrap().len() == 2 && r["host"] == "example.test")
+        );
     }
 }

@@ -708,11 +708,18 @@ pub struct HistoryVisit {
     pub visited_at_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BookmarkImport {
-    pub inserted: usize,
-    /// Invalid input, duplicates, existing bookmarks and rows beyond capacity.
+/// Ordered indices refer only to the immutable, bounded input held by Rust. Counts alone
+/// cannot establish consent (another window can swap two URLs without changing any count).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImportPlan {
+    pub rows: Vec<usize>,
+    pub duplicates: usize,
     pub skipped: usize,
+}
+
+pub enum ImportDecision {
+    Applied(usize),
+    Changed(ImportPlan),
 }
 
 #[derive(Debug)]
@@ -989,48 +996,53 @@ impl BrowserStore {
             != 0)
     }
 
-    /// One atomic merge. The first occurrence wins. Existing titles and creation dates
-    /// are always retained. Input ADD_DATE is in Unix seconds; stored dates are milliseconds.
-    pub fn import_bookmarks(
+    /// A deferred read transaction gives one consistent preview without modifying any rows.
+    pub fn preview_bookmarks(
         &mut self,
-        items: &[(String, String, Option<u64>)],
-    ) -> StoreResult<BookmarkImport> {
-        if items.len() > MAX_IMPORT_ROWS {
-            return Err(StoreError::ImportTooLarge);
-        }
+        input: &crate::bookmarks_html::ImportResult,
+    ) -> StoreResult<ImportPlan> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let plan = plan_bookmarks(&tx, input)?;
+        tx.commit()?;
+        Ok(plan)
+    }
+
+    /// Replan under the write lock; never extend consent, replace an existing bookmark,
+    /// or publish part of a batch if any insertion fails.
+    pub fn apply_bookmarks(
+        &mut self,
+        input: &crate::bookmarks_html::ImportResult,
+        approved: &ImportPlan,
+    ) -> StoreResult<ImportDecision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut available = MAX_BOOKMARKS.saturating_sub(bookmark_count(&tx)?);
+        let plan = plan_bookmarks(&tx, input)?;
+        if &plan != approved {
+            return Ok(ImportDecision::Changed(plan)); // transaction drops; no writes
+        }
         let now = now_ms();
-        let mut inserted = 0;
         {
-            let mut insert = tx.prepare(
-                "INSERT INTO bookmarks (url,title,created_at_ms) VALUES (?1,?2,?3)
-                 ON CONFLICT(url) DO NOTHING",
-            )?;
-            for (raw_url, title, added_at) in items {
-                if available == 0 {
-                    break;
-                }
-                let Some(url) = canonical_record_url(raw_url) else {
-                    continue;
-                };
-                let time = added_at
+            let mut insert =
+                tx.prepare("INSERT INTO bookmarks (url,title,created_at_ms) VALUES (?1,?2,?3)")?;
+            for &i in &plan.rows {
+                let row = &input.bookmarks[i];
+                let url = canonical_record_url(&row.url).ok_or(StoreError::InvalidRecordUrl)?;
+                let time = row
+                    .added_at
                     .and_then(|s| s.checked_mul(1000))
                     .and_then(|ms| i64::try_from(ms).ok())
                     .filter(|&ms| ms <= now)
                     .unwrap_or(now);
-                let changed = insert.execute(params![url, record_title(title), time])?;
-                available -= changed;
-                inserted += changed;
+                if insert.execute(params![url, record_title(&row.title), time])? != 1 {
+                    return Err(rusqlite::Error::StatementChangedRows(0).into());
+                }
             }
         }
         tx.commit()?;
-        Ok(BookmarkImport {
-            inserted,
-            skipped: items.len() - inserted,
-        })
+        Ok(ImportDecision::Applied(plan.rows.len()))
     }
 
     /// Normal-mode committed top-level navigation only. Never pass private pages, URL
@@ -1532,6 +1544,43 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
+}
+
+fn plan_bookmarks(
+    db: &Connection,
+    input: &crate::bookmarks_html::ImportResult,
+) -> StoreResult<ImportPlan> {
+    if input
+        .bookmarks
+        .len()
+        .saturating_add(input.duplicates)
+        .saturating_add(input.skipped)
+        > MAX_IMPORT_ROWS
+    {
+        return Err(StoreError::ImportTooLarge);
+    }
+    let available = MAX_BOOKMARKS.saturating_sub(bookmark_count(db)?);
+    let mut plan = ImportPlan {
+        rows: Vec::new(),
+        duplicates: input.duplicates,
+        skipped: input.skipped,
+    };
+    let mut seen = HashSet::new();
+    let mut contains = db.prepare("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE url=?1)")?;
+    for (i, row) in input.bookmarks.iter().enumerate() {
+        let Some(key) = canonical_record_url(&row.url) else {
+            plan.skipped += 1;
+            continue;
+        };
+        if !seen.insert(key.clone()) || contains.query_row([&key], |r| r.get::<_, bool>(0))? {
+            plan.duplicates += 1;
+        } else if plan.rows.len() == available {
+            plan.skipped += 1;
+        } else {
+            plan.rows.push(i);
+        }
+    }
+    Ok(plan)
 }
 
 fn bookmark_count(db: &Connection) -> StoreResult<usize> {
@@ -2938,6 +2987,61 @@ mod tests {
         );
     }
 
+    fn import_input(rows: &[(String, String, Option<u64>)]) -> crate::bookmarks_html::ImportResult {
+        crate::bookmarks_html::ImportResult {
+            bookmarks: rows
+                .iter()
+                .map(
+                    |(url, title, added_at)| crate::bookmarks_html::HtmlBookmark {
+                        url: url.clone(),
+                        title: title.clone(),
+                        added_at: *added_at,
+                    },
+                )
+                .collect(),
+            duplicates: 0,
+            skipped: 0,
+        }
+    }
+    fn apply_fixture(
+        store: &mut BrowserStore,
+        rows: &[(String, String, Option<u64>)],
+    ) -> StoreResult<(usize, usize)> {
+        let input = import_input(rows);
+        let plan = store.preview_bookmarks(&input)?;
+        match store.apply_bookmarks(&input, &plan)? {
+            ImportDecision::Applied(n) => Ok((n, plan.duplicates + plan.skipped)),
+            ImportDecision::Changed(_) => panic!("unmodified fixture changed"),
+        }
+    }
+    #[test]
+    fn import_revalidates_exact_frozen_selection_even_when_counts_stay_equal() {
+        let mut db = memory();
+        let input = import_input(&[
+            ("https://a.test/".into(), "A".into(), None),
+            ("https://b.test/".into(), "B".into(), None),
+        ]);
+        db.upsert_bookmark("https://a.test/", "Original A").unwrap();
+        let initial = db.preview_bookmarks(&input).unwrap();
+        assert_eq!(initial.rows, [1]);
+        assert_eq!(db.list_bookmarks(10).unwrap().len(), 1);
+        db.remove_bookmark("https://a.test/").unwrap();
+        db.upsert_bookmark("https://b.test/", "Original B").unwrap();
+        let ImportDecision::Changed(fresh) = db.apply_bookmarks(&input, &initial).unwrap() else {
+            panic!("stale consent applied")
+        };
+        assert_eq!(fresh.rows, [0]);
+        assert_eq!(initial.duplicates, fresh.duplicates);
+        assert_eq!(db.list_bookmarks(10).unwrap().len(), 1);
+        assert!(matches!(
+            db.apply_bookmarks(&input, &fresh),
+            Ok(ImportDecision::Applied(1))
+        ));
+        let rows = db.list_bookmarks(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r.title == "Original B"));
+    }
+
     #[test]
     fn bookmarks_merge_preserving_existing_and_rollback_on_failure() {
         fn item(url: &str, title: &str, time: Option<u64>) -> (String, String, Option<u64>) {
@@ -2948,8 +3052,9 @@ mod tests {
             .upsert_bookmark("https://example.test/#kept", "Kept ✓")
             .unwrap();
         let kept = store.list_bookmarks(1).unwrap().remove(0);
-        let result = store
-            .import_bookmarks(&[
+        let result = apply_fixture(
+            &mut store,
+            &[
                 item(
                     "https://EXAMPLE.test:443/#kept",
                     "Foreign replacement",
@@ -2964,15 +3069,10 @@ mod tests {
                     "Huge timestamp",
                     Some(u64::MAX),
                 ),
-            ])
-            .unwrap();
-        assert_eq!(
-            result,
-            BookmarkImport {
-                inserted: 2,
-                skipped: 4
-            }
-        );
+            ],
+        )
+        .unwrap();
+        assert_eq!(result, (2, 4));
         let bookmarks = store.list_bookmarks(30).unwrap();
         assert!(bookmarks.contains(&kept));
         assert_eq!(
@@ -3012,12 +3112,14 @@ mod tests {
             )
             .unwrap();
         assert!(
-            store
-                .import_bookmarks(&[
+            apply_fixture(
+                &mut store,
+                &[
                     item("https://example.test/transient", "Must roll back", None),
                     item("https://example.test/abort", "", None)
-                ])
-                .is_err()
+                ]
+            )
+            .is_err()
         );
         assert_eq!(store.list_bookmarks(30).unwrap().len(), 3);
         assert!(store.remove_bookmark("https://EXAMPLE.TEST/first").unwrap());
@@ -3116,24 +3218,20 @@ mod tests {
         store
             .upsert_bookmark("https://test.invalid/1", "existing")
             .unwrap();
-        let result = store
-            .import_bookmarks(&[("https://test.invalid/new".into(), "new".into(), None)])
-            .unwrap();
-        assert_eq!(
-            result,
-            BookmarkImport {
-                inserted: 0,
-                skipped: 1
-            }
-        );
+        let result = apply_fixture(
+            &mut store,
+            &[("https://test.invalid/new".into(), "new".into(), None)],
+        )
+        .unwrap();
+        assert_eq!(result, (0, 1));
         let bookmarks = store.list_bookmarks(usize::MAX).unwrap();
         assert_eq!(bookmarks.len(), MAX_BOOKMARKS);
         assert_eq!(bookmarks.last().unwrap().title, "existing");
         assert!(matches!(
-            store.import_bookmarks(&vec![
-                (String::new(), String::new(), None);
-                MAX_IMPORT_ROWS + 1
-            ]),
+            apply_fixture(
+                &mut store,
+                &vec![(String::new(), String::new(), None); MAX_IMPORT_ROWS + 1]
+            ),
             Err(StoreError::ImportTooLarge)
         ));
     }

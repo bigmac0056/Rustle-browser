@@ -2099,6 +2099,7 @@ impl App {
                 }
             }
             "bookmarkImport" => self.pick_library_file(library::Transfer::Import)?,
+            "bookmarkImportApply" | "bookmarkImportCancel" => self.bookmark_import_decide(body)?,
             "bookmarkExport" => self.pick_library_file(library::Transfer::Export)?,
             "reopenTab" => self.native(Action::ReopenTab)?,
             "selectTab" => {
