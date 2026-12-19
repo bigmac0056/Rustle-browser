@@ -1,0 +1,123 @@
+--- a/crates/rustle/src/app.rs
++++ b/crates/rustle/src/app.rs
+@@ -3106,7 +3106,19 @@
+         t.repaint = false;
+         t.media_check = Instant::now();
+         t.idle_poll = None;
+-        v.evaluate_script_with_callback(include_str!("../assets/metadata.js"), move |data| {
++        // Return no metadata on a veto; no values from a form leave the document.
++        let capture = include_str!("../assets/metadata.js");
++        let guarded;
++        let script = if offload {
++            guarded = format!(
++                "({}) && ({capture})",
++                include_str!("../assets/cold-safe.js")
++            );
++            &guarded
++        } else {
++            capture
++        };
++        v.evaluate_script_with_callback(script, move |data| {
+             let _ = p.send_event(Message::Metadata(
+                 key,
+                 stamp,
+@@ -3212,7 +3224,7 @@
+             }
+         }
+         if p.offload {
+-            if valid_capture || !navigation_changed {
++            if valid_capture && !navigation_changed {
+                 self.release_if_due(i)?;
+             } else if key.id != self.active {
+                 self.tabs[i].inactive_since = Instant::now();
+@@ -3227,16 +3239,51 @@
+         }
+         Ok(())
+     }
++    // Pressure experiment: shorten the normal timeout only for cold HTTP
++    // documents. Pending removals count against the eviction budget.
++    fn cold_due(&self, t: &Tab) -> bool {
++        let delay = self.config.inactivity_seconds;
++        if delay == 0
++            || t.id == self.active
++            || !backend::is_network(t.url())
++            || t.state.pinned
++            || t.manager.is_some()
++            || t.pending_scroll.is_some()
++            || self.split_protects(t.key())
++            || self.downloads.borrow().is_transfer_active(t.key())
++            || !t.eligible(delay.min(60))
++        {
++            return false;
++        }
++        let loaded = self
++            .tabs
++            .iter()
++            .filter(|v| !v.private && v.view.is_some() && !v.pending.is_some_and(|p| p.offload))
++            .count();
++        if loaded <= 4 && !t.eligible(delay) {
++            return false;
++        }
++        let Some(view) = &t.view else {
++            return false;
++        };
++        !view.can_go_forward().unwrap_or(true)
++            && !view.can_go_back().unwrap_or(true)
++            && [CaptureKind::Camera, CaptureKind::Microphone]
++                .into_iter()
++                .all(|kind| {
++                    matches!(
++                        view.capture_state(kind).capture,
++                        site_permissions::Capture::None
++                    )
++                })
++    }
++
+     fn release_if_due(&mut self, i: usize) -> AppResult<()> {
+         if self.split_protects(self.tabs[i].key()) {
+             return Ok(());
+         }
+-        let t = &mut self.tabs[i];
+-        if t.id != self.active
+-            && t.eligible(self.config.inactivity_seconds)
+-            && !self.downloads.borrow().is_transfer_active(t.key())
+-        {
+-            t.release();
++        if self.cold_due(&self.tabs[i]) {
++            self.tabs[i].release();
+             self.dirty = true;
+             self.tabs_ui()?;
+             self.save()?;
+@@ -3273,7 +3320,7 @@
+             {
+                 self.tabs[i].pending = None;
+                 if p.offload {
+-                    self.release_if_due(i)?;
++                    self.tabs[i].inactive_since = Instant::now();
+                 }
+             }
+         }
+@@ -3293,15 +3340,15 @@
+         }
+         #[cfg(target_os = "macos")]
+         self.sample_blocker()?;
+-        if let Some(i) = self.tabs.iter().position(|t| {
+-            t.id != self.active
+-                && !self.split_protects(t.key())
+-                && t.pending.is_none()
+-                && t.eligible(self.config.inactivity_seconds)
+-                && !self.downloads.borrow().is_transfer_active(t.key())
+-        }) {
++        if let Some((i, _)) = self
++            .tabs
++            .iter()
++            .enumerate()
++            .filter(|(_, t)| t.pending.is_none() && self.cold_due(t))
++            .min_by_key(|(_, t)| t.inactive_since)
++        {
+             let (i, _) = self.sync_url(i)?;
+-            if self.tabs[i].eligible(self.config.inactivity_seconds) {
++            if self.cold_due(&self.tabs[i]) {
+                 self.request_metadata(i, true)?;
+             }
+         } else if let Some(i) = self.tabs.iter().position(|t| {

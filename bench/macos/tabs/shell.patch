@@ -1,0 +1,118 @@
+--- a/crates/rustle/src/app.rs
++++ b/crates/rustle/src/app.rs
+@@ -685,7 +685,9 @@
+             app.resize()?;
+             app.focus_content()?;
+         } else {
+-            app.load(active)?;
++            if app.tabs[app.current()].url() != ABOUT {
++                app.load(active)?;
++            }
+             app.resize()?;
+         }
+         Ok(app)
+@@ -806,8 +808,28 @@
+     pub fn resize(&self) -> AppResult<()> {
+         let l = self.layout();
+         let (mut page, mut side) = l.with_sidebar(self.ai.open && !self.appearance);
+-        let manager = self.tabs[self.current()].manager.is_some() && !self.appearance;
+-        let mut shell = l.shell;
++        let active = &self.tabs[self.current()];
++        let blank = active.view.is_none() && active.url() == ABOUT && !self.appearance;
++        let manager = active.manager.is_some() && !self.appearance;
++        if blank && !manager {
++            let rect = |b: rustle_core::Bounds| [b.x, b.y, b.width, b.height];
++            self.shell_js(&format!(r#"(() => {{
++              window.rustleUi.managerBounds([{},{}]);
++              let start=document.getElementById('qa-blank');
++              if(!start){{
++                start=document.createElement('button');
++                start.id='qa-blank';
++                start.onclick=()=>window.rustleUi.focus('address');
++                document.body.append(start);
++              }}
++              start.style.cssText=document.getElementById('library').style.cssText;
++              start.style.background='var(--bg-chrome)';
++              start.textContent='Rustle · '+new Date().toLocaleTimeString()+' · Поиск или адрес сайта';
++            }})()"#,json!(rect(l.shell)),json!(rect(page))))?;
++        } else {
++            self.shell_js("if(document.getElementById('qa-blank')){document.getElementById('qa-blank').remove();document.getElementById('chrome').removeAttribute('style');document.getElementById('library').removeAttribute('style')}")?;
++        }
++        let mut shell = if blank { l.appearance().0 } else { l.shell };
+         if manager {
+             shell = l.appearance().0;
+             let rect = |b: rustle_core::Bounds| [b.x, b.y, b.width, b.height];
+@@ -1077,7 +1099,7 @@
+             return Ok(());
+         }
+         let t = &self.tabs[self.current()];
+-        let view = self.content();
++        let view = t.view.as_ref();
+         let snapshot = PageUi {
+             id: t.id,
+             url: if t.url() == ABOUT {
+@@ -1086,8 +1108,8 @@
+                 t.url().to_owned()
+             },
+             title: t.title().to_owned(),
+-            back: view.can_go_back()?,
+-            forward: view.can_go_forward()?,
++            back: view.is_some_and(|v| v.can_go_back().unwrap_or(false)),
++            forward: view.is_some_and(|v| v.can_go_forward().unwrap_or(false)),
+         };
+         if self.last_page.as_ref() == Some(&snapshot) {
+             return Ok(());
+@@ -1852,7 +1874,11 @@
+         } else {
+             false
+         };
+-        if !reused {
++        let deferred = self.tabs[index].url() == ABOUT
++            && self.tabs[index].view.is_none()
++            && !self.tabs[index].private
++            && self.tabs[index].manager.is_none();
++        if !reused && !deferred {
+             self.load(id)?;
+         }
+         if self.active != id {
+@@ -1911,7 +1937,7 @@
+                     None
+                 };
+                 self.opening_start = None;
+-                if needs_start_frame && self.tabs[i].url() == ABOUT {
++                if needs_start_frame && !deferred && self.tabs[i].url() == ABOUT {
+                     self.wait_for_start(backdrop);
+                 }
+             }
+@@ -2182,7 +2208,9 @@
+     }
+     fn focus_content(&self) -> AppResult<()> {
+         if self.accept_focus {
+-            if self.tabs[self.current()].manager.is_some() {
++            if self.tabs[self.current()].manager.is_some()
++                || self.tabs[self.current()].view.is_none()
++            {
+                 self.shell.focus()?
+             } else {
+                 self.content().focus()?
+@@ -2395,6 +2423,12 @@
+         self.ai_navigation();
+         self.tabs[i].history_skip_load = false;
+         self.tabs[i].history_pending = None;
++        if self.tabs[i].view.is_none() && backend::is_network(u.as_str()) {
++            self.tabs[i].state.url = Some(u.to_string());
++            self.load(self.active)?;
++            self.resize()?;
++            return self.focus_content();
++        }
+         self.tabs[i].files.borrow_mut().grant(&u);
+         self.content().load_url(u.as_str())?;
+         self.focus_content()?;
+@@ -2560,6 +2594,7 @@
+             "ready" => {
+                 if !self.shell_ready {
+                     self.shell_ready = true;
++                    self.resize()?;
+                     if !self.config.start_page.eva {
+                         self.shell_skin()?;
+                     }

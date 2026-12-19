@@ -1,0 +1,66 @@
+--- a/crates/rustle/src/app.rs
++++ b/crates/rustle/src/app.rs
+@@ -238,6 +238,7 @@
+     palette_serial: u64,
+     palette_focus: Option<PaletteFocus>,
+     permission_authority: RefCell<site_permissions::Authority>,
++    refresh_queued: std::cell::Cell<bool>,
+     published_permissions: RefCell<Option<site_permissions::Snapshot>>,
+     split: RefCell<Option<crate::split_view::Pair>>,
+     split_published: RefCell<Option<crate::split_view::LayoutState>>,
+@@ -646,6 +647,7 @@
+             palette_serial: 0,
+             palette_focus: None,
+             permission_authority: Default::default(),
++            refresh_queued: Default::default(),
+             published_permissions: Default::default(),
+             split: Default::default(),
+             split_published: Default::default(),
+@@ -1260,7 +1262,18 @@
+         };
+         crate::native_ui::recent_pages(self.proxy.instance(), visits);
+     }
++    // Defer only passive notifications. Selection, permission changes and
++    // commands still synchronously publish the freshest possible snapshot.
++    fn queue_tabs_refresh(&self) -> AppResult<()> {
++        if !self.refresh_queued.replace(true) && self.proxy.send_event(Message::FlushTabs).is_err()
++        {
++            self.refresh_queued.set(false);
++            self.tabs_ui()?;
++        }
++        Ok(())
++    }
+     fn tabs_ui(&self) -> AppResult<()> {
++        self.refresh_queued.set(false);
+         let current = &self.tabs[self.current()];
+         let site=current.prefs_host.as_ref().filter(|_|!current.private).map(|domain|json!({"host":domain,"zoom":f64::from(current.prefs.zoom_percent)/100.,"keepLoaded":current.prefs.keep_loaded}));
+         let entries = self
+@@ -3223,7 +3236,7 @@
+                 self.page()?;
+                 self.library_rows()?;
+             }
+-            self.tabs_ui()?;
++            self.queue_tabs_refresh()?;
+         }
+         Ok(())
+     }
+@@ -3448,7 +3461,8 @@
+             }
+             // The native callbacks already applied one owning window's journal
+             // rules. A background/completed renderer need not still be active.
+-            Message::DownloadChanged if !self.in_private() => self.tabs_ui()?,
++            Message::DownloadChanged if !self.in_private() => self.queue_tabs_refresh()?,
++            Message::FlushTabs if self.refresh_queued.get() => self.tabs_ui()?,
+             #[cfg(target_os = "macos")]
+             Message::CaptureStopped(receipt) => self.site_capture_completed(*receipt)?,
+             Message::FindResult(k, n, s)
+--- a/crates/rustle/src/main.rs
++++ b/crates/rustle/src/main.rs
+@@ -92,6 +92,7 @@
+     StartChecked(Instant, bool),
+     Title(ViewKey),
+     DownloadChanged,
++    FlushTabs,
+     #[cfg(target_os = "macos")]
+     CaptureStopped(u64),
+     FindResult(ViewKey, u64, String),
