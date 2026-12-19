@@ -204,6 +204,8 @@ fn frame_color(window: &Window, config: &Config) {
 }
 
 pub struct App {
+    #[cfg(target_os = "windows")]
+    caption: (bool, bool),
     #[cfg(target_os = "macos")]
     fullscreen: bool,
     #[cfg(target_os = "macos")]
@@ -291,23 +293,32 @@ fn host(url: &str) -> Option<String> {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NewWindowWire {
+struct WindowWire {
     v: u8,
-    action: NewWindowAction,
+    action: WindowAction,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum NewWindowAction {
-    NewWindow,
+enum WindowAction {
+    #[serde(rename = "newWindow")]
+    New,
+    #[serde(rename = "dragWindow")]
+    Drag,
+    #[serde(rename = "zoomWindow")]
+    Zoom,
+    #[serde(rename = "minimizeWindow")]
+    Minimize,
+    #[serde(rename = "closeWindow")]
+    Close,
 }
 
 fn new_window_request(body: &str) -> bool {
     matches!(
         serde_json::from_str(body),
-        Ok(NewWindowWire {
+        Ok(WindowWire {
             v: 1,
-            action: NewWindowAction::NewWindow
+            action: WindowAction::New
         })
     )
 }
@@ -701,6 +712,8 @@ impl App {
             groups: Groups::new(groups.rows, groups.next_id.max(next_group)),
             #[cfg(target_os = "macos")]
             fullscreen: window.fullscreen().is_some(),
+            #[cfg(target_os = "windows")]
+            caption: (false, false),
             #[cfg(target_os = "macos")]
             drag_origin: None,
             #[cfg(target_os = "linux")]
@@ -878,7 +891,25 @@ impl App {
     pub fn system_theme_changed(&self) {
         frame_color(&self.window, &self.config);
     }
+    #[cfg(target_os = "windows")]
+    fn sync_caption(&mut self) -> bool {
+        let before = self.caption;
+        if self.shell_ready {
+            self.caption = (
+                crate::native_ui::integrate_caption(
+                    &self.window,
+                    self.config.placement == TabPlacement::Top,
+                ),
+                self.window.is_maximized(),
+            );
+        }
+        before != self.caption
+    }
     pub fn window_resized(&mut self) -> AppResult<()> {
+        #[cfg(target_os = "windows")]
+        if self.sync_caption() {
+            self.tabs_ui()?;
+        }
         self.resize()?;
         #[cfg(target_os = "macos")]
         {
@@ -1448,6 +1479,11 @@ impl App {
                        "activePrivate":current.private,"privateAvailable":self.private_available,
                        "hasWallpaper":self.has_wallpaper && !current.private,
                        "startPage":self.config.start_page.to_json()});
+        #[cfg(target_os = "windows")]
+        {
+            msg["windowsCaption"] = json!(self.caption.0);
+            msg["maximized"] = json!(self.caption.1);
+        }
         let groups = self.groups.current(current.private)
             .map(|g| json!({"id":g.id.to_string(),"name":g.name,"color":g.color,"collapsed":g.collapsed}))
             .collect::<Vec<_>>();
@@ -2303,6 +2339,8 @@ impl App {
                 self.shell.focus()?;
             }
         }
+        #[cfg(target_os = "windows")]
+        self.sync_caption();
         self.resize()?;
         self.tabs_ui()
     }
@@ -2731,6 +2769,8 @@ impl App {
             "ready" => {
                 if !self.shell_ready {
                     self.shell_ready = true;
+                    #[cfg(target_os = "windows")]
+                    self.sync_caption();
                     if !self.config.start_page.eva {
                         self.shell_skin()?;
                     }
@@ -2870,6 +2910,25 @@ impl App {
             #[cfg(target_os = "macos")]
             "zoomWindow" if self.window_controls() => {
                 self.window.set_maximized(!self.window.is_maximized())
+            }
+            #[cfg(target_os = "windows")]
+            "dragWindow" | "zoomWindow" | "minimizeWindow" | "closeWindow"
+                if self.caption.0
+                    && self.config.placement == TabPlacement::Top
+                    && self.window.fullscreen().is_none() =>
+            {
+                let Ok(WindowWire { v: 1, action }) = serde_json::from_str(body) else {
+                    return Ok(());
+                };
+                match action {
+                    WindowAction::Drag => {
+                        crate::native_ui::drag_if_pressed(&self.window);
+                    }
+                    WindowAction::Zoom => self.window.set_maximized(!self.window.is_maximized()),
+                    WindowAction::Minimize => self.window.set_minimized(true),
+                    WindowAction::Close => crate::native_ui::close_from_caption(&self.window)?,
+                    _ => {}
+                }
             }
             "placement" => self.set_placement(value)?,
             "startPageSettings" => self.set_start_page(&obj)?,
@@ -3714,6 +3773,15 @@ fn apply_blocker(blocker: &Blocker, cfg: &Config, view: &mut WryView) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn caption_commands_have_no_window_or_url_parameter() {
+        for action in ["closeWindow", "minimizeWindow", "zoomWindow", "dragWindow"] {
+            let mut request = serde_json::json!({"v":1,"action":action});
+            assert!(serde_json::from_value::<super::WindowWire>(request.clone()).is_ok());
+            request["windowId"] = serde_json::json!("2");
+            assert!(serde_json::from_value::<super::WindowWire>(request).is_err());
+        }
+    }
     #[test]
     fn window_command_is_shell_v1_without_targets_or_extra_fields() {
         use super::new_window_request;

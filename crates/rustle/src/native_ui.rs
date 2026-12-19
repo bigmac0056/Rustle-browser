@@ -858,6 +858,71 @@ pub fn wire_webview_accelerators(
     Ok(())
 }
 
+/// Keep the Win32 menu, resize frame, system commands and taskbar title.
+/// Tao may rewrite window styles when maximizing or restoring the window.
+#[cfg(target_os = "windows")]
+pub(crate) fn integrate_caption(window: &Window, top: bool) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if window.fullscreen().is_some() {
+        return false;
+    }
+    let hwnd = window.hwnd() as _;
+    // SAFETY: the live top-level HWND belongs to this UI thread. Only caption
+    // style bits change. Never reposition, activate or reorder another window.
+    unsafe {
+        let old = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if old == 0 {
+            return false;
+        }
+        let new = if top {
+            old & !WS_CAPTION
+        } else {
+            old | WS_CAPTION
+        };
+        if old != new {
+            if SetWindowLongW(hwnd, GWL_STYLE, new as i32) == 0 {
+                return false;
+            }
+            if SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            ) == 0
+            {
+                SetWindowLongW(hwnd, GWL_STYLE, old as i32);
+                return old & WS_CAPTION == 0;
+            }
+        }
+        top
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn close_from_caption(window: &Window) -> std::io::Result<()> {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    // SAFETY: post a parameterless request to our own window. The regular
+    // CloseRequested handler persists the session and may veto the close.
+    if unsafe { PostMessageW(window.hwnd() as _, WM_CLOSE, 0, 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn drag_if_pressed(window: &Window) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // SAFETY: no pointers, only check whether the initiating press is still held.
+    palette_window_active(window)
+        && unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 }
+        && window.drag_window().is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

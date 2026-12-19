@@ -280,6 +280,23 @@ impl Smoke {
                         ),
                     ] {
                         let proxy = self.proxy.clone();
+                        #[cfg(target_os = "windows")]
+                        let caption_probe;
+                        #[cfg(target_os = "windows")]
+                        let js = if surface == Surface::Shell {
+                            caption_probe = format!("({js}) && (() => {{
+                                const topBar = document.body.dataset.placement === 'top';
+                                const controls = document.getElementById('windows-caption');
+                                if (!topBar) return controls.hidden;
+                                const r = controls.getBoundingClientRect();
+                                return !controls.hidden && r.width >= 90 && r.right <= innerWidth &&
+                                    r.left >= document.getElementById('newTab').getBoundingClientRect().right &&
+                                    r.top >= 0 && r.bottom <= innerHeight;
+                            }})()");
+                            caption_probe.as_str()
+                        } else {
+                            js
+                        };
                         view.evaluate_script_with_callback(js, move |v| {
                             let _ = proxy.send_event(Message::Observed {
                                 round: 2,

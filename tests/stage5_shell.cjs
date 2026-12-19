@@ -2326,3 +2326,38 @@ test('manager and system popup keep toolbar, reject stale choice and use selecte
   ui.tabChoice(popup.serial-1,0);assert.equal(last(),popup);
   ui.tabChoice(popup.serial,0);assert.deepEqual(last(),{v:1,action:'setTabPinned',id:'2',pinned:true});
 });
+
+test('Windows caption follows top layout, uses untargeted commands and restores the maximized window',()=>{
+  const {ui,by,click,last,messages}=setup();
+  const show = fields => ui.tabs(snapshot('1',[{id:'1',title:'A'}],fields));
+  show({windowsCaption:true,maximized:true});
+  assert.equal(by('windows-caption').hidden,false);
+  assert.equal(by('win-zoom').title,'Восстановить');
+  for(const [id,action] of [['win-min','minimizeWindow'],['win-zoom','zoomWindow'],['win-close','closeWindow']]){
+    click(id);
+    assert.deepEqual(last(),{v:1,action});
+  }
+  const tab=by('tabsrow');
+  tab.onpointerdown({target:tab,button:0,pointerId:7,screenX:10,screenY:10});
+  tab.onpointermove({pointerId:7,screenX:14,screenY:12});
+  assert.deepEqual(last(),{v:1,action:'dragWindow'});
+  show({windowsCaption:true,placement:'right'});
+  assert.equal(by('windows-caption').hidden,true);
+  const n=messages.length;
+  click('win-close');
+  assert.equal(messages.length,n);
+});
+test('tab shape survives a theme change and falls back for old preferences',()=>{
+  const {ui,click,document,last}=setup();
+  click('shape-round');
+  assert.equal(last().toolbar.tabShape,'round');
+  click('theme-dark');
+  assert.equal(last().toolbar.tabShape,'round');
+  const saved=last().toolbar;
+  click('shape-straight');
+  assert.equal(document.body.dataset.tabShape,'straight');
+  ui.preferences(saved);
+  assert.equal(document.body.dataset.tabShape,'round');
+  ui.preferences({...saved,tabShape:undefined});
+  assert.equal(document.body.dataset.tabShape,'theme');
+});

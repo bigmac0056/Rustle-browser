@@ -482,7 +482,13 @@ pub fn toolbar_preferences(value: &Value) -> Option<Value> {
     let accent = value["accent"]
         .as_str()
         .filter(|v| matches!(*v, "pine" | "slate" | "copper"))?;
-    Some(json!({"theme":theme,"density":density,"accent":accent,"order":order,"hidden":hidden}))
+    let shape = value["tabShape"]
+        .as_str()
+        .filter(|v| matches!(*v, "round" | "straight"))
+        .unwrap_or("theme");
+    Some(
+        json!({"theme":theme,"tabShape":shape,"density":density,"accent":accent,"order":order,"hidden":hidden}),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2884,6 +2890,14 @@ mod tests {
         assert_eq!(saved["hidden"]["ai"], true);
         assert!(saved["hidden"].get("unknown").is_none());
         assert_eq!(saved["order"], input["order"]);
+        assert_eq!(saved["tabShape"], "theme");
+        for shape in ["round", "straight", "theme", "invalid"] {
+            input["tabShape"] = json!(shape);
+            assert_eq!(
+                toolbar_preferences(&input).unwrap()["tabShape"],
+                if shape == "invalid" { "theme" } else { shape }
+            );
+        }
         input["order"][1] = json!("ai");
         assert!(toolbar_preferences(&input).is_none());
     }

@@ -1816,6 +1816,23 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
  #library[data-page=true] .lib-open {display:flex;gap:3px;align-items:start}
  #library[data-page=true] .library-top h1 {display:none}
 }
+
+body[data-tab-shape="round"] #tabsrow .tab { border-radius:999px; }
+body[data-tab-shape="straight"] #tabsrow .tab { border-radius:2px; }
+#windows-caption { display:flex; flex:none; align-items:center; margin-left:4px; }
+#windows-caption[hidden] { display:none; }
+#windows-caption button {
+  display:grid; place-items:center; width:42px; height:var(--tab-h);
+  background:transparent; color:inherit; border:0; border-radius:var(--radius-xs);
+}
+#windows-caption button:hover { background:var(--glass-tab-hover); }
+#windows-caption #win-close:hover { background:#c42b1c; color:white; }
+body[data-win-caption="true"] #tabactions { padding-left:36px; }
+@media (max-width:660px) {
+  #windows-caption button { width:30px; }
+  body[data-win-caption="true"] #tabactions { padding-left:16px; }
+  body[data-win-caption="true"] #space-active-label { display:none; }
+}
 </style>
 <style id="glass-style"></style>
 <style id="split-geometry-style"></style>
@@ -1945,6 +1962,11 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
         <option value="bottom">Снизу</option>
       </select>
     </div>
+    <div id="windows-caption" hidden role="group" aria-label="Окно">
+      <button id="win-min" title="Свернуть" aria-label="Свернуть"><svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+      <button id="win-zoom" title="Развернуть" aria-label="Развернуть"><svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path id="win-zoom-icon" d="M3 3h10v10H3z"/></svg></button>
+      <button id="win-close" title="Закрыть окно" aria-label="Закрыть окно"><svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13"/></svg></button>
+    </div>
   </div>
 </main>
 <div id="split-gutter" role="separator" aria-label="Размер левой области"
@@ -1995,6 +2017,14 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
       <div class="seg" role="group" aria-label="Плотность">
         <button type="button" id="density-comfortable" aria-pressed="true">Обычная</button>
         <button type="button" id="density-compact" aria-pressed="false">Компакт</button>
+      </div>
+    </div>
+    <div class="cust-group">
+      <span class="cust-label">Форма вкладок</span>
+      <div class="seg" role="group" aria-label="Форма вкладок">
+        <button type="button" id="shape-theme" aria-pressed="true">Как в теме</button>
+        <button type="button" id="shape-round" aria-pressed="false">Скруглённые</button>
+        <button type="button" id="shape-straight" aria-pressed="false">Прямые</button>
       </div>
     </div>
     <div class="cust-group">
@@ -2294,6 +2324,7 @@ let activePrivate = false;
 // UI Customization state
 const themes = new Set(['system', 'dark', 'light']);
 const accents = new Set(['copper', 'pine', 'slate']);
+const tabShapes = ['theme','round','straight'];
 const densities = new Set(['comfortable', 'compact']);
 const toolKeys = ['shield', 'library', 'downloads', 'ai', 'site'];
 const slotMap = {
@@ -2304,6 +2335,7 @@ const slotMap = {
   ai: 'slot-ai',
 };
 let prefs = {
+  tabShape: 'theme',
   theme: 'system',
   accent: 'pine',
   density: 'comfortable',
@@ -2330,7 +2362,8 @@ function preferences(parsed) {
   if (!parsed || !themes.has(parsed.theme) || !accents.has(parsed.accent) ||
       !densities.has(parsed.density) || !Array.isArray(parsed.order) ||
       parsed.order.length !== toolKeys.length || !toolKeys.every(k => parsed.order.includes(k))) return;
-  prefs = {theme:parsed.theme, accent:parsed.accent, density:parsed.density, order:parsed.order.slice(), hidden:{}};
+  prefs = {tabShape:tabShapes.includes(parsed.tabShape) ? parsed.tabShape : 'theme',
+    theme:parsed.theme, accent:parsed.accent, density:parsed.density, order:parsed.order.slice(), hidden:{}};
   for (const key of toolKeys) prefs.hidden[key] = parsed.hidden?.[key] === true;
   applyPrefs();
 }
@@ -2341,6 +2374,8 @@ function applyPrefs() {
   document.body.dataset.theme = prefs.theme;
   document.body.dataset.accent = prefs.accent;
   document.body.dataset.density = prefs.density;
+  document.body.dataset.tabShape = prefs.tabShape;
+  for (const shape of tabShapes) el('shape-' + shape).setAttribute('aria-pressed', String(shape === prefs.tabShape));
   syncTheme();
   for (const a of accents) el('accent-' + a)?.setAttribute('aria-pressed', String(prefs.accent === a));
   for (const d of densities) el('density-' + d)?.setAttribute('aria-pressed', String(prefs.density === d));
@@ -2847,6 +2882,14 @@ for (const t of themes) {
     prefs.theme = t;
     applyPrefs();
     updateStartPage({skin:'porcelain', eva:false, toolbar:prefs});
+  };
+}
+for (const shape of tabShapes) {
+  el('shape-' + shape).onclick = () => {
+    if (activePrivate) return;
+    prefs.tabShape = shape;
+    applyPrefs();
+    savePrefs();
   };
 }
 for (const a of accents) {
@@ -5012,9 +5055,13 @@ function updateTab(node, tab) {
 }
 const tabRow = el('tabsrow');
 let dragStart = null;
+const winCaption = el('windows-caption');
+for (const [id,action] of [['win-min','minimizeWindow'],['win-zoom','zoomWindow'],['win-close','closeWindow']]) {
+  el(id).onclick = () => { if (!winCaption.hidden) send(action); };
+}
 tabRow.onpointerdown = event => {
   dragStart = null;
-  if (document.body.dataset.windowControls !== 'true' || event.button !== 0 || event.ctrlKey) return;
+  if ((winCaption.hidden && document.body.dataset.windowControls !== 'true') || event.button !== 0 || event.ctrlKey) return;
   if (!['tabsrow','tabstrip','tabactions'].includes(event.target.id)) return;
   tabRow.setPointerCapture(event.pointerId);
   dragStart = {x:event.screenX, y:event.screenY, id:event.pointerId};
@@ -5025,14 +5072,19 @@ tabRow.onpointerup = tabRow.onpointercancel = tabRow.onlostpointercapture = even
 tabRow.onpointermove = event => {
   if (!dragStart || event.pointerId !== dragStart.id || !tabRow.hasPointerCapture(event.pointerId)) return;
   const dx = event.screenX - dragStart.x, dy = event.screenY - dragStart.y;
-  if (Math.abs(dx) + Math.abs(dy) >= 3) send('dragWindow', {dx,dy});
+  if (Math.abs(dx) + Math.abs(dy) < 3) return;
+  if (!winCaption.hidden) {
+    dragStart = null;
+    tabRow.releasePointerCapture(event.pointerId);
+    send('dragWindow');
+  } else send('dragWindow', {dx,dy});
 };
 tabRow.onmousedown = event => {
-  if (document.body.dataset.windowControls !== 'true' || event.button !== 0 || event.ctrlKey) return;
+  if ((winCaption.hidden && document.body.dataset.windowControls !== 'true') || event.button !== 0 || event.ctrlKey) return;
   if (!['tabsrow','tabstrip','tabactions'].includes(event.target.id)) return;
   event.preventDefault();
   if (event.detail === 2) dragStart = null;
-  send(event.detail === 2 ? 'zoomWindow' : 'dragWindow');
+  if (winCaption.hidden || event.detail === 2) send(event.detail === 2 ? 'zoomWindow' : 'dragWindow');
 };
 function renderTabs(state) {
   if (!state || state.v !== 1 || !Array.isArray(state.tabs) || !placements.has(state.placement)) return;
@@ -5083,6 +5135,12 @@ function renderTabs(state) {
   if (splitModel && !usableSplit()) retireSplit();
   else if (reoriented) endSplitDrag(false);
   document.body.dataset.placement = state.placement;
+  winCaption.hidden = state.placement !== 'top' || state.windowsCaption !== true;
+  document.body.dataset.winCaption = String(!winCaption.hidden);
+  const zoomLabel = state.maximized ? 'Восстановить' : 'Развернуть';
+  el('win-zoom').title = zoomLabel;
+  el('win-zoom').setAttribute('aria-label', zoomLabel);
+  el('win-zoom-icon').setAttribute('d', state.maximized ? 'M3 5h8v8H3zM5 5V3h8v8h-2' : 'M3 3h10v10H3z');
   document.body.dataset.windowControls = String(state.placement === 'top' && state.windowControls === true);
   el('placement').value = state.placement;
   syncPlacementButtons(state.placement);
@@ -5180,6 +5238,7 @@ function renderTabs(state) {
   el('pal-customize').disabled = activePrivate;
   el('theme-classic').disabled = activePrivate;
   el('theme-eva').disabled = activePrivate;
+  for (const shape of tabShapes) el('shape-' + shape).disabled = activePrivate;
   for (const skin of customSkins) el('theme-' + skin).disabled = activePrivate;
   el('sp-wall-custom').hidden = activePrivate || state.hasWallpaper !== true;
   el('newPrivateTab').disabled = state.privateAvailable === false;

@@ -54,7 +54,12 @@ impl Probe {
     }
     pub fn handle(&mut self, msg: &Message, app: &mut App) -> AppResult<bool> {
         if self.since.elapsed() > Duration::from_secs(20) {
-            return Err(format!("navigation smoke timed out at {}", self.step).into());
+            return Err(format!(
+                "navigation smoke timed out at {}, downloads {:?}",
+                self.step,
+                app.downloads.borrow().summary()
+            )
+            .into());
         }
         let fixture_url = |path: &str| format!("{}{path}", self.base);
         if matches!(msg, Message::Tick) && app.shell_ready {
@@ -120,6 +125,12 @@ impl Probe {
                         .matches_file(&fixture_url(path), bytes)
                     {
                         if self.step == 14 {
+                            // WebView2 may suppress successive script-triggered downloads.
+                            // Exercise the second attachment through the address bar route,
+                            // retaining the exact filename collision and byte checks.
+                            #[cfg(target_os = "windows")]
+                            app.navigate(&fixture_url("/download/two/fixture.txt"))?;
+                            #[cfg(not(target_os = "windows"))]
                             app.content().evaluate_script(
                                 "document.querySelector('#download-two').click()",
                             )?;
