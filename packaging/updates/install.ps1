@@ -29,5 +29,17 @@ try {
     Remove-Item -LiteralPath $backup
     Remove-Item -LiteralPath $env:RUSTLE_ASSET
 } finally {
-    if (!(Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+    # WebView2 child processes can briefly retain LevelDB logs after the smoke exits.
+    if (!(Test-Path -LiteralPath $backup)) {
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            if (!(Test-Path -LiteralPath $tmp)) { break }
+            try {
+                Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($attempt -eq 29) { throw }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
 }
