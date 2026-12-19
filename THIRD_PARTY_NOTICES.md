@@ -85,7 +85,7 @@ The CC BY-SA 3.0 license also applies to the modified Tokyo photograph.
 | [fxhash 0.2.1](https://crates.io/crates/fxhash/0.2.1) | `Apache-2.0/MIT` | See upstream crate |
 | [getrandom 0.2.17](https://crates.io/crates/getrandom/0.2.17) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-478d530cbce79fc1), [LICENSE-APACHE](#notice-e7330bf53074b4a9) |
 | [hashbrown 0.16.1](https://crates.io/crates/hashbrown/0.16.1) | `MIT OR Apache-2.0` | [LICENSE-APACHE](#notice-954f335b8baf5e1a), [LICENSE-MIT](#notice-ae9791f02f2bbe0c) |
-| [hashlink 0.11.1](https://crates.io/crates/hashlink/0.11.1) | `MIT OR Apache-2.0` | [LICENSE-APACHE](#notice-7e1b38c60796dd99), [LICENSE-MIT](#notice-e915669a595b11a2) |
+| [hashlink 0.12.3](https://crates.io/crates/hashlink/0.12.3) | `MIT OR Apache-2.0` | [LICENSE-APACHE](#notice-7e1b38c60796dd99), [LICENSE-MIT](#notice-e915669a595b11a2) |
 | [html5ever 0.35.0](https://crates.io/crates/html5ever/0.35.0) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-35af0fd883383c93), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
 | [http 1.6.0](https://crates.io/crates/http/1.6.0) | `MIT OR Apache-2.0` | [LICENSE-APACHE](#notice-881c9fe2d29b216a), [LICENSE-MIT](#notice-f47894ff9c86dc7e) |
 | [httparse 1.10.1](https://crates.io/crates/httparse/1.10.1) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-8502803cebb30a72), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
@@ -106,7 +106,7 @@ The CC BY-SA 3.0 license also applies to the modified Tokyo photograph.
 | [keyboard-types 0.8.3](https://crates.io/crates/keyboard-types/0.8.3) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-31dbbab009f1b2e5), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
 | [keyring 3.6.3](https://crates.io/crates/keyring/3.6.3) | `MIT OR Apache-2.0` | [LICENSE-APACHE](#notice-6205fe4502daf35e), [LICENSE-MIT](#notice-b5e6923cd7c0e4a4) |
 | [libc 0.2.191](https://crates.io/crates/libc/0.2.191) | `MIT OR Apache-2.0` | [LICENSE-APACHE](#notice-85ad950cce8752f7), [LICENSE-MIT](#notice-c96302294382bf16) |
-| [libsqlite3-sys 0.37.0](https://crates.io/crates/libsqlite3-sys/0.37.0) | `MIT` | [LICENSE](#notice-6061b8ea5b16d94a) |
+| [libsqlite3-sys 0.39.1](https://crates.io/crates/libsqlite3-sys/0.39.1) | `MIT` | [LICENSE](#notice-6061b8ea5b16d94a) |
 | [litemap 0.8.3](https://crates.io/crates/litemap/0.8.3) | `Unicode-3.0` | [LICENSE](#notice-cde87abe221f413f) |
 | [lock_api 0.4.14](https://crates.io/crates/lock_api/0.4.14) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-8d1f81ea4e87111d), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
 | [log 0.4.35](https://crates.io/crates/log/0.4.35) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-14435fbcd271e278), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
@@ -160,7 +160,7 @@ The CC BY-SA 3.0 license also applies to the modified Tokyo photograph.
 | [ring 0.17.14](https://crates.io/crates/ring/0.17.14) | `Apache-2.0 AND ISC` | [LICENSE-other-bits](#notice-07414b6c33f30acf), [LICENSE-BoringSSL](#notice-473867fcf89f7595), [LICENSE](#notice-edb9c6dbff4676b9) |
 | [rpassword 7.3.1](https://crates.io/crates/rpassword/7.3.1) | `Apache-2.0` | [LICENSE-APACHE](#notice-4bf96504d6e83ce5) |
 | [rtoolbox 0.0.6](https://crates.io/crates/rtoolbox/0.0.6) | `Apache-2.0` | [LICENSE-APACHE](#notice-4bf96504d6e83ce5) |
-| [rusqlite 0.39.0](https://crates.io/crates/rusqlite/0.39.0) | `MIT` | [LICENSE](#notice-6061b8ea5b16d94a) |
+| [rusqlite 0.41.0](https://crates.io/crates/rusqlite/0.41.0) | `MIT` | [LICENSE](#notice-6061b8ea5b16d94a) |
 | [rustc-hash 2.1.5](https://crates.io/crates/rustc-hash/2.1.5) | `Apache-2.0 OR MIT` | [LICENSE-MIT](#notice-30fefc3a7d6a0041), [LICENSE-APACHE](#notice-85ad950cce8752f7) |
 | [rustc_version 0.4.1](https://crates.io/crates/rustc_version/0.4.1) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-8d1f81ea4e87111d), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
 | [rustls 0.23.49](https://crates.io/crates/rustls/0.23.49) | `Apache-2.0 OR ISC OR MIT` | [LICENSE-APACHE](#notice-954f335b8baf5e1a), [LICENSE-MIT](#notice-a3320aa8d192a02c), [LICENSE-ISC](#notice-af6da3f3f6b4929e) |
@@ -206,7 +206,7 @@ The CC BY-SA 3.0 license also applies to the modified Tokyo photograph.
 | [untrusted 0.9.0](https://crates.io/crates/untrusted/0.9.0) | `ISC` | [LICENSE.txt](#notice-a1fff344297822d3) |
 | [ureq 3.3.0](https://crates.io/crates/ureq/3.3.0) | `MIT OR Apache-2.0` | [LICENSE-APACHE](#notice-283ea6cc2997a1a7), [LICENSE-MIT](#notice-299aa079a48535e7) |
 | [ureq-proto 0.6.5](https://crates.io/crates/ureq-proto/0.6.5) | `MIT OR Apache-2.0` | [LICENSE-APACHE.txt](#notice-283ea6cc2997a1a7), [LICENSE-MIT.txt](#notice-bdcf37a4554aff64) |
-| [url 2.5.7](https://crates.io/crates/url/2.5.7) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-7a8093fb4a93f23e), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
+| [url 2.5.9](https://crates.io/crates/url/2.5.9) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-7a8093fb4a93f23e), [LICENSE-APACHE](#notice-954f335b8baf5e1a) |
 | [utf-8 0.7.6](https://crates.io/crates/utf-8/0.7.6) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-30fefc3a7d6a0041), [LICENSE-APACHE](#notice-85ad950cce8752f7) |
 | [utf8-zero 0.8.1](https://crates.io/crates/utf8-zero/0.8.1) | `MIT OR Apache-2.0` | [LICENSE-MIT](#notice-30fefc3a7d6a0041), [LICENSE-APACHE](#notice-85ad950cce8752f7) |
 | [utf8_iter 1.1.0](https://crates.io/crates/utf8_iter/1.1.0) | `Apache-2.0 OR MIT` | [LICENSE-APACHE](#notice-283ea6cc2997a1a7), [COPYRIGHT](#notice-76c0e37c107dd35a), [LICENSE-MIT](#notice-7dc2f64024477c92) |
