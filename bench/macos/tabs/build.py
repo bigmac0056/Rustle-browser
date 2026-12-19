@@ -47,15 +47,16 @@ edit(
     """    if !matches!(args.as_slice(),[a,_] if a=="--release-smoke"){return Err("isolated profile required".into())}
     let release_state = match args.as_slice()""",
 )
+# Keep the isolated directory validation but let the perf driver own the replay.
 edit(
     "main.rs",
-    "        if release_test {\n            app.check_release_smoke()?;\n        }",
-    "",
+    '[a,_] if a=="--release-smoke" => (true,None),',
+    '[a,_] if a=="--release-smoke" => (false,None),',
 )
 edit(
     "main.rs",
-    "let mut smoke = smoke_mode.then",
-    "let mut smoke = (smoke_mode && !release_test).then",
+    "        if release_test {\n            app.check_release_smoke()?;",
+    "        if release_test && smoke_mode {\n            app.check_release_smoke()?;",
 )
 edit("main.rs", "    let mut wake =", "    let mut seq=0;\n    let mut wake =")
 edit(
