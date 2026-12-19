@@ -69,11 +69,25 @@ for place in top bottom left right; do
   run_gui "debug $place" 100 'PASS reload restores the start page' "$debug" --smoke "$place" || failed=1
 done
 fixture() {
-  python3 -u "$root/tests/stage${1}_fixture.py" --port 0 > "$t/fixture" 2>&1 &
+  # A previous stage's port can survive until the background shell opens
+  # its redirection. Require this child's own readiness record.
+  local log="$t/fixture-$1" prefix="RUSTLE_STAGE${1}_FIXTURE=" line
+  : > "$log"
+  python3 -u "$root/tests/stage${1}_fixture.py" --port 0 > "$log" 2>&1 &
   fixture_pid=$!
-  for _ in {1..100}; do grep -q '^RUSTLE_STAGE' "$t/fixture" && break; sleep .05; done
-  origin=$(sed -nE 's/^RUSTLE_STAGE[0-9]+_FIXTURE=(http:\/\/127\.0\.0\.1:[0-9]+)$/\1/p' "$t/fixture")
-  [[ $origin =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+  for _ in {1..100}; do
+    if line=$(grep -m1 "^$prefix" "$log"); then
+      origin=${line#"$prefix"}
+      if [[ $origin =~ ^http://127\.0\.0\.1:[0-9]+$ ]]; then
+        echo "PASS local fixture $1 ready"
+        return 0
+      fi
+    fi
+    kill -0 "$fixture_pid" 2>/dev/null || break
+    sleep .05
+  done
+  echo "FAIL local fixture $1 did not report a loopback origin" >&2
+  return 1
 }
 fixture 2
 run_gui 'debug navigation' 150 'PASS navigation smoke:' "$debug" --navigation-smoke "$origin" || failed=1
