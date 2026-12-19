@@ -1699,6 +1699,18 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
   .site-permission-row { grid-template-columns:minmax(0,1fr) auto; }
   .site-capture-stop { grid-column:1/-1; justify-self:start; }
 }
+@media(max-width:120px) {
+  #site-permissions-panel { padding:4px; }
+  #site-permissions-head { gap:4px; }
+  #site-permissions-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #site-permissions-close { flex:0 0 24px; }
+  #site-permissions-scroll { padding-inline:0; }
+  .site-permission-row { grid-template-columns:minmax(0,1fr); gap:2px; padding-inline:2px; font-size:11px; }
+  .site-permission-kind, .site-permission-capture, .site-permission-note, #site-permissions-feedback {
+    min-width:0; overflow-wrap:anywhere;
+  }
+  .site-capture-stop { max-width:100%; width:100%; justify-self:stretch; padding-inline:1px; font-size:9px; }
+}
 #tab-move-status, #group-error, #space-error, #browser-profile-error, #download-status {
   position:absolute; width:1px; height:1px; overflow:hidden;
   clip-path:inset(50%); white-space:nowrap;
