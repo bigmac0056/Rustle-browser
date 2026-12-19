@@ -41,7 +41,7 @@ grep -E '\(NEEDED\).*libgtk-3\.so' "$t/elf"
 if grep -Eq '\((RPATH|RUNPATH)\)' "$t/elf"; then echo 'Unexpected dynamic search path' >&2; exit 1; fi
 ldd "$exe" > "$t/libs"
 if grep -q 'not found' "$t/libs"; then echo 'Unresolved shared library' >&2; exit 1; fi
-if LC_ALL=C grep -aEq '/(Users|home)/[^/]+/(Desktop/|\.cargo/|.*rustle-source/)' "$exe"; then
+if LC_ALL=C grep -aEq '/Users/[^/]+/|/home/[^/]+/(Desktop/|\.cargo/|.*rustle-source/)' "$exe"; then
   echo 'Unexpected developer path in executable' >&2; exit 1
 fi
 echo 'PASS Arch package metadata, exact contents, ELF x86_64, GTK3/WebKitGTK 4.1 and link closure'

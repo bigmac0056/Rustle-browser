@@ -158,6 +158,7 @@ impl Probe {
         };
         if *step == usize::MAX && raw == "true" {
             if !self.pending_seen {
+                a.blocker.borrow_mut().refresh();
                 println!("PASS adblock: fresh pending shield reports preparation without count");
             }
             self.pending_seen = true;

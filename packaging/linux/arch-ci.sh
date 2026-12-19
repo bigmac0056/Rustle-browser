@@ -21,9 +21,9 @@ pkg-config --modversion gtk+-3.0 webkit2gtk-4.1 gstreamer-1.0
 useradd -m rustlebuild
 builder=(runuser -u rustlebuild -- env HOME=/home/rustlebuild RUSTUP_TOOLCHAIN=1.100.1 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2)
 "${builder[@]}" bash -euo pipefail -s -- "$mode" <<'BUILD'
-git -c safe.directory=/source clone --quiet --no-hardlinks /source /tmp/rustle-ci
+git -c safe.directory=/source clone --quiet --no-local /source /tmp/rustle-ci
 cd /tmp/rustle-ci
-# --no-hardlinks copies from the source Git repository without network access.
+# Use the local Git transport across UIDs, without accessing shared object files directly.
 test "$(git rev-parse HEAD)" = "$(git -c safe.directory=/source -C /source rev-parse HEAD)"
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy --no-self-update
 rustc -V; cargo -V

@@ -45,9 +45,18 @@ def exercise(executable):
         cwd.mkdir()
         runtime = Path(env['XDG_RUNTIME_DIR'])
         bus = base / 'qa-dbus'
-        def proc(*args):
+        def proc(*args, ready=None):
             child = sp.Popen(args, cwd=cwd, env=env, stdin=sp.DEVNULL,
-                             stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+                             stdout=sp.PIPE if ready is not None else sp.DEVNULL,
+                             stderr=sp.DEVNULL, start_new_session=True)
+            if ready is not None:
+                def observe():
+                    # Drain stdout without recording page data or forwarding logs.
+                    with child.stdout as stream:
+                        for line in stream:
+                            if line.strip() == b'Rustle: shell ready':
+                                ready.set()
+                threading.Thread(target=observe, daemon=True).start()
             def finish():
                 if child.poll() is None:
                     os.killpg(child.pid, signal.SIGTERM)
@@ -72,6 +81,16 @@ def exercise(executable):
         def run(*args, output=False):
             return sp.run(args, env=env, cwd=cwd, check=True, timeout=6, stdin=sp.DEVNULL,
                           stdout=sp.PIPE if output else sp.DEVNULL, stderr=sp.DEVNULL).stdout
+        # A headless seat has no hardware keyboard. Keep keyboard capability
+        # across wtype invocations, including during GTK initialization and
+        # the browser restart. ExitStack stops this idle device on exit.
+        keyboard = proc('wtype', '-s', '600000', '-k', 'F24')
+        def has_keyboard():
+            if keyboard.poll() is not None:
+                raise RuntimeError('headless keyboard disconnected')
+            seats = json.loads(run('swaymsg', '-r', '-t', 'get_seats', output=True))
+            return any(seat['capabilities'] & 2 for seat in seats)
+        until(has_keyboard, 'Wayland seat keyboard capability')
         def windows(n):
             yield n
             for child in n.get('nodes', []) + n.get('floating_nodes', []):
@@ -80,6 +99,8 @@ def exercise(executable):
             return any(n.get('pid') == app.pid and n.get('shell') == 'xdg_shell' and n.get('focused')
                        for n in windows(json.loads(run('swaymsg', '-r', '-t', 'get_tree', output=True))))
         def key(*parts):
+            if keyboard.poll() is not None:
+                raise RuntimeError('headless keyboard disconnected')
             run('wtype', *parts)
         def ctrl(k, shift=False):
             key('-M', 'ctrl', *(('-M', 'shift') if shift else ()), '-k', k,
@@ -101,10 +122,12 @@ def exercise(executable):
                 until(hit, 'focused ' + label)
             def go(url):
                 ctrl('l')
-                key('-d', '5', url)
+                # Allow GTK to dispatch the accelerator and focus the Shell.
+                time.sleep(.9)
+                key('-d', '20', url)
                 key('-k', 'Return')
             def navigate_cold():
-                # A mapped xdg_shell surface can precede live Shell IPC.
+                # The compositor may still be applying initial keyboard focus.
                 # Retry only the first synthetic navigation, and only until
                 # the fixture sees the real document GET. F8 remains a
                 # separate DOM/focus proof below.
@@ -123,7 +146,13 @@ def exercise(executable):
                         time.sleep(.1)
                 raise RuntimeError('cold Ctrl+L navigation produced no loopback document GET')
             def open_app():
-                app = proc(binary)
+                ready = threading.Event()
+                app = proc(binary, ready=ready)
+                def started():
+                    if app.poll() is not None:
+                        raise RuntimeError('browser exited before Shell initialization')
+                    return ready.is_set()
+                until(started, 'Shell ready', timeout=60)
                 until(lambda: focused(app), 'own focused native xdg_shell window')
                 return app
             def screenshot(app):
@@ -163,6 +192,7 @@ def exercise(executable):
             until(lambda: count('pasted'), 'native copy/paste and DOM contents')
             screenshot(app)
             ctrl('t')
+            time.sleep(.5)
             go(origin + 'second')
             page('second')
             ctrl('Tab')

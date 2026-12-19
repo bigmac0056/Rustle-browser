@@ -219,8 +219,11 @@ fn run(
     }
     publish(&current, &allow, &emit);
 
-    let mut refresh = true;
-    let mut next = Instant::now();
+    // The write replay explicitly requests its first refresh after observing
+    // pending UI. A cold GTK Shell can start after the fixture's first reply.
+    let mut refresh = !matches!(&source, Source::Fixture(url)
+        if url.path() == "/lists/one-good-then-fail.txt");
+    let mut next = Instant::now() + INTERVAL;
     loop {
         if refresh {
             refresh = false;

@@ -287,7 +287,8 @@ fn run() -> AppResult<()> {
     {
         use tao::platform::unix::EventLoopBuilderExtUnix;
         gtk::init().map_err(|_| "GTK 3 не смог подключиться к графической сессии.")?;
-        if allow_windows {
+        // Debug profiles must never activate an installed browser on the same bus.
+        if allow_windows && !cfg!(debug_assertions) {
             builder.with_app_id("io.github.bigmac0056.Rustle");
         }
     }
@@ -295,7 +296,7 @@ fn run() -> AppResult<()> {
     let event_loop = builder.build();
     #[cfg(target_os = "linux")]
     {
-        use gtk::prelude::ApplicationExt;
+        use gtk::prelude::{ApplicationExt, GtkApplicationExt, GtkWindowExt};
         use tao::platform::unix::EventLoopWindowTargetExtUnix;
         let app = event_loop.gtk_app();
         // Tao otherwise notices the remote registration only in run(), after
@@ -305,6 +306,13 @@ fn run() -> AppResult<()> {
         if app.is_remote() {
             app.activate();
             return Ok(());
+        }
+        if allow_windows && !cfg!(debug_assertions) {
+            app.connect_activate(|application| {
+                if let Some(window) = application.active_window() {
+                    window.present();
+                }
+            });
         }
     }
     let proxy = WindowProxy::profile(event_loop.create_proxy());

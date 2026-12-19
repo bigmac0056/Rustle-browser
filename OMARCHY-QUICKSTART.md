@@ -4,13 +4,13 @@
 
 ## Установить
 
-1. Распакуй архив в новую папку и сверь контрольные суммы по приложенному `SHA256SUMS`. Сумма не подтверждает авторство. Если в архиве нет проверенного `.pkg.tar.zst`, **не ставь DMG или чужой бинарник**: собери пакет в одноразовой Arch x86_64 по [инструкции для сборщика](packaging/linux/README.md) из восстановленного Git-дерева.
+1. Распакуй архив в новую папку и сверь контрольные суммы командой `sha256sum -c SHA256SUMS.txt`. Сумма не подтверждает авторство. Если в архиве нет проверенного `.pkg.tar.zst`, **не ставь DMG или чужой бинарник**: собери пакет в одноразовой Arch x86_64 по [инструкции для сборщика](packaging/linux/README.md) из восстановленного Git-дерева.
 2. Если пакет приложен, выполни **из папки с ним** (проверь фактическое имя файла):
 
    ```sh
-   pacman -Qip ./rustle-0.1.0-1-x86_64.pkg.tar.zst
-   pacman -Qlp ./rustle-0.1.0-1-x86_64.pkg.tar.zst
-   sudo pacman -U ./rustle-0.1.0-1-x86_64.pkg.tar.zst
+   pacman -Qip ./rustle-0.1.0-2-x86_64.pkg.tar.zst
+   pacman -Qlp ./rustle-0.1.0-2-x86_64.pkg.tar.zst
+   sudo pacman -U ./rustle-0.1.0-2-x86_64.pkg.tar.zst
    ```
 
 3. Обычный запуск: **Rustle** в меню приложений или `rustle` в терминале; рабочий каталог неважен. Браузер по умолчанию не меняется. Пакет не ставит сочетания клавиш и не меняет Hyprland/Waybar. Для первой проверки используй **тестовый профиль** ниже, а не обычные данные.
@@ -25,17 +25,18 @@ printf 'session=%s desktop=%s wayland=%s\n' "$XDG_SESSION_TYPE" "$XDG_CURRENT_DE
 command -v hyprctl >/dev/null && hyprctl version | head -n 1
 ```
 
-В текущем терминале создай личную песочницу **только для этого теста**. Нужна команда `dbus-run-session`: отдельная шина не даст QA запустить уже открытое обычное окно. Путь сокета Wayland и переменную XDG_RUNTIME_DIR оставь от своей сессии. Окна других программ не закрывай.
+В Bash создай отдельный профиль **только для этого теста**. Нужна команда `dbus-run-session`: отдельная шина не даст QA запустить уже открытое обычное окно. Путь сокета Wayland и переменную XDG_RUNTIME_DIR оставь от своей сессии. Окна других программ не закрывай.
 
 ```sh
-qa=$(mktemp -d)
-mkdir -m 700 "$qa"/{home,data,config,state,cache,empty}
+qa=$(mktemp -d) && mkdir -m 700 "$qa"/{home,data,config,state,cache,empty}
 run_rustle() {
+  [[ $qa == /* && -O $qa && -d $qa/empty ]] || return 1
   rm -f -- "$qa/rustle.pid" # Только метка нашего QA-профиля.
-  (cd "$qa/empty" && exec dbus-run-session -- sh -c '
+  (cd "$qa/empty" && exec env HOME="$qa/home" XDG_DATA_HOME="$qa/data" \
+    XDG_CONFIG_HOME="$qa/config" XDG_STATE_HOME="$qa/state" XDG_CACHE_HOME="$qa/cache" \
+    GDK_BACKEND=wayland dbus-run-session -- sh -c '
     printf "%s\n" "$$" > "$1/rustle.pid"
-    exec env HOME="$1/home" XDG_DATA_HOME="$1/data" XDG_CONFIG_HOME="$1/config" \
-      XDG_STATE_HOME="$1/state" XDG_CACHE_HOME="$1/cache" GDK_BACKEND=wayland rustle
+    exec rustle
   ' sh "$qa")
 }
 run_rustle &
@@ -51,7 +52,7 @@ hyprctl -j clients | jq -c --argjson pid "$own" '.[] | select(.pid == $pid) | {x
 
 ## Прогон без аккаунтов и без звука
 
-В отдельном терминале восстановленного checkout запусти `python3 tests/linux/fixture.py`. Открой напечатанный адрес `http://127.0.0.1:ПОРТ/` в тестовом окне. Сервер слушает только loopback, не пишет лог, видео без звуковой дорожки и без автозапуска. Не меняй системную громкость и не разрешай доступ к камере/микрофону.
+В отдельном терминале из корня распакованного архива или восстановленного checkout запусти `python3 tests/linux/fixture.py`. Открой напечатанный адрес `http://127.0.0.1:ПОРТ/` в тестовом окне. Сервер слушает только loopback, не пишет лог, видео без звуковой дорожки и без автозапуска. Не меняй системную громкость и не разрешай доступ к камере/микрофону.
 
 | Действие | Что проверить |
 |---|---|

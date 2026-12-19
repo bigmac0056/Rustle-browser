@@ -124,13 +124,26 @@ fn fixture() -> (String, mpsc::Sender<()>) {
 }
 
 fn navigate(v: &WryView, url: &str) {
-    v.load_url(url).unwrap();
-    wait_for("loopback fixture", || {
-        v.web.url().is_ok_and(|current| current == url) && !v.web.webview().is_loading()
+    // The provisional URI can change while the previous document is still current.
+    let web = v.web.webview();
+    let expected = url.to_owned();
+    let committed = Rc::new(Cell::new(false));
+    let seen = committed.clone();
+    let signal = web.connect_load_changed(move |view, event| {
+        if event == webkit2gtk::LoadEvent::Committed {
+            seen.set(view.uri().as_deref() == Some(expected.as_str()));
+        }
     });
+    v.load_url(url).unwrap();
+    wait_for("loopback fixture commit", || committed.get());
+    wait_for("loopback fixture finish", || !web.is_loading());
+    web.disconnect(signal);
+    assert_eq!(web.uri().as_deref(), Some(url));
+    truth(v, "document.body?.id === 'gtk-fixture'");
+    truth(v, "typeof window.ipc === 'undefined'");
     truth(
         v,
-        "document.body?.id === 'gtk-fixture' && typeof window.ipc === 'undefined'",
+        "typeof window.webkit?.messageHandlers?.ipc === 'undefined'",
     );
 }
 
@@ -189,6 +202,12 @@ fn gtk_split_children_stay_live() {
     }
     let (url, _guard) = fixture();
     navigate(&left, &url);
+    wait_for("trusted Shell load", || !shell.web.webview().is_loading());
+    truth(&shell, "typeof window.ipc?.postMessage === 'function'");
+    truth(
+        &shell,
+        "typeof window.webkit?.messageHandlers?.ipc?.postMessage === 'function'",
+    );
     navigate(&right, &url);
     truth(
         &left,
