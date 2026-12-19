@@ -1,4 +1,10 @@
 //! Native capability boundary: ONLY the embedded shell registers a command channel.
+#[cfg(target_os = "linux")]
+#[path = "backend_gtk.rs"]
+mod gtk_host;
+#[cfg(target_os = "linux")]
+pub(crate) use gtk_host::GtkHost;
+
 use crate::WindowProxy;
 use crate::{
     Message,
@@ -22,6 +28,14 @@ use wry::{
 fn shell_html() -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut html = include_str!("../assets/shell.html").to_owned();
+    #[cfg(target_os = "linux")]
+    {
+        html = html.replacen(
+            r#"<body data-surface="shell""#,
+            r#"<body data-rustle-platform="linux" data-surface="shell""#,
+            1,
+        );
+    }
     for (tag, bytes) in [
         ("@@rustle@@", &include_bytes!("../assets/rustle-32.png")[..]),
         (
@@ -192,7 +206,10 @@ impl NormalWebStore {
 }
 
 pub struct WryEngine<'a> {
+    #[cfg(not(target_os = "linux"))]
     pub parent: &'a Window,
+    #[cfg(target_os = "linux")]
+    pub gtk_host: &'a GtkHost,
     pub start_html: Option<&'a str>,
     pub proxy: WindowProxy,
     pub files: Rc<RefCell<FileGate>>,
@@ -257,6 +274,8 @@ pub struct WryView {
     pub(crate) blocker: crate::adblock_native::MacAttachment,
     #[cfg(target_os = "windows")]
     pub(crate) blocker: Option<crate::adblock_native::WindowsRegistration>,
+    #[cfg(target_os = "linux")]
+    pub(crate) blocker: crate::adblock_native::GtkAttachment,
     pub(crate) web: WebView,
 }
 fn rect(b: Bounds) -> Rect {
@@ -333,7 +352,7 @@ impl BrowserEngine for WryEngine<'_> {
                 let ai = surface == Surface::Ai;
                 builder
                     .with_html(if ai {
-                        include_str!("../assets/ai.html").to_owned()
+                        crate::ai_profiles::panel_html()
                     } else {
                         shell_html()
                     })
@@ -517,9 +536,21 @@ impl BrowserEngine for WryEngine<'_> {
                     })
             }
         };
+        #[cfg(target_os = "linux")]
+        let webview = {
+            use wry::WebViewBuilderExtUnix;
+            builder.build_gtk(&self.gtk_host.fixed)?
+        };
+        #[cfg(not(target_os = "linux"))]
         let webview = builder.build_as_child(self.parent)?;
         // Wry creates only our embedded blank HTML here; verify native policy
         // before App can load any external or local user document.
+        #[cfg(target_os = "linux")]
+        if !gtk_host::sandboxed(&webview) {
+            return Err(wry::Error::Io(std::io::Error::other(
+                "Изоляция процессов WebKitGTK отключена или недоступна.",
+            )));
+        }
         #[cfg(target_os = "macos")]
         if let Some(store) = self.normal_webstore
             && store.applies_to(&webview)
@@ -551,7 +582,7 @@ impl BrowserEngine for WryEngine<'_> {
             web: webview,
             boundary,
             guard: Default::default(),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             blocker: Default::default(),
         })
     }
@@ -591,7 +622,11 @@ fn private_store(w: &WebView) -> bool {
     })();
     result.unwrap_or(false)
 }
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+fn private_store(web: &WebView) -> bool {
+    gtk_host::ephemeral(web)
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn private_store(_: &WebView) -> bool {
     false
 }
@@ -607,7 +642,8 @@ impl TabView for WryView {
 }
 impl WryView {
     pub(crate) fn native_content_key(&self) -> Option<ViewKey> {
-        cfg!(target_os = "macos").then_some(self.owner.as_ref()?.key.get())
+        cfg!(any(target_os = "macos", target_os = "linux"))
+            .then_some(self.owner.as_ref()?.key.get())
     }
 
     #[cfg(target_os = "macos")]
@@ -635,7 +671,12 @@ impl WryView {
         std::ptr::eq(&*responder, parent) || responder.isDescendantOf(parent)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    pub(crate) fn owns_window_responder(&self, expected: &Window) -> bool {
+        self.owner.is_some() && gtk_host::owns_focus(&self.web, expected)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub(crate) fn owns_window_responder(&self, _expected: &Window) -> bool {
         false
     }
@@ -901,6 +942,8 @@ impl WryView {
             && near(pos.y, b.y)
             && near(size.width, b.width)
             && near(size.height, b.height);
+        #[cfg(target_os = "linux")]
+        let ok = ok && gtk_host::allocated(&self.web, b);
         let role = match surface {
             Surface::Shell => "shell",
             Surface::Content => "content",

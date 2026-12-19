@@ -92,7 +92,7 @@ impl ProfileRuntime {
         let mut blocker = blocker.borrow_mut();
         match message {
             Message::BlockerWorker(event) => blocker.worker(event, proxy),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Message::BlockerNative(serial, result) => blocker.native_result(*serial, result),
             _ => false,
         }
@@ -225,6 +225,8 @@ pub struct App {
     tabs: Vec<Tab>,
     spaces: spaces::Spaces,
     groups: Groups,
+    #[cfg(target_os = "linux")]
+    gtk_host: backend::GtkHost,
     pub window: Window,
     pub downloads: Rc<RefCell<Downloads>>,
     active: u64,
@@ -533,7 +535,9 @@ impl App {
         let source = ad_fixture
             .clone()
             .map(Source::Fixture)
-            .or_else(|| normal.then_some(Source::Public));
+            // GTK native filters stay opt-in via the isolated fixture until
+            // attachment, exceptions and enable/disable are verified on Linux.
+            .or_else(|| (normal && !cfg!(target_os = "linux")).then_some(Source::Public));
         let blocker = profile
             .blocker
             .get_or_init(|| {
@@ -549,17 +553,32 @@ impl App {
             &dir,
             release_test || memory.is_some() || browser_profile.named(),
         ))));
-        let menu = NativeUi::install(&window, proxy.instance())?;
+        let menu = NativeUi::install(&window, &proxy)?;
         #[cfg(target_os = "macos")]
         if config.placement != TabPlacement::Top {
             set_tab_titlebar(&window, false);
         }
         #[cfg(target_os = "macos")]
         frame_color(&window, &config);
-        let extent = window.inner_size().to_logical::<f64>(window.scale_factor());
-        let l = TabLayout::new(extent.width, extent.height, config.placement);
+        #[cfg(target_os = "linux")]
+        let gtk_host = {
+            let host = backend::GtkHost::new(&window)?;
+            host.connect_resize(proxy.clone());
+            host
+        };
+        #[cfg(target_os = "linux")]
+        let (width, height) = gtk_host.extent(&window);
+        #[cfg(not(target_os = "linux"))]
+        let (width, height) = {
+            let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+            (size.width, size.height)
+        };
+        let l = TabLayout::new(width, height, config.placement);
         let shell = WryEngine {
+            #[cfg(not(target_os = "linux"))]
             parent: &window,
+            #[cfg(target_os = "linux")]
+            gtk_host: &gtk_host,
             proxy: proxy.clone(),
             files: Default::default(),
             downloads: downloads.clone(),
@@ -632,6 +651,8 @@ impl App {
             fullscreen: window.fullscreen().is_some(),
             #[cfg(target_os = "macos")]
             drag_origin: None,
+            #[cfg(target_os = "linux")]
+            gtk_host,
             window,
             downloads,
             active,
@@ -752,11 +773,17 @@ impl App {
     }
 
     pub fn layout(&self) -> TabLayout {
-        let s = self
-            .window
-            .inner_size()
-            .to_logical::<f64>(self.window.scale_factor());
-        let mut l = TabLayout::new(s.width, s.height, self.config.placement);
+        #[cfg(target_os = "linux")]
+        let (width, height) = self.gtk_host.extent(&self.window);
+        #[cfg(not(target_os = "linux"))]
+        let (width, height) = {
+            let s = self
+                .window
+                .inner_size()
+                .to_logical::<f64>(self.window.scale_factor());
+            (s.width, s.height)
+        };
+        let mut l = TabLayout::new(width, height, self.config.placement);
         if !self.library.bar.is_empty() && !self.in_private() {
             l = l.with_bookmark_bar(self.config.placement);
         }
@@ -1323,7 +1350,7 @@ impl App {
             self.blocker.borrow().phase()
         };
         let adblock = json!({"host":bh,"siteDisabled":bypass,"network":self.config.adblock_network,
-            "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
+            "cosmetic":self.config.adblock_cosmetic,"scriptlets":!cfg!(target_os="linux") && self.config.adblock_scriptlets,"state":phase,
             "sponsor":(cfg!(target_os="macos") && !current.private).then_some(self.config.adblock_sponsor),
             "youtube":cfg!(target_os="macos") && self.config.adblock_youtube,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
@@ -1463,7 +1490,10 @@ impl App {
             .set_title("Фон новой вкладки")
             .add_filter("JPEG, PNG, WebP", &["jpg", "jpeg", "png", "webp"])
             .pick_file();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        let path =
+            crate::native_ui::pick_file(&self.window, crate::native_ui::FileChoice::Wallpaper);
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let path: Option<PathBuf> = None;
         let Some(path) = path else {
             return Ok(());
@@ -1656,7 +1686,10 @@ impl App {
         t.files = Default::default();
         let url = backend::is_network(t.url()).then(|| t.url().to_owned());
         let mut view = WryEngine {
+            #[cfg(not(target_os = "linux"))]
             parent: &self.window,
+            #[cfg(target_os = "linux")]
+            gtk_host: &self.gtk_host,
             proxy: self.proxy.clone(),
             files: t.files.clone(),
             downloads: self.downloads.clone(),
@@ -2376,6 +2409,29 @@ impl App {
                 self.close(id)?;
             }
             Action::ReopenTab => self.reopen()?,
+            #[cfg(target_os = "linux")]
+            Action::Quit => self.proxy.quit(),
+            #[cfg(target_os = "linux")]
+            Action::NextTab | Action::PreviousTab => {
+                let private = self.in_private();
+                let active_space = self.spaces.active;
+                let ids = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.private == private && t.space == active_space)
+                    .map(|t| t.id)
+                    .collect::<Vec<_>>();
+                if ids.len() > 1
+                    && let Some(pos) = ids.iter().position(|id| *id == self.active)
+                {
+                    let next = if a == Action::NextTab {
+                        (pos + 1) % ids.len()
+                    } else {
+                        (pos + ids.len() - 1) % ids.len()
+                    };
+                    self.select(ids[next], false)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2780,6 +2836,7 @@ impl App {
         let slot = match obj["layer"].as_str() {
             Some("network") => &mut cfg.adblock_network,
             Some("cosmetic") => &mut cfg.adblock_cosmetic,
+            #[cfg(not(target_os = "linux"))]
             Some("scriptlets") => &mut cfg.adblock_scriptlets,
             #[cfg(target_os = "macos")]
             Some("youtube") => &mut cfg.adblock_youtube,
@@ -3327,6 +3384,10 @@ impl App {
         Ok(())
     }
     pub fn message(&mut self, m: &Message) -> AppResult<()> {
+        #[cfg(target_os = "linux")]
+        if matches!(m, Message::GtkAllocated) {
+            return self.window_resized();
+        }
         self.sync_profile()?;
         if self.memory
             && !matches!(

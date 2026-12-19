@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-credential-storage="native">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -961,14 +961,14 @@ body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:
     </div>
     <div id="ai-key-box">
       <div class="key-head">
-        <span>API-ключ (Keychain)</span>
+        <span>API-ключ</span>
         <span id="ai-key-badge" class="key-badge">—</span>
       </div>
       <p id="ai-key-hint" class="drawer-note">Ключ записывается напрямую в системное хранилище и никогда не хранится в JSON.</p>
-      <div id="ai-key-controls" class="key-row">
+      <div id="ai-key-controls" class="key-row" hidden>
         <input id="ai-key-input" type="password" autocomplete="off" spellcheck="false" maxlength="1280" placeholder="Вставьте API-ключ">
         <button type="button" id="ai-key-save">Сохранить</button>
-        <button type="button" id="ai-key-delete" class="danger-btn" title="Удалить ключ из Keychain" aria-label="Удалить ключ">×</button>
+        <button type="button" id="ai-key-delete" class="danger-btn" title="Удалить ключ из системного хранилища" aria-label="Удалить ключ">×</button>
       </div>
     </div>
     <div class="theme-row">
@@ -1101,6 +1101,8 @@ body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:
 <script nonce="rustle-ai">
 'use strict';
 const by = id => document.getElementById(id);
+// Only the native build selects this value in the embedded trusted document.
+const noKeyStore = document.documentElement?.dataset?.credentialStorage === 'unavailable';
 const send = (action, fields = {}) => window.ipc.postMessage(JSON.stringify({v:1, action, ...fields}));
 const put = (tag, text, cls) => {
   const n = document.createElement(tag);
@@ -1184,6 +1186,16 @@ function slugId(raw, kind) {
 function syncKeyBox(p) {
   const box = by('ai-key-box'), badge = by('ai-key-badge'), hint = by('ai-key-hint'), controls = by('ai-key-controls');
   if (!box) return;
+  if (noKeyStore) {
+    if (controls) controls.hidden = true;
+    clearKeyInput();
+    for (const id of ['ai-key-input','ai-key-save','ai-key-delete']) {
+      if (by(id)) by(id).disabled = true;
+    }
+    if (badge) { badge.textContent = 'недоступно'; if (badge.dataset) badge.dataset.state = ''; }
+    if (hint) hint.textContent = 'В этой сборке нет защищённого хранилища ключей. Локальная модель может работать без ключа.';
+    return;
+  }
   if (creatingProfile || !p) {
     if (badge) { badge.textContent = 'новый'; if (badge.dataset) badge.dataset.state = ''; }
     if (hint) hint.textContent = 'Сначала сохраните профиль, затем задайте API-ключ для системного хранилища.';
@@ -1206,8 +1218,8 @@ function syncKeyBox(p) {
   }
   if (hint) {
     hint.textContent = hasKey
-      ? 'Ключ хранится в системном Keychain. Чтобы заменить его, введите новый ниже.'
-      : 'Ключ записывается односторонне в системный Keychain и никогда не попадает в JSON.';
+      ? 'Ключ хранится в системном хранилище. Чтобы заменить его, введите новый ниже.'
+      : 'Ключ записывается односторонне в системное хранилище и никогда не попадает в JSON.';
   }
   if (by('ai-key-delete')) by('ai-key-delete').hidden = !hasKey;
   const locked = !profilesEditable || !!active || !!pending || reviewBusy();
@@ -1287,7 +1299,7 @@ document.addEventListener?.('keydown', event => {
 });
 if (by('ai-new-profile-btn')) by('ai-new-profile-btn').onclick = () => openProfileDrawer(true, false);
 if (by('ai-prof-new')) by('ai-prof-new').onclick = () => openProfileDrawer(true, false);
-if (by('ai-key-banner-btn')) by('ai-key-banner-btn').onclick = () => openProfileDrawer(!profileMap.size, true);
+if (by('ai-key-banner-btn')) by('ai-key-banner-btn').onclick = () => openProfileDrawer(!profileMap.size, !noKeyStore);
 by('ai-drawer-close').onclick = () => closeProfileDrawer();
 if (by('ai-prof-provider')) by('ai-prof-provider').onchange = () => {
   applyProviderPreset(by('ai-prof-provider').value, false);
@@ -1327,6 +1339,7 @@ if (by('ai-prof-delete')) by('ai-prof-delete').onclick = () => {
 if (by('ai-key-save')) by('ai-key-save').onclick = () => {
   const p = profileMap.get(profile.value);
   const keyEl = by('ai-key-input');
+  if (noKeyStore) { clearKeyInput(); return; }
   if (!p || !keyEl || creatingProfile || !profilesEditable) return;
   const key = (keyEl.value || '').trim();
   keyEl.value = '';
@@ -1334,6 +1347,7 @@ if (by('ai-key-save')) by('ai-key-save').onclick = () => {
   send('aiSetKey', {id: p.id, key});
 };
 if (by('ai-key-delete')) by('ai-key-delete').onclick = () => {
+  if (noKeyStore) return;
   const p = profileMap.get(profile.value);
   if (!p || creatingProfile || !profilesEditable) return;
   clearKeyInput();
@@ -1354,8 +1368,8 @@ function updateProfileMeta(p) {
       if (bannerBtn) bannerBtn.textContent = 'Добавить';
     } else if (p.key_required && !p.has_key) {
       banner.hidden = false;
-      if (bannerText) bannerText.textContent = 'Нужен API-ключ для ' + p.name;
-      if (bannerBtn) bannerBtn.textContent = 'Ввести ключ';
+      if (bannerText) bannerText.textContent = noKeyStore ? 'Для этой модели нужен ключ. В Linux-сборке выберите локальную модель без ключа.' : 'Нужен API-ключ для ' + p.name;
+      if (bannerBtn) bannerBtn.textContent = noKeyStore ? 'Модели' : 'Ввести ключ';
     } else {
       banner.hidden = true;
     }
@@ -1385,7 +1399,7 @@ function redraw() {
   if (contextOff || (mode.value === 'agent' && !allow)) mode.value = 'chat';
   by('ai-agent-help').hidden = mode.value !== 'agent';
   by('ai-submit').textContent = mode.value === 'chat' ? 'Отправить' : 'Показать, что отправится';
-  by('ai-submit').disabled = !p || !draft() || !!pending || !!active || !!preview || reviewBusy() || compareOpen();
+  by('ai-submit').disabled = !p || (noKeyStore && p.key_required && !p.has_key) || !draft() || !!pending || !!active || !!preview || reviewBusy() || compareOpen();
   const streamingNormal = !!active && !active.reviewed;
   by('ai-cancel').hidden = !streamingNormal;
   if (by('ai-streaming-bar')) by('ai-streaming-bar').hidden = !streamingNormal;

@@ -73,7 +73,7 @@ enum Message {
     AgentReply(u64, app::reviewed::Phase, Result<serde_json::Value, String>),
     AiWorker(u64, ai_session::WorkerEvent),
     BlockerWorker(adblock_engine::WorkerEvent),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     BlockerNative(u64, Result<(), String>),
     #[cfg(target_os = "macos")]
     BlockerCandidates(blocker::EstimateToken, String),
@@ -97,6 +97,8 @@ enum Message {
     FindResult(ViewKey, u64, String),
     Metadata(ViewKey, u64, String),
     Tick,
+    #[cfg(target_os = "linux")]
+    GtkAllocated,
     Probe(usize, String),
     Observed {
         round: u8,
@@ -107,7 +109,7 @@ enum Message {
 pub(crate) enum Routed {
     Window(u64, Message),
     Profile(ProfileId, Message),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Quit,
 }
 
@@ -151,7 +153,7 @@ impl WindowProxy {
         self.instance.expect("window-local origin required")
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn quit(&self) {
         let _ = self.raw.send_event(Routed::Quit);
     }
@@ -257,7 +259,7 @@ fn run() -> AppResult<()> {
             (false,None)
         }
         [a, origin, phase] if a=="--adblock-smoke" => {
-            if !cfg!(target_os="macos"){return Err("Native adblock smoke is macOS-only".into());}
+            if !cfg!(any(target_os="macos", target_os="linux")){return Err("Native adblock smoke requires WKWebView or WebKitGTK".into());}
             let phase=match phase.to_str(){Some("write")=>app::ad_replay::Mode::Write,Some("restore")=>app::ad_replay::Mode::Restore,_=>return Err("Expected write or restore".into())};
             ad_probe=Some(app::ad_replay::Probe::new(origin.to_str().ok_or("Invalid origin")?,phase)?);
             (false,None)
@@ -279,12 +281,34 @@ fn run() -> AppResult<()> {
         || ad_probe
             .as_ref()
             .is_some_and(|p| p.mode != app::ad_replay::Mode::Manual);
+    let allow_windows = args.is_empty();
     let mut builder = EventLoopBuilder::<Routed>::with_user_event();
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::EventLoopBuilderExtUnix;
+        gtk::init().map_err(|_| "GTK 3 не смог подключиться к графической сессии.")?;
+        if allow_windows {
+            builder.with_app_id("io.github.bigmac0056.Rustle");
+        }
+    }
     native_ui::configure_event_loop(&mut builder);
     let event_loop = builder.build();
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::ApplicationExt;
+        use tao::platform::unix::EventLoopWindowTargetExtUnix;
+        let app = event_loop.gtk_app();
+        // Tao otherwise notices the remote registration only in run(), after
+        // startup opened the profile and made local windows. Forward the
+        // ordinary activation before any storage I/O. Explicit fixtures never
+        // claim the installed app ID and can't activate a real window.
+        if app.is_remote() {
+            app.activate();
+            return Ok(());
+        }
+    }
     let proxy = WindowProxy::profile(event_loop.create_proxy());
     let menu = native_ui::ProcessMenu::install(proxy.clone())?;
-    let allow_windows = args.is_empty();
     let default_dir = if allow_windows {
         Some(paths::state_dir()?)
     } else {
@@ -576,7 +600,7 @@ fn run() -> AppResult<()> {
                         }
                     }
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 Event::UserEvent(Routed::Quit) => {
                     let mut saved = true;
                     for app in host.windows.values_mut() {
@@ -604,7 +628,7 @@ fn run() -> AppResult<()> {
             if let Some(app) = host.windows.values().next() {
                 log_app_error(app, e.as_ref());
             } else {
-                eprintln!("Rustle: {e}");
+                log_process_error(e.as_ref());
             }
             *flow = ControlFlow::ExitWithCode(1);
         }
@@ -962,13 +986,23 @@ fn log_app_error(app: &App, error: &dyn Error) {
     if app.in_private() {
         eprintln!("Rustle: ошибка операции в приватной вкладке.");
     } else {
+        log_process_error(error);
+    }
+}
+
+fn log_process_error(error: &dyn Error) {
+    // Engine errors can contain navigation URLs and system paths. Do not
+    // print them for ordinary Linux browsing, even in a debug executable.
+    if cfg!(target_os = "linux") && std::env::args_os().len() == 1 {
+        eprintln!("Rustle: не удалось выполнить операцию браузера.");
+    } else {
         eprintln!("Rustle: {error}");
     }
 }
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("Rustle: {e}");
+        log_process_error(e.as_ref());
         std::process::exit(1);
     }
 }

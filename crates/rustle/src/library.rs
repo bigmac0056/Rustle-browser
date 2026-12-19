@@ -474,7 +474,18 @@ impl App {
                     .save_file(),
             }
         };
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        let path = {
+            use crate::native_ui::{FileChoice, pick_file};
+            pick_file(
+                &self.window,
+                match kind {
+                    Transfer::Import => FileChoice::ImportBookmarks,
+                    Transfer::Export => FileChoice::ExportBookmarks,
+                },
+            )
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let path: Option<PathBuf> = None;
         if self.in_private()
             || self.tabs[self.current()].key() != requester

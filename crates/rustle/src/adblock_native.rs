@@ -716,3 +716,9 @@ mod win {
 }
 #[cfg(target_os = "windows")]
 pub use win::{WinPolicy, WindowsRegistration};
+
+#[cfg(target_os = "linux")]
+#[path = "adblock_gtk.rs"]
+mod gtk_filter;
+#[cfg(target_os = "linux")]
+pub use gtk_filter::{GtkAttachment, GtkBlocker};

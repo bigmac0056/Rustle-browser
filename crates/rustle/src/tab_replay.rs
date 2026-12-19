@@ -467,7 +467,10 @@ impl Replay {
                 a.save()?;
                 #[cfg(target_os = "macos")]
                 self.private_reorder(a)?;
+                #[cfg(target_os = "macos")]
                 self.advance("persisted the normal-tab reorder and active choice; private reorder stayed in memory");
+                #[cfg(not(target_os = "macos"))]
+                self.advance("persisted the normal-tab reorder and active choice");
                 return Ok(true);
             }
             _ => {}

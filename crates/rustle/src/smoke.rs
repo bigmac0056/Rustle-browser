@@ -15,6 +15,8 @@ pub struct Smoke {
     round: u8,
     matches: [bool; 2],
     original: String,
+    #[cfg(target_os = "linux")]
+    first_height: f64,
 }
 
 impl Smoke {
@@ -31,6 +33,8 @@ impl Smoke {
             round: 0,
             matches: [false; 2],
             original: String::new(),
+            #[cfg(target_os = "linux")]
+            first_height: 0.,
         }
     }
 
@@ -45,6 +49,28 @@ impl Smoke {
                     )
                     .into());
                 }
+                #[cfg(target_os = "linux")]
+                if self.round == 1 {
+                    let size = app
+                        .window
+                        .inner_size()
+                        .to_logical::<f64>(app.window.scale_factor());
+                    let content_height =
+                        (l.shell.y + l.shell.height).max(l.content.y + l.content.height);
+                    // The GTK menu consumes actual client height; native and
+                    // DOM bounds below still have to match the reduced viewport.
+                    if (size.width - 700.).abs() > 1.
+                        || (size.height - 420.).abs() > 1.
+                        || ((l.shell.x + l.shell.width).max(l.content.x + l.content.width) - 700.)
+                            .abs()
+                            > 1.
+                        || content_height > size.height + 1.
+                        || content_height >= self.first_height - 8.
+                    {
+                        return Ok(false);
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
                 if self.round == 1
                     && (((l.shell.x + l.shell.width).max(l.content.x + l.content.width) - 700.)
                         .abs()
@@ -263,6 +289,11 @@ impl Smoke {
                     if self.round == 1 {
                         println!("PASS native smoke; closing");
                         return Ok(true);
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.first_height =
+                            (l.shell.y + l.shell.height).max(l.content.y + l.content.height);
                     }
                     self.round = 1;
                     self.matches = [false; 2];
