@@ -1,0 +1,34 @@
+name: Rustle maintenance
+on:
+  schedule:
+    - cron: '29 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: rustle-maintenance
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: rustsec/audit-check@e60d118ced3b46aa382eec6fa3ec11d436c7e1b1
+        with:
+          token: ${{ github.token }}
+  patch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: write
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 -I packaging/updates/maintenance.py
+        env:
+          GH_TOKEN: ${{ github.token }}

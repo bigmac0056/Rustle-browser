@@ -31,7 +31,8 @@ jobs:
       - run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          export RUSTLE_BUILD=$(git show -s --format=%ct HEAD)
+          export RUSTLE_BUILD
+          RUSTLE_BUILD=$(git show -s --format=%ct HEAD)
           cargo build --locked --release --target aarch64-apple-darwin -p rustle
           bash packaging/macos/package.sh 0.1.0 target/aarch64-apple-darwin/release/rustle dist
           mkdir "$RUNNER_TEMP/mount"
@@ -41,11 +42,12 @@ jobs:
           ditto -x -k dist/Rustle-macos-arm64.zip "$RUNNER_TEMP/extracted"
           codesign --verify --deep --strict "$RUNNER_TEMP/extracted/Rustle.app"
           "$RUNNER_TEMP/extracted/Rustle.app/Contents/MacOS/Rustle" --release-smoke "$RUNNER_TEMP/qa-release-mac"
-          export RUSTLE_PID=2147483647 RUSTLE_INSTALL_TEST=1
+          export RUSTLE_PID=2147483647 RUSTLE_NO_RESTART=1
           export RUSTLE_EXE="$RUNNER_TEMP/extracted/Rustle.app/Contents/MacOS/Rustle"
           export RUSTLE_ASSET="$RUNNER_TEMP/incoming.zip"
           cp dist/Rustle-macos-arm64.zip "$RUSTLE_ASSET"
-          export RUSTLE_EXPECTED=$(shasum -a 256 "$RUSTLE_ASSET" | cut -d' ' -f1)
+          export RUSTLE_EXPECTED
+          RUSTLE_EXPECTED=$(shasum -a 256 "$RUSTLE_ASSET" | cut -d' ' -f1)
           sh packaging/updates/install.sh
           test ! -e "$RUSTLE_ASSET"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -72,6 +74,7 @@ jobs:
           SIGNING_KEY: ${{ github.ref == 'refs/heads/main' && secrets.RUSTLE_RELEASE_ED25519 || '' }}
         run: |
           set -euo pipefail
+          python3 -B -m unittest discover -s packaging/updates
           mkdir out
           cp incoming/mac-desktop/Rustle-* out/
           cp incoming/windows-x64-preview/Rustle-windows-x64.exe out/
@@ -103,7 +106,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api repos/$GITHUB_REPOSITORY/commits/main --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           tag="build-$BUILD"
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           gh release create "$tag" out/* --target "$GITHUB_SHA" --draft --title "Rustle · $BUILD" --notes "macOS arm64 DMG · Windows x64 portable EXE · Arch Linux x86_64 package. Signed update manifests. Preview builds without Apple notarization or Authenticode."

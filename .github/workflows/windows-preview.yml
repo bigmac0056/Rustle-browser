@@ -40,7 +40,7 @@ jobs:
       - name: Replace a disposable portable installation
         shell: powershell
         run: |
-          $env:RUSTLE_INSTALL_TEST = '1'
+          $env:RUSTLE_NO_RESTART = '1'
           $env:RUSTLE_PID = '2147483647'
           $env:RUSTLE_EXE = "$env:RUNNER_TEMP/Rustle Test.exe"
           $env:RUSTLE_ASSET = "$env:RUNNER_TEMP/incoming.exe"

@@ -2096,6 +2096,7 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
       <strong id="release-build"></strong>
       <p id="release-status" role="status"></p>
       <label><input type="checkbox" id="release-auto"> Проверять и скачивать ежедневно</label>
+      <p id="release-policy"></p>
       <div class="seg">
         <button id="release-check" type="button">Проверить</button>
         <button id="release-apply" type="button" hidden>Обновить и перезапустить</button>
@@ -5289,6 +5290,9 @@ function updateInfo(info) {
   el('release-build').textContent = 'Rustle ' + info.version + ' · сборка ' + info.build;
   el('release-status').textContent = info.status + (info.available ? ' · ' + info.available : '');
   el('release-auto').checked = info.enabled;
+  el('release-policy').textContent = document.body.dataset.rustlePlatform === 'linux'
+    ? 'Установка требует подтверждения администратора.'
+    : info.enabled ? 'Обновление установится при выходе из Rustle.' : 'Установка только вручную.';
   el('release-check').disabled = info.busy;
   el('release-apply').hidden = !info.available || info.busy;
   if (document.body.dataset.rustlePlatform === 'linux') el('release-apply').textContent='Установить через pacman и перезапустить';

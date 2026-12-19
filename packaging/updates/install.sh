@@ -23,7 +23,7 @@ Darwin)
   "$tmp/Rustle.app/Contents/MacOS/Rustle" --release-smoke "$tmp/qa-release-before"
   mv "$app" "$tmp/previous.app"
   if ! mv "$tmp/Rustle.app" "$app"; then mv "$tmp/previous.app" "$app"; exit 1; fi
-  launch() { [ "${RUSTLE_INSTALL_TEST:-}" = 1 ] || open "$app"; }
+  launch() { [ "${RUSTLE_NO_RESTART:-}" = 1 ] || open "$app"; }
   if ! "$exe" --release-smoke "$tmp/qa-release-after" || ! launch; then
     mv "$app" "$tmp/rejected.app"
     mv "$tmp/previous.app" "$app"

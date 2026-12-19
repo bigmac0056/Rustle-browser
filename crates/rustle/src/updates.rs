@@ -74,7 +74,13 @@ fn get(url: String, limit: u64) -> Option<Vec<u8>> {
     if !res.status().is_success() {
         return None;
     }
-    res.body_mut().with_config().limit(limit).read_to_vec().ok()
+    // ureq 3.3 needs one spare byte to observe EOF at the exact size limit.
+    res.body_mut()
+        .with_config()
+        .limit(limit + 1)
+        .read_to_vec()
+        .ok()
+        .filter(|bytes| bytes.len() as u64 <= limit)
 }
 fn fetch(dir: &Path) -> Option<Option<Release>> {
     let url = format!("{ROOT}/latest/download/{FILE}.json");
@@ -117,6 +123,7 @@ struct State {
     status: &'static str,
     ready: Option<Release>,
     install: bool,
+    failed_save: bool,
 }
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 fn state() -> Option<&'static Mutex<State>> {
@@ -124,8 +131,7 @@ fn state() -> Option<&'static Mutex<State>> {
         return Some(s);
     }
     let dir = crate::paths::state_dir().ok()?.join("updates");
-    fs::create_dir_all(&dir).ok()?;
-    crate::storage::check_directory(&dir, false).ok()?;
+    crate::storage::check_directory(&dir, true).ok()?;
     Some(STATE.get_or_init(|| {
         Mutex::new(State {
             enabled: !dir.join("off").exists(),
@@ -135,6 +141,7 @@ fn state() -> Option<&'static Mutex<State>> {
             status: "",
             ready: None,
             install: false,
+            failed_save: false,
         })
     }))
 }
@@ -233,7 +240,9 @@ pub fn snapshot() -> Option<String> {
 }
 pub fn cancel() {
     if let Some(lock) = STATE.get() {
-        lock.lock().unwrap().install = false
+        let mut s = lock.lock().unwrap();
+        s.install = false;
+        s.failed_save = true;
     }
 }
 pub fn finish() -> std::io::Result<()> {
@@ -241,7 +250,7 @@ pub fn finish() -> std::io::Result<()> {
         return Ok(());
     };
     let s = lock.lock().unwrap();
-    if !s.install {
+    if s.failed_save || (!s.install && (!s.enabled || cfg!(target_os = "linux"))) {
         return Ok(());
     }
     let Some(r) = &s.ready else { return Ok(()) };
@@ -279,7 +288,8 @@ pub fn finish() -> std::io::Result<()> {
         ]);
         c
     };
-    cmd.env("RUSTLE_PID", std::process::id().to_string())
+    cmd.env("RUSTLE_NO_RESTART", if s.install { "0" } else { "1" })
+        .env("RUSTLE_PID", std::process::id().to_string())
         .env("RUSTLE_BUILD", r.build.to_string())
         .env("RUSTLE_ASSET", asset)
         .env("RUSTLE_EXPECTED", &r.sha256)
@@ -293,6 +303,16 @@ pub fn finish() -> std::io::Result<()> {
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    #[test]
+    #[ignore = "requires a published release and network"]
+    fn published_update() {
+        let dir = std::env::temp_dir().join(format!("qa-update-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let release = fetch(&dir).unwrap().unwrap();
+        assert!(valid(&release, &fs::read(dir.join(FILE)).unwrap()));
+        println!("Verified {} build {}", FILE, release.build);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn authenticated_release_only() {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
