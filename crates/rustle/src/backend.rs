@@ -31,6 +31,10 @@ use wry::{
 fn shell_html() -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut html = include_str!("../assets/shell.html").to_owned();
+    #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+    {
+        html = html.replacen(r#"id="extensions" hidden"#, r#"id="extensions""#, 1);
+    }
     #[cfg(target_os = "windows")]
     {
         html = html.replacen(
@@ -1393,6 +1397,14 @@ mod tests {
             assert!(!page.contains(include_str!("../assets/eva.svg")));
             assert!(!page.contains("@@"));
         }
+        assert_eq!(
+            shell_html().contains(r#"id="extensions" hidden"#),
+            !cfg!(all(
+                target_os = "macos",
+                debug_assertions,
+                feature = "webkit-lab"
+            ))
+        );
         assert!(!shell_html().contains("@@"));
         assert!(!shell_html().contains(include_str!("../assets/glass-shell.css")));
         assert!(!include_str!("../assets/ai.html").contains(include_str!("../assets/day-ai.css")));

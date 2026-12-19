@@ -17,6 +17,9 @@ mod browser_profile;
 #[allow(unsafe_code)]
 mod compare_view;
 mod downloads;
+#[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+#[allow(unsafe_code)]
+mod extensions;
 #[cfg(target_os = "macos")]
 mod external_links;
 mod llm;
@@ -169,6 +172,11 @@ impl WindowProxy {
 
 fn run() -> AppResult<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+    if matches!(args.as_slice(),[a] if a=="--extension-manager" || a=="--extension-manager-smoke") {
+        extensions::run(true, args[0] == "--extension-manager-smoke");
+        return Ok(());
+    }
     #[cfg(all(target_os = "linux", debug_assertions, not(test)))]
     if matches!(args.as_slice(), [arg] if arg == "--gtk-split-fixture") {
         if !std::env::var("RUSTLE_STATE_KEY").is_ok_and(|key| key.starts_with("qa-gtk-")) {

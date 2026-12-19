@@ -165,6 +165,8 @@ test('private creation, row badges, disabled ordinary actions and clearing libra
   const {ui,by,click,last,messages}=setup();
   const tabs=[{id:'1',title:'Normal'},{id:'2',title:'Isolated',private:true}];
   ui.tabs(snapshot('1',tabs,{privateAvailable:true}));
+  by('extensions').hidden=false;
+  click('extensions'); assert.deepEqual(last(),{v:1,action:'openExtensions'});
   click('newPrivateTab'); assert.deepEqual(last(),{v:1,action:'newPrivateTab'});
   assert.equal(by('tabstrip').children[0].dataset.private,'false');
   assert.equal(by('tabstrip').children[1].dataset.private,'true');
@@ -175,7 +177,7 @@ test('private creation, row badges, disabled ordinary actions and clearing libra
   ui.tabs(snapshot('2',tabs,{activePrivate:true}));
   assert.equal(by('library').hidden,true); assert.equal(by('private-state').hidden,false);
   assert.equal(by('library-list').children.length,0); assert.equal(by('site').hidden,true);
-  for(const id of ['library-open','ai-open','downloads','bookmark-add','shield','reopenTab']) {
+  for(const id of ['library-open','ai-open','downloads','extensions','bookmark-add','shield','reopenTab']) {
     assert.equal(by(id).disabled,true,id); click(id);
   }
   assert.equal(messages.length,before);

@@ -1,12 +1,16 @@
 """Build a disposable compatibility fixture from a pinned Bitwarden release."""
 from pathlib import Path
 import hashlib
+import argparse
 import zipfile
 
 base = Path(__file__).resolve().parents[2] / '.stage1-local/ext-qa'
 archive = base / 'bit-dist-chrome-2026.11.2.zip'
 digest = '598be98b9bcefe08f8b6f717608b6c3351f177edcaa0a013d4fc5aeb17103ef2'
-dest = base / 'compat'
+parser = argparse.ArgumentParser()
+parser.add_argument('--manager', action='store_true')
+manager = parser.parse_args().manager
+dest = base / ('manager' if manager else 'compat')
 with archive.open('rb') as src:
     if hashlib.file_digest(src, 'sha256').hexdigest() != digest:
         raise SystemExit('Unexpected Bitwarden archive')
@@ -24,6 +28,26 @@ for world, expected in [(b'ISOLATED', 2), (b'MAIN', 1)]:
         raise SystemExit('Unexpected extension build')
     code = code.replace(reference, b'"' + world + b'"')
 worker.write_bytes(code)
+
+if manager:
+    # In this WebKit build, starting SignalR in an MV3 worker blocks the
+    # extension process in WorkerThreadableWebSocketChannel. Leave manual
+    # sync enabled. This observable never reports a connection or a message.
+    start = b'return new pe(i=>{const r=this.hubConnectionBuilderFactory().withUrl(t+"/hub",'
+    end = b'}randomReconnectTime(){'
+    if code.count(start) != 1 or code.count(end) != 1:
+        raise SystemExit('Unexpected notification client')
+    first = code.index(start)
+    last = code.index(end, first)
+    worker.write_bytes(code[:first] + b'return new pe(()=>{})' + code[last:])
+
+    # TypeScript explicit resource management needs these symbols before
+    # either bundle initializes. Never inject the polyfill into site scripts.
+    poly = (b'for(const key of ["dispose","asyncDispose"]){if(!Symbol[key])'
+            b'Object.defineProperty(Symbol,key,{value:Symbol("Symbol."+key)});}\n')
+    for file in (worker, dest / 'assets/popup/vendor.js'):
+        file.write_bytes(poly + file.read_bytes())
+    raise SystemExit(0)
 
 # Test instrumentation after the manifest content script; does not inspect forms or credentials.
 with (dest / 'content/trigger-autofill-script-injection.js').open('ab') as script:

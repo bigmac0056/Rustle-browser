@@ -1898,6 +1898,7 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14l-3.5 1.84.67-3.9-2.84-2.76 3.92-.57z"/></svg>
         </button>
       </div>
+        <button id="extensions" hidden class="tool-btn tool-icon-only" title="Расширения" aria-label="Расширения"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6a3 3 0 1 1 6 0h4v6a3 3 0 1 1 0 6v4h-6a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z"/></svg></button>
       <div id="slot-downloads" class="tool-slot" data-order="2">
         <button id="downloads" class="tool-btn tool-icon-only" aria-label="Загрузки" title="Загрузки" aria-haspopup="menu">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8m0 0-3-3m3 3 3-3M3 13.5h10"/></svg>
@@ -2470,6 +2471,7 @@ for (const action of ['back', 'forward', 'reload', 'newTab', 'newPrivateTab', 'r
 const downloadsButton = el('downloads');
 const showDownloads = () => { if (!activePrivate && !downloadsButton.disabled) send('downloads'); };
 downloadsButton.onclick = showDownloads;
+el('extensions').onclick = () => { if (!activePrivate && !el('extensions').hidden) send('openExtensions'); };
 
 const downloadStates = [
   ['active','В процессе'], ['done','Готово'], ['failed','Ошибки'],
@@ -2483,6 +2485,7 @@ function updateDownloads(raw) {
     counts.reduce((sum,n) => sum+n,0) <= 100;
   const key = activePrivate ? 'private' : valid ? counts.join(',') : 'legacy';
   downloadsButton.disabled = activePrivate;
+  el('extensions').disabled = activePrivate;
   if (key === downloadKey) return false;
   downloadKey = key;
   const hasRows = valid && counts.some(n => n > 0);

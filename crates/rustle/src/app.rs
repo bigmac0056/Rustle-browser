@@ -2801,6 +2801,14 @@ impl App {
             "reload" => self.native(Action::Reload)?,
             "back" => self.native(Action::Back)?,
             "forward" => self.native(Action::Forward)?,
+            #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+            "openExtensions"
+                if self.window.is_focused()
+                    && !self.in_private()
+                    && obj.as_object().is_some_and(|o| o.len() == 2) =>
+            {
+                crate::extensions::launch()
+            }
             "downloads" => self.native(Action::Downloads)?,
             "splitView" => {
                 if let Some(command) = crate::split_view::Command::decode(body) {
