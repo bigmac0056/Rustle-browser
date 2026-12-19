@@ -69,6 +69,9 @@ function setup() {
     by('browser-profile-form').append(by(id));
   for (const id of ['bookmark-import-title','bookmark-import-summary','bookmark-import-note','bookmark-import-rows',
     'bookmark-import-apply','bookmark-import-cancel']) by('bookmark-import-preview').append(by(id));
+  for (const id of ['site-permissions-close','site-permissions-scroll']) by('site-permissions-panel').append(by(id));
+  for (const id of ['site-permissions-origin','site-permissions-rows','site-permissions-feedback',
+    'site-permissions-browser','site-permissions-system','site-permissions-scope']) by('site-permissions-scroll').append(by(id));
   by('space-profile-note').raw=/<p id="space-profile-note"[^>]*>([^<]+)<\/p>/.exec(html)[1];
   const allowed = new Set('button div p span option img'.split(' '));
   const events = new Map();
@@ -1726,4 +1729,168 @@ test('Long tab context menu scrolls in its own view and no unsupported mute acti
   assert.equal(messages.length,0);
   assert.equal(by('tab-menu-mute'),undefined);
   assert.doesNotMatch(html,/setTabMuted/);
+});
+
+const permOrigin = 'https://media.test';
+const permRow = (kind,capture='none',canStop=false) => ({kind,capture,canStop});
+const makePermission = (receipt='1',origin=permOrigin,rows=[permRow('camera'),permRow('microphone','unknown')]) =>
+  ({origin,receipt,rows});
+function permissionFixture(placement='top',url=permOrigin+'/room') {
+  const pub=paletteTab('1','Public','media.test'), pvt=paletteTab('2','Private','private.test',{private:true});
+  const f=paletteFixture([pub,pvt],'1',placement);
+  f.by('zoom').value='1';
+  f.ui.page(url,false,false);
+  const showPerm=(sitePermissions,sel='1',site={host:'media.test',zoom:1,keepLoaded:false})=>
+    f.show([pub,pvt],sel,{site:sel==='1'?site:null,sitePermissions,activePrivate:sel==='2'});
+  const viaSite=()=>{const z=f.by('zoom');z.value='permissions';z.onchange();};
+  const viaPalette=()=>{
+    if (f.by('palette-panel').hidden) f.ui.togglePalette();
+    f.click('palette-mode-commands'); f.input('разрешения сайта'); f.key('Enter');
+  };
+  return {...f,showPerm,viaSite,viaPalette,pub,pvt};
+}
+function captureStops(by) {
+  return by('site-permissions-rows').children.flatMap(row=>row.children.slice(2));
+}
+
+test('Site permission view shares the existing site menu in all four layouts and states honest limits',()=>{
+  for (const placement of ['top','bottom','left','right']) {
+    const {by,showPerm,viaSite,document,events,messages}=permissionFixture(placement);
+    const panel=by('site-permissions-panel'), origin=by('site-permissions-origin');
+    showPerm(makePermission());
+    assert.equal(by('site-permissions-choice').hidden,false);
+    by('zoom').focus();
+    viaSite();
+    assert.equal(by('zoom').value,'1');
+    assert.equal(panel.hidden,false);
+    assert.equal(origin.textContent,permOrigin);
+    assert.equal(document.activeElement,by('site-permissions-scroll'));
+    assert.deepEqual(by('site-permissions-rows').children.map(r=>[r.dataset.kind,r.dataset.capture,r.children[1].textContent]),
+      [['camera','none','Не ведётся'],['microphone','unknown','Неизвестно']]);
+    assert.equal(captureStops(by).length,0);
+    events.get('keydown')(paletteEvent('Escape'));
+    assert.equal(document.activeElement,by('zoom'));
+    assert.equal(panel.hidden,true);
+    assert.equal(origin.textContent,'');
+    assert.equal(by('site-permissions-rows').children.length,0);
+    assert.equal(messages.length,0);
+  }
+  assert.match(html,/Rustle отклоняет новые запросы камеры и микрофона, которые получает/);
+  assert.match(html,/Системные разрешения не проверялись/);
+  assert.match(html,/Захват относится ко всей вкладке/);
+});
+
+test('Site capture stop consumes exactly one receipt only after explicit button activation',()=>{
+  const {by,showPerm,viaSite,messages,last}=permissionFixture();
+  const active=[permRow('camera','active',true),permRow('microphone','muted',true)];
+  showPerm(makePermission('5',permOrigin,active));
+  viaSite();
+  const [camera,mic]=captureStops(by);
+  assert.match(camera.attrs.get('aria-label'),/камеры в этой вкладке/);
+  assert.match(mic.attrs.get('aria-label'),/микрофона в этой вкладке/);
+  camera.click(); mic.onclick();
+  assert.deepEqual(last(),{v:1,action:'stopSiteCapture',id:'1',origin:permOrigin,receipt:'5',kind:'camera'});
+  assert.equal(messages.length,1);
+  assert.match(by('site-permissions-feedback').textContent,/пока не подтверждено/);
+  assert.deepEqual(by('site-permissions-rows').children.map(r=>r.dataset.capture),['active','muted']);
+  for (const forged of captureStops(by)) { forged.disabled=false; forged.onclick(); }
+  assert.equal(messages.length,1);
+  showPerm(makePermission('5',permOrigin,[permRow('camera','active'),permRow('microphone','muted')]));
+  assert.equal(captureStops(by).length,0);
+  showPerm(makePermission('6',permOrigin,[permRow('camera'),permRow('microphone','muted',true)]));
+  assert.equal(by('site-permissions-feedback').textContent,'');
+  const [newMic]=captureStops(by);
+  assert.equal(newMic.disabled,false);
+  assert.deepEqual(by('site-permissions-rows').children.map(r=>r.dataset.capture),['none','muted']);
+  newMic.click();
+  assert.deepEqual(last(),{v:1,action:'stopSiteCapture',id:'1',origin:permOrigin,receipt:'6',kind:'microphone'});
+  assert.equal(messages.length,2);
+});
+
+test('Site permissions only expose the active private page via palette, with no ordinary site control leak',()=>{
+  const {ui,by,showPerm,viaSite,viaPalette,messages,last}=permissionFixture();
+  showPerm(makePermission('7'));
+  viaSite();
+  const host='http://private.test:8123';
+  ui.page(host+'/private-room?token=not-shown',false,false);
+  showPerm(makePermission('8',host,[permRow('camera','muted',true),permRow('microphone')]),'2');
+  assert.equal(by('site-permissions-panel').hidden,true);
+  assert.equal(by('site').hidden,true);
+  assert.equal(by('site').attrs.get('aria-label'),'Настройки сайта');
+  assert.equal(by('site-permissions-choice').disabled,true);
+  viaSite();
+  assert.equal(by('site-permissions-panel').hidden,true);
+  viaPalette();
+  assert.equal(by('site-permissions-panel').hidden,false);
+  assert.equal(by('site-permissions-origin').textContent,host);
+  assert.doesNotMatch(by('site-permissions-panel').textContent,/media\.test|private-room|token/);
+  captureStops(by)[0].click();
+  assert.deepEqual(last(),{v:1,action:'stopSiteCapture',id:'2',origin:host,receipt:'8',kind:'camera'});
+  assert.equal(messages.length,1);
+});
+
+test('Site permission validation rejects malformed or mismatched origin, receipt and state; legacy remains unchanged',()=>{
+  const {ui,by,showPerm,viaSite,viaPalette,messages}=permissionFixture();
+  const bad=[
+    makePermission('01'),makePermission('0'),makePermission('18446744073709551616'),
+    makePermission('1','https://MEDIA.test'),makePermission('1',permOrigin+':443'),
+    makePermission('1',permOrigin+'/'),makePermission('1',permOrigin+'?x=1'),
+    makePermission('1','https://name:pass@media.test'),makePermission('1','https://other.test'),
+    makePermission('1',permOrigin,[permRow('camera'),permRow('camera')]),
+    makePermission('1',permOrigin,[permRow('camera','unknown',true),permRow('microphone')]),
+    makePermission('1',permOrigin,[permRow('camera','active','true'),permRow('microphone')]),
+    makePermission('1',permOrigin,[permRow('camera','enabled'),permRow('microphone')]),
+    undefined
+  ];
+  for (const packet of bad) {
+    showPerm(packet);
+    viaSite();
+    assert.equal(by('site-permissions-choice').hidden,true);
+    assert.equal(by('site-permissions-panel').hidden,true);
+  }
+  viaPalette();
+  assert.equal(by('pal-site-permissions').hidden,true);
+  assert.equal(by('site-permissions-panel').hidden,true);
+  assert.equal(by('zoom').attrs.get('aria-label'),'Масштаб сайта');
+  assert.equal(messages.length,0);
+  ui.togglePalette();
+  const canonical='https://xn--bcher-kva.test:444';
+  ui.page('https://bücher.test:444/catalog',false,false);
+  showPerm(makePermission('9',canonical), '1', {host:'xn--bcher-kva.test',zoom:1,keepLoaded:false});
+  viaPalette();
+  assert.equal(by('site-permissions-origin').textContent,canonical);
+  assert.equal(messages.length,1); // native Escape restore when no earlier Shell focus origin
+});
+
+test('Site permission receipts retire on navigation, scope loss or a same-address native invalidation',()=>{
+  const f=permissionFixture(), {ui,by,showPerm,viaSite,messages}=f;
+  const active=[permRow('camera','active',true),permRow('microphone','muted',true)];
+  const pane=by('site-permissions-panel');
+  showPerm(makePermission('10',permOrigin,active)); viaSite();
+  const [stale] = captureStops(by);
+  ui.page(permOrigin+'/another-document',false,false);
+  stale.onclick();
+  assert.equal(pane.hidden,true);
+  showPerm(makePermission('10',permOrigin,active)); viaSite();
+  assert.equal(pane.hidden,true);
+  showPerm(makePermission('11',permOrigin,active)); viaSite();
+  assert.equal(pane.hidden,false);
+  let [staleSame] = captureStops(by);
+  showPerm(undefined); // Rust withholds permissions during an exact-URL reload
+  staleSame.onclick();
+  showPerm(makePermission('11',permOrigin,active)); viaSite();
+  assert.equal(pane.hidden,true);
+  showPerm(makePermission('12',permOrigin,active)); viaSite();
+  [staleSame] = captureStops(by);
+  showPerm(makePermission('13','https://next.test',active)); // packet before page bridge
+  staleSame.onclick();
+  viaSite();
+  assert.equal(pane.hidden,true);
+  ui.page('https://next.test/lesson',false,false); viaSite();
+  assert.equal(pane.hidden,false);
+  assert.equal(by('site-permissions-origin').textContent,'https://next.test');
+  ui.page('file:///tmp/example.html',false,false);
+  assert.equal(pane.hidden,true);
+  assert.equal(captureStops(by).length,0);
+  assert.equal(messages.length,0);
 });
