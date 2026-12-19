@@ -92,6 +92,7 @@ enum Message {
     StartChecked(Instant, bool),
     Title(ViewKey),
     DownloadChanged,
+    FlushTabs,
     #[cfg(target_os = "macos")]
     CaptureStopped(u64),
     FindResult(ViewKey, u64, String),

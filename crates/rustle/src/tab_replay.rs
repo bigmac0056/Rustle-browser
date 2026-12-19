@@ -7,6 +7,7 @@ pub(crate) struct Replay {
     step: usize,
     deadline: Instant,
     earlier: u64,
+    long_id: u64,
 }
 impl Replay {
     pub(crate) fn new(origin: &str, phase: &str) -> AppResult<Self> {
@@ -40,6 +41,7 @@ impl Replay {
             step: 0,
             deadline: Instant::now() + Duration::from_secs(20),
             earlier: 0,
+            long_id: 0,
         })
     }
     pub(crate) fn check(&self, s: &Session) -> AppResult<()> {
@@ -187,12 +189,12 @@ impl Replay {
             return Ok(());
         }
         if !self.restoring && self.step == 9 {
-            let t = &a.tabs[a.idx(1).ok_or("missing first tab")?];
+            let t = &a.tabs[a.idx(self.long_id).ok_or("missing long tab")?];
             if t.view.is_none() {
                 if !(2400. ..=2600.).contains(&t.state.scroll_y) || !t.url().ends_with("/long") {
                     return Err("Offload did not capture exact URL and scroll".into());
                 }
-                a.select(1, false)?;
+                a.select(self.long_id, false)?;
                 if a.tabs[a.current()].generation != self.earlier + 1 {
                     return Err("Offload did not rebuild one renderer generation".into());
                 }
@@ -270,7 +272,7 @@ impl Replay {
                 ),
                 8 => (
                     false,
-                    "location.pathname==='/long' && scrollY>=2400 && document.querySelector('#focus')?.value==='lost after offload'",
+                    "location.pathname==='/long' && scrollY>=2400 && document.querySelector('#focus')?.value===''",
                 ),
                 10 | 11 => (
                     false,
@@ -400,27 +402,38 @@ impl Replay {
                 if a.tabs[a.current()].generation != self.earlier {
                     return Err("SPA navigation recreated the WebView".into());
                 }
-                a.navigate(&self.url("/long")?)?;
+                // A tab with SPA history must stay live. Test offload on a clean GET.
+                a.create(
+                    SessionTab {
+                        url: Some(self.url("/long")?),
+                        ..Default::default()
+                    },
+                    false,
+                )?;
+                self.long_id = a.active;
+                self.earlier = a.tabs[a.current()].generation;
                 self.advance("shell URL and title followed hash; same renderer");
             }
             7 => {
-                a.content().evaluate_script(
-                    "document.querySelector('#focus').value='lost after offload'; scrollTo(0,2500)",
-                )?;
-                self.advance("set form and scroll in long page");
+                a.content().evaluate_script("scrollTo(0,2500)")?;
+                self.advance("scrolled clean long page");
             }
             8 => {
                 a.select(2, false)?;
-                self.advance("verified original form and scroll; inactive deadline started");
+                self.advance("verified clean field and scroll; inactive deadline started");
             }
             10 => {
+                if a.tabs[a.idx(1).ok_or("missing SPA")?].view.is_none() {
+                    return Err("SPA history was discarded".into());
+                }
                 a.close(1)?;
+                a.close(self.long_id)?;
                 a.reopen()?;
-                if a.active == 1 {
+                if a.active == self.long_id {
                     return Err("Reopen reused the closed tab ID".into());
                 }
                 self.advance(
-                    "reload restored scroll but not form, close/reopen allocated distinct ID",
+                    "reload restored scroll and protected SPA history, close/reopen allocated distinct ID",
                 );
             }
             11 => {

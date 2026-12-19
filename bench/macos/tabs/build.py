@@ -1,5 +1,7 @@
 """Create an isolated release binary. No benchmark commands in the shipped app."""
 
+import io
+import tarfile
 import pathlib
 import plistlib
 import shutil
@@ -15,11 +17,20 @@ if not name.isalnum():
     raise SystemExit("Use an alphanumeric build name")
 src = qa / name / "src"
 src.mkdir(parents=True)
-for f in ("Cargo.toml", "Cargo.lock"):
-    shutil.copy2(repo / f, src / f)
-shutil.copytree(repo / "crates", src / "crates")
+integrated = sys.argv[2:] == ["integrated"]
+if integrated:
+    for f in ("Cargo.toml", "Cargo.lock"):
+        shutil.copy2(repo / f, src / f)
+    shutil.copytree(repo / "crates", src / "crates")
+else:
+    baseline = "186fc453d968b216aa1b8f9ce772215348d2fde6"
+    archive = subprocess.check_output(
+        ["git", "archive", baseline, "Cargo.toml", "Cargo.lock", "crates"], cwd=repo
+    )
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        files.extractall(src, filter="data")
 shutil.copy2(here / "public.txt", src / "crates/rustle/assets")
-for variant in sys.argv[2:]:
+for variant in ([] if integrated else sys.argv[2:]):
     full = variant == "full"
     if full:
         variant = "shell"
@@ -80,6 +91,7 @@ edit(
     'SNAPS.fetch_add(1,std::sync::atomic::Ordering::Relaxed); self.shell_js(&format!("window.rustleUi?.tabs({msg})"))?;',
 )
 with (code / "app.rs").open("a") as f:
+    f.write(f"\nconst QA_INTEGRATED: bool = {str(integrated).lower()};\n")
     f.write("\n" + (here / "driver.rs").read_text())
 target = qa / "target"
 subprocess.run(

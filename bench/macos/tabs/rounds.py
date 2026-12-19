@@ -99,6 +99,8 @@ def run(suite, op, sample, data, port):
         data["ids"] = ids
         time.sleep(2)
         sample("loaded")
+        data["burst"] = op("burst")
+        sample("events")
         op("age")
         time.sleep(9)
         state = sample("idle")

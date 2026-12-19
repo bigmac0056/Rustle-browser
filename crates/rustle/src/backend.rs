@@ -230,6 +230,8 @@ struct ViewOwner {
     shareable: Cell<bool>,
     local_start: Cell<bool>,
     #[cfg(target_os = "macos")]
+    network_decisions: Cell<u8>,
+    #[cfg(target_os = "macos")]
     capture_epoch: Cell<u64>,
     #[cfg(target_os = "macos")]
     capture_process_alive: Cell<bool>,
@@ -314,6 +316,8 @@ impl BrowserEngine for WryEngine<'_> {
             Rc::new(ViewOwner {
                 key: Cell::new(key),
                 local_start: Cell::new(self.start_html.is_some() && self.memory_url.is_none()),
+                #[cfg(target_os = "macos")]
+                network_decisions: Cell::new(0),
                 #[cfg(target_os = "macos")]
                 capture_epoch: Cell::new(0),
                 #[cfg(target_os = "macos")]
@@ -446,6 +450,12 @@ impl BrowserEngine for WryEngine<'_> {
                                 nav_owner.capture_document_changed();
                             }
                             if allow && url != "about:blank" {
+                                // A same-address POST may have no back entry. Count even
+                                // subframes conservatively, independently of capture receipts.
+                                #[cfg(target_os = "macos")]
+                                nav_owner
+                                    .network_decisions
+                                    .set(nav_owner.network_decisions.get().saturating_add(1));
                                 nav_owner.local_start.set(false);
                                 nav_owner.pin();
                             }
@@ -606,6 +616,13 @@ impl TabView for WryView {
     }
 }
 impl WryView {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn first_network_document(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.network_decisions.get() == 1)
+    }
+
     pub(crate) fn native_content_key(&self) -> Option<ViewKey> {
         cfg!(target_os = "macos").then_some(self.owner.as_ref()?.key.get())
     }

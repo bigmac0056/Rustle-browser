@@ -238,6 +238,7 @@ pub struct App {
     palette_serial: u64,
     palette_focus: Option<PaletteFocus>,
     permission_authority: RefCell<site_permissions::Authority>,
+    refresh_queued: std::cell::Cell<bool>,
     published_permissions: RefCell<Option<site_permissions::Snapshot>>,
     split: RefCell<Option<crate::split_view::Pair>>,
     split_published: RefCell<Option<crate::split_view::LayoutState>>,
@@ -646,6 +647,7 @@ impl App {
             palette_serial: 0,
             palette_focus: None,
             permission_authority: Default::default(),
+            refresh_queued: Default::default(),
             published_permissions: Default::default(),
             split: Default::default(),
             split_published: Default::default(),
@@ -1260,7 +1262,18 @@ impl App {
         };
         crate::native_ui::recent_pages(self.proxy.instance(), visits);
     }
+    // Defer only passive notifications. Selection, permission changes and
+    // commands still synchronously publish the freshest possible snapshot.
+    fn queue_tabs_refresh(&self) -> AppResult<()> {
+        if !self.refresh_queued.replace(true) && self.proxy.send_event(Message::FlushTabs).is_err()
+        {
+            self.refresh_queued.set(false);
+            self.tabs_ui()?;
+        }
+        Ok(())
+    }
     fn tabs_ui(&self) -> AppResult<()> {
+        self.refresh_queued.set(false);
         let current = &self.tabs[self.current()];
         let site=current.prefs_host.as_ref().filter(|_|!current.private).map(|domain|json!({"host":domain,"zoom":f64::from(current.prefs.zoom_percent)/100.,"keepLoaded":current.prefs.keep_loaded}));
         let entries = self
@@ -3106,7 +3119,19 @@ impl App {
         t.repaint = false;
         t.media_check = Instant::now();
         t.idle_poll = None;
-        v.evaluate_script_with_callback(include_str!("../assets/metadata.js"), move |data| {
+        // Return no metadata on a veto; no values from a form leave the document.
+        let capture = include_str!("../assets/metadata.js");
+        let guarded;
+        let script = if offload {
+            guarded = format!(
+                "({}) && ({capture})",
+                include_str!("../assets/cold-safe.js")
+            );
+            &guarded
+        } else {
+            capture
+        };
+        v.evaluate_script_with_callback(script, move |data| {
             let _ = p.send_event(Message::Metadata(
                 key,
                 stamp,
@@ -3212,7 +3237,7 @@ impl App {
             }
         }
         if p.offload {
-            if valid_capture || !navigation_changed {
+            if valid_capture && !navigation_changed {
                 self.release_if_due(i)?;
             } else if key.id != self.active {
                 self.tabs[i].inactive_since = Instant::now();
@@ -3223,20 +3248,52 @@ impl App {
                 self.page()?;
                 self.library_rows()?;
             }
-            self.tabs_ui()?;
+            self.queue_tabs_refresh()?;
         }
         Ok(())
     }
+    // Check again after the asynchronous metadata read. Neither a stale
+    // callback nor a missing response should cause a renderer to be dropped.
+    fn cold_due(&self, t: &Tab) -> bool {
+        if t.id == self.active
+            || !t.eligible(self.config.inactivity_seconds)
+            || !backend::is_network(t.url())
+            || t.state.pinned
+            || t.manager.is_some()
+            || t.pending_scroll.is_some()
+            || self.split_protects(t.key())
+            || self.downloads.borrow().is_transfer_active(t.key())
+        {
+            return false;
+        }
+        let Some(view) = &t.view else {
+            return false;
+        };
+        #[cfg(target_os = "macos")]
+        if !view.first_network_document()
+            || view
+                .capture_document()
+                .is_none_or(|(key, _, url)| key != t.key() || url != t.url())
+            || [CaptureKind::Camera, CaptureKind::Microphone]
+                .into_iter()
+                .any(|kind| {
+                    !matches!(
+                        view.capture_state(kind).capture,
+                        site_permissions::Capture::None
+                    )
+                })
+        {
+            return false;
+        }
+        !view.can_go_forward().unwrap_or(true) && !view.can_go_back().unwrap_or(true)
+    }
+
     fn release_if_due(&mut self, i: usize) -> AppResult<()> {
         if self.split_protects(self.tabs[i].key()) {
             return Ok(());
         }
-        let t = &mut self.tabs[i];
-        if t.id != self.active
-            && t.eligible(self.config.inactivity_seconds)
-            && !self.downloads.borrow().is_transfer_active(t.key())
-        {
-            t.release();
+        if self.cold_due(&self.tabs[i]) {
+            self.tabs[i].release();
             self.dirty = true;
             self.tabs_ui()?;
             self.save()?;
@@ -3273,7 +3330,7 @@ impl App {
             {
                 self.tabs[i].pending = None;
                 if p.offload {
-                    self.release_if_due(i)?;
+                    self.tabs[i].inactive_since = Instant::now();
                 }
             }
         }
@@ -3293,15 +3350,15 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         self.sample_blocker()?;
-        if let Some(i) = self.tabs.iter().position(|t| {
-            t.id != self.active
-                && !self.split_protects(t.key())
-                && t.pending.is_none()
-                && t.eligible(self.config.inactivity_seconds)
-                && !self.downloads.borrow().is_transfer_active(t.key())
-        }) {
+        if let Some((i, _)) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.pending.is_none() && self.cold_due(t))
+            .min_by_key(|(_, t)| t.inactive_since)
+        {
             let (i, _) = self.sync_url(i)?;
-            if self.tabs[i].eligible(self.config.inactivity_seconds) {
+            if self.cold_due(&self.tabs[i]) {
                 self.request_metadata(i, true)?;
             }
         } else if let Some(i) = self.tabs.iter().position(|t| {
@@ -3448,7 +3505,8 @@ impl App {
             }
             // The native callbacks already applied one owning window's journal
             // rules. A background/completed renderer need not still be active.
-            Message::DownloadChanged if !self.in_private() => self.tabs_ui()?,
+            Message::DownloadChanged if !self.in_private() => self.queue_tabs_refresh()?,
+            Message::FlushTabs if self.refresh_queued.get() => self.tabs_ui()?,
             #[cfg(target_os = "macos")]
             Message::CaptureStopped(receipt) => self.site_capture_completed(*receipt)?,
             Message::FindResult(k, n, s)

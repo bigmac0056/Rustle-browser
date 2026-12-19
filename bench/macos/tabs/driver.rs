@@ -55,9 +55,10 @@ impl App {
                 }
             }
             "age" => {
+                let offset = if QA_INTEGRATED { self.config.inactivity_seconds } else { 0 };
                 for t in &mut self.tabs {
                     if t.id != self.active {
-                        t.inactive_since = now - Duration::from_secs(90 - t.id.min(20));
+                        t.inactive_since = now - Duration::from_secs(offset + 90 - t.id.min(20));
                     }
                 }
             }
