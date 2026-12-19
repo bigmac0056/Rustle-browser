@@ -334,6 +334,7 @@ impl App {
             before.restore(self);
             return Err(e);
         }
+        let split_left = self.retire_invisible_split();
         // A pending compositor fallback or pristine check may refer to a
         // moved background tab even when the selected renderer did not change.
         let visible_key =
@@ -372,6 +373,8 @@ impl App {
                 self.focus_content()?;
             }
             self.library_rows()?;
+        } else if split_left {
+            self.resize()?;
         }
         self.tabs_ui()
     }

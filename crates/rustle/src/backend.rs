@@ -606,6 +606,40 @@ impl TabView for WryView {
     }
 }
 impl WryView {
+    pub(crate) fn native_content_key(&self) -> Option<ViewKey> {
+        cfg!(target_os = "macos").then_some(self.owner.as_ref()?.key.get())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn owns_window_responder(&self, expected: &Window) -> bool {
+        use objc2::{ClassType, MainThreadMarker, rc::Retained};
+        use tao::platform::macos::WindowExtMacOS;
+        use wry::WebViewExtMacOS;
+
+        if MainThreadMarker::new().is_none() || self.owner.is_none() {
+            return false;
+        }
+        let web = self.web.webview();
+        let Some(window) = web.window() else {
+            return false;
+        };
+        if !window.isKeyWindow()
+            || Retained::as_ptr(&window).cast::<()>() != expected.ns_window().cast::<()>()
+        {
+            return false;
+        }
+        let Some(responder) = window.firstResponder().and_then(|r| r.downcast().ok()) else {
+            return false;
+        };
+        let parent = web.as_super().as_super();
+        std::ptr::eq(&*responder, parent) || responder.isDescendantOf(parent)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn owns_window_responder(&self, _expected: &Window) -> bool {
+        false
+    }
+
     fn capture_document_changed(&self) {
         if let Some(owner) = &self.owner {
             owner.capture_document_changed();

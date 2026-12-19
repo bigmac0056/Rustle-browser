@@ -42,6 +42,8 @@ pub(crate) mod ad_replay;
 pub(crate) mod ai_smoke;
 #[path = "ai_view.rs"]
 mod ai_view;
+#[path = "app_split.rs"]
+mod app_split;
 #[path = "library.rs"]
 pub(crate) mod library;
 #[path = "library_smoke.rs"]
@@ -233,6 +235,8 @@ pub struct App {
     palette_focus: Option<PaletteFocus>,
     permission_authority: RefCell<site_permissions::Authority>,
     published_permissions: RefCell<Option<site_permissions::Snapshot>>,
+    split: RefCell<Option<crate::split_view::Pair>>,
+    split_published: RefCell<Option<crate::split_view::LayoutState>>,
     poll_stamp: u64,
     pub shell_ready: bool,
     last_page: Option<PageUi>,
@@ -623,6 +627,8 @@ impl App {
             palette_focus: None,
             permission_authority: Default::default(),
             published_permissions: Default::default(),
+            split: Default::default(),
+            split_published: Default::default(),
             poll_stamp: 0,
             shell_ready: false,
             last_page: None,
@@ -767,8 +773,9 @@ impl App {
     }
     pub fn resize(&self) -> AppResult<()> {
         let l = self.layout();
-        let (mut page, side) = l.with_sidebar(self.ai.open && !self.appearance);
+        let (mut page, mut side) = l.with_sidebar(self.ai.open && !self.appearance);
         let mut shell = l.shell;
+        let split = self.split_layout_for(l);
         if self.appearance {
             let (expanded, content, drawer) = l.appearance();
             shell = expanded;
@@ -776,6 +783,28 @@ impl App {
             let rect = |b: rustle_core::Bounds| [b.x, b.y, b.width, b.height];
             let areas = json!([rect(l.shell), rect(drawer)]);
             self.shell_js(&format!("window.rustleUi?.appearance({areas})"))?;
+        }
+        if let Some(state) = &split
+            && !state.suspended
+            && let Some(right) = state.right
+        {
+            shell = rustle_core::Bounds {
+                x: 0.,
+                y: 0.,
+                width: (l.shell.x + l.shell.width)
+                    .max(l.content.x + l.content.width)
+                    .round(),
+                height: (l.shell.y + l.shell.height)
+                    .max(l.content.y + l.content.height)
+                    .round(),
+            };
+            if side.has_area() {
+                let end = (side.x + side.width).round();
+                side.x = right.x + right.width;
+                side.y = right.y;
+                side.height = right.height;
+                side.width = end - side.x;
+            }
         }
         if let Some(v) = &self.ai_view {
             if side.has_area() {
@@ -788,22 +817,35 @@ impl App {
         }
         self.shell.set_visible(shell.has_area())?;
         let behind = self.opening_start.and_then(|o| o.backdrop);
+        let pair_ref = self.split.borrow();
         for t in &self.tabs {
             if let Some(v) = &t.view {
-                let waiting = self.opening_start.is_some_and(|o| o.target == t.key());
-                let backdrop = behind == Some(t.key());
-                let active = t.id == self.active && (!waiting || behind.is_some());
-                let same_space = t.private || t.space == self.spaces.active;
-                let shown = same_space && page.has_area() && (active || backdrop);
-                if shown {
-                    v.set_bounds(page)?;
+                let waiting =
+                    split.is_none() && self.opening_start.is_some_and(|o| o.target == t.key());
+                let target = if let (Some(layout), Some(pair)) = (&split, pair_ref.as_ref()) {
+                    if t.key() == pair.left {
+                        layout.left.map(rustle_core::Bounds::from)
+                    } else if t.key() == pair.right {
+                        layout.right.map(rustle_core::Bounds::from)
+                    } else {
+                        None
+                    }
+                } else {
+                    let backdrop = behind == Some(t.key());
+                    let active = t.id == self.active && (!waiting || behind.is_some());
+                    (self.tab_visible(t) && (active || backdrop)).then_some(page)
+                };
+                let target = target.filter(|area| area.has_area());
+                if let Some(bounds) = target {
+                    v.set_bounds(bounds)?;
                     #[cfg(target_os = "macos")]
                     v.prepare_start_frame(waiting);
                 }
-                v.set_visible(shown)?;
+                v.set_visible(target.is_some())?;
             }
         }
-        Ok(())
+        drop(pair_ref);
+        self.publish_split_layout(split)
     }
     fn idx(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
@@ -1141,6 +1183,9 @@ impl App {
                     json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none() && t.url()!=ABOUT,"private":t.private});
                 entry["pinned"] = json!(t.state.pinned);
                 entry["canPin"] = json!(t.can_pin());
+                if self.can_split_with(t) {
+                    entry["canSplit"] = json!(true);
+                }
                 entry["symbol"] = if t.private {
                     json!("private")
                 } else if let Some(domain) = t.prefs_host.as_deref() {
@@ -1408,6 +1453,7 @@ impl App {
                 let t = &self.tabs[source];
                 if t.private
                     || !self.tab_visible(t)
+                    || self.split_protects(t.key())
                     || t.busy
                     || t.navigation != 0
                     || t.url() != ABOUT
@@ -1667,6 +1713,9 @@ impl App {
         let Some(index) = self.idx_visible(id) else {
             return Ok(());
         };
+        if self.select_split_pane(id, focus_address)? {
+            return Ok(());
+        }
         let needs_start_frame =
             self.tabs[index].view.is_none() && (focus_address || self.tabs[index].generation > 0);
         let reused = if let Some(i) = source {
@@ -1678,6 +1727,7 @@ impl App {
             self.load(id)?;
         }
         if self.active != id {
+            self.retire_split();
             self.permission_authority.borrow_mut().clear();
             self.cancel_palette_focus();
             self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
@@ -1851,6 +1901,14 @@ impl App {
         if self.tabs.len() == 1 {
             self.exit_requested = true;
             return Ok(());
+        }
+        if let Some(peer) = self.split_peer(id) {
+            self.retire_split();
+            if id == self.active {
+                self.select_ready(peer, false, None)?;
+            } else {
+                self.resize()?;
+            }
         }
         if id == self.active {
             self.start_check = None;
@@ -2038,6 +2096,7 @@ impl App {
     }
 
     pub fn native(&mut self, a: Action) -> AppResult<()> {
+        self.split_focus_from_responder()?;
         if a != Action::TabPalette {
             self.cancel_palette_focus();
         }
@@ -2196,6 +2255,7 @@ impl App {
         if self.memory && action != "ready" {
             return Ok(());
         }
+        self.split_focus_from_responder()?;
         let value = obj["value"].as_str().unwrap_or("");
         let id = obj["id"]
             .as_str()
@@ -2215,6 +2275,7 @@ impl App {
                 }
                 self.page()?;
                 self.tabs_ui()?;
+                self.publish_split_layout(self.split_layout())?;
                 self.shell_js("window.rustleUi?.aiState?.(false)")?;
             }
             "navigate" => self.navigate(value)?,
@@ -2222,6 +2283,11 @@ impl App {
             "back" => self.native(Action::Back)?,
             "forward" => self.native(Action::Forward)?,
             "downloads" => self.native(Action::Downloads)?,
+            "splitView" => {
+                if let Some(command) = crate::split_view::Command::decode(body) {
+                    self.split_command(command)?;
+                }
+            }
             "stopSiteCapture" => {
                 if let Some(request) = StopRequest::decode(body) {
                     self.stop_site_capture(request)?;
@@ -2795,6 +2861,9 @@ impl App {
         Ok(())
     }
     fn release_if_due(&mut self, i: usize) -> AppResult<()> {
+        if self.split_protects(self.tabs[i].key()) {
+            return Ok(());
+        }
         let t = &mut self.tabs[i];
         if t.id != self.active
             && t.eligible(self.config.inactivity_seconds)
@@ -2809,6 +2878,7 @@ impl App {
     }
     pub fn tick(&mut self) -> AppResult<()> {
         self.sync_profile()?;
+        self.split_focus_from_responder()?;
         if let Some(check) = self
             .start_check
             .filter(|c| c.since.elapsed() >= Duration::from_millis(250))
@@ -2856,6 +2926,7 @@ impl App {
         self.sample_blocker()?;
         if let Some(i) = self.tabs.iter().position(|t| {
             t.id != self.active
+                && !self.split_protects(t.key())
                 && t.pending.is_none()
                 && t.eligible(self.config.inactivity_seconds)
                 && !self.downloads.borrow().is_transfer_active(t.key())
@@ -2887,6 +2958,26 @@ impl App {
             )
         {
             return Ok(());
+        }
+        if matches!(
+            m,
+            Message::Page(..)
+                | Message::Popup(..)
+                | Message::Appearance(_)
+                | Message::SearchChoice(..)
+                | Message::AiShell(_)
+                | Message::AiCaptured(..)
+                | Message::AiValidate(..)
+                | Message::AiWorker(..)
+                | Message::AgentReply(..)
+                | Message::FindResult(..)
+                | Message::PaletteOpened(..)
+        ) {
+            self.split_focus_from_responder()?;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(m, Message::CaptureStopped(_)) {
+            self.split_focus_from_responder()?;
         }
         match m {
             Message::Shell(body) => self.shell_command(body)?,

@@ -23,6 +23,7 @@ mod navigation_smoke;
 mod paths;
 mod site_permissions;
 mod smoke;
+mod split_view;
 mod storage;
 mod tabs;
 mod view;
