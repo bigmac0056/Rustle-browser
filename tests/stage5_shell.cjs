@@ -63,6 +63,12 @@ function setup() {
   for (const id of ['space-name','space-target','space-confirm','space-cancel','space-error','space-destination-help'])
     by('space-form').append(by(id));
   by('space-open').append(by('space-active-label'));
+  for (const id of ['browser-profile-title','browser-profile-create','browser-profile-close','browser-profile-note',
+    'browser-profile-list','browser-profile-form']) by('browser-profile-panel').append(by(id));
+  for (const id of ['browser-profile-name','browser-profile-confirm','browser-profile-cancel','browser-profile-error'])
+    by('browser-profile-form').append(by(id));
+  for (const id of ['bookmark-import-title','bookmark-import-summary','bookmark-import-note','bookmark-import-rows',
+    'bookmark-import-apply','bookmark-import-cancel']) by('bookmark-import-preview').append(by(id));
   by('space-profile-note').raw=/<p id="space-profile-note"[^>]*>([^<]+)<\/p>/.exec(html)[1];
   const allowed = new Set('button div p span option img'.split(' '));
   const events = new Map();
@@ -1366,4 +1372,204 @@ test('Space capability clears all names/actions on private or legacy snapshots a
   assert.equal(by('space-open').hidden,true);
   assert.equal(by('space-list').children.length,0);
   assert.equal(messages.length,0);
+});
+
+const namedProfile='12345678-1234-4123-a123-123456789abc';
+const profileModel={activeId:'default',items:[
+  {id:'default',name:'Стандартный'},{id:namedProfile,name:'Рабочий'}]};
+const profileOp=(op,fields)=>({v:1,action:'browserProfile',op,...fields});
+function browserFixture(placement='top') {
+  const pub=paletteTab('1','Public','public.test');
+  const pvt=paletteTab('2','Private','private.test',{private:true});
+  const f=paletteFixture([pub,pvt],'1',placement);
+  const showProfiles=(model=profileModel,active='1')=>f.show([pub,pvt],active,{
+    browserProfiles:model,activePrivate:active==='2'});
+  const reveal=()=>{
+    f.ui.togglePalette(); f.click('palette-mode-commands'); f.input('профили браузера'); f.key('Enter');
+  };
+  showProfiles();
+  return {...f,reveal,showProfiles,pub,pvt};
+}
+test('Browser profile list binds native profile IDs and keeps the current-window draft',()=>{
+  for (const axis of ['top','bottom','left','right']) {
+    const {by,document,reveal,messages,last}=browserFixture(axis);
+    const origin=by('address');
+    origin.value='not submitted';
+    origin.focus();
+    reveal();
+    const [active,other]=by('browser-profile-list').children;
+    const pane=by('browser-profile-panel');
+    assert.equal(pane.hidden,false);
+    assert.equal(document.activeElement,active);
+    assert.equal(active.attrs.get('aria-current'),'true');
+    active.click();
+    assert.equal(document.activeElement,origin);
+    assert.equal(messages.length,0);
+    reveal();
+    const [current,target]=by('browser-profile-list').children;
+    pane.onkeydown(actionKey(axis==='left'||axis==='right'?'ArrowDown':'ArrowRight'));
+    assert.equal(document.activeElement,target);
+    assert.equal(current.attrs.get('aria-current'),'true');
+    assert.equal(target.dataset.profileId,namedProfile);
+    const choose=target.onclick;
+    target.click(); choose(); other.click();
+    assert.deepEqual(last(),profileOp('open',{profileId:namedProfile}));
+    assert.equal(messages.length,1);
+    assert.equal(pane.hidden,true);
+    assert.equal(origin.value,'not submitted');
+  }
+});
+test('Browser profile creation rejects forged private, stale or duplicate input without exposing its draft',()=>{
+  const {by,click,document,events,reveal,showProfiles,messages,last}=browserFixture();
+  const name=by('browser-profile-name'), pane=by('browser-profile-panel');
+  const form=by('browser-profile-form');
+  const submit=()=>form.onsubmit(actionKey('Enter'));
+  by('address').focus();
+  reveal(); click('browser-profile-create');
+  for (const invalid of ['','x'.repeat(49),'broken\u202e','рАбОчИй']) {
+    name.value=invalid; submit();
+    assert.equal(name.attrs.get('aria-invalid'),'true');
+  }
+  assert.equal(messages.length,0);
+  name.value=' Draft ';
+  name.oncompositionstart(); submit();
+  assert.equal(messages.length,0);
+  name.oncompositionend();
+  events.get('keydown')(paletteEvent('Escape'));
+  assert.equal(pane.hidden,true);
+  assert.equal(name.value,'');
+  assert.equal(document.activeElement,by('address'));
+  reveal(); click('browser-profile-create');
+  name.value='Не переносить';
+  showProfiles(profileModel,'2');
+  submit(); click('browser-profile-create');
+  assert.equal(messages.length,0);
+  assert.equal(by('pal-browser-profiles').hidden,true);
+  assert.equal(by('browser-profile-list').children.length,0);
+  assert.equal(name.value,'');
+  showProfiles();
+  reveal(); click('browser-profile-create');
+  name.value='  Учёба 🌱 ';
+  submit(); submit();
+  assert.deepEqual(last(),profileOp('create',{name:'Учёба 🌱'}));
+  assert.equal(messages.length,1);
+});
+test('Browser profile command is absent from legacy, private and malformed profile snapshots',()=>{
+  const {ui,by,click,input,key,show,showProfiles,pub,pvt,messages}=browserFixture();
+  const malformed = [{activeId:'../../profile',items:profileModel.items},
+    {activeId:'default',items:[profileModel.items[0],{id:namedProfile.toUpperCase(),name:'Broken'}]},
+    {activeId:'default',items:[profileModel.items[0],{id:namedProfile,name:'Bidi\u202e'}]}];
+  show([pub,pvt]);
+  for (const options of [null,...malformed,'private']) {
+    if (options==='private') showProfiles(profileModel,'2');
+    else if (options) showProfiles(options);
+    ui.togglePalette();
+    click('palette-mode-commands'); input('профили браузера'); key('Enter');
+    click('pal-browser-profiles');
+    assert.equal(by('browser-profile-panel').hidden,true);
+    assert.equal(by('pal-browser-profiles').hidden,true);
+    assert.equal(by('browser-profile-list').children.length,0);
+    if (options!=='private') ui.togglePalette();
+  }
+  assert.ok(messages.every(m=>m.action!=='browserProfile'));
+});
+const sampleBookmark = {title:'Fixture bookmark',host:'fixture.test'};
+const previewOf=(token,rows=[sampleBookmark],fields={})=>({
+  token,newCount:rows.length,duplicateCount:0,skippedCount:0,remaining:0,rows,...fields});
+function importFixture() {
+  const context=setup(), {ui,click}=context;
+  const pub=paletteTab('1','Fixture','fixture.test'), pvt=paletteTab('2','Private','private.test',{private:true});
+  const show=(active='1',extra={})=>ui.tabs(snapshot(active,[pub,pvt],{browserProfiles:profileModel,...extra}));
+  show();
+  ui.page('https://fixture.test/old',false,false);
+  click('library-open');
+  return {...context,show};
+}
+test('Bookmark import chooser only stages a bounded read-only preview and Escape cancels exactly once',()=>{
+  const {ui,by,click,events,document,messages,last}=importFixture();
+  const pane=by('bookmark-import-preview'), rows=by('bookmark-import-rows');
+  const hostile={title:'<img onerror=run()>',host:'fixture.test',src:'https://secret.test/path?secret=1'};
+  ui.bookmarkImportPreview(previewOf('1'));
+  assert.equal(pane.hidden,true);
+  click('bookmark-import');
+  assert.deepEqual(last(),{v:1,action:'bookmarkImport'});
+  assert.equal(pane.hidden,true); // picker can return without a callback
+  const before=messages.length;
+  ui.bookmarkImportPreview(previewOf('1',[hostile],{newCount:3,duplicateCount:4,skippedCount:5,remaining:2}));
+  assert.equal(pane.hidden,false);
+  assert.equal(by('library-list').hidden,true);
+  assert.match(by('bookmark-import-summary').textContent,/Новых: 3.*Дубликатов: 4.*Пропущено: 5/);
+  assert.match(by('bookmark-import-note').textContent,/ещё 2/);
+  assert.equal(rows.children[0].children[0].textContent,hostile.title);
+  assert.equal(rows.children[0].children[0].children.length,0);
+  assert.doesNotMatch(rows.textContent,/secret|path/);
+  assert.equal(document.activeElement,by('bookmark-import-title'));
+  assert.equal(messages.length,before); // no automatic Apply on receipt
+  events.get('keydown')(paletteEvent('Escape'));
+  assert.deepEqual(last(),{v:1,action:'bookmarkImportCancel',token:'1'});
+  assert.equal(document.activeElement,by('bookmark-import'));
+  assert.equal(pane.hidden,true);
+  assert.equal(rows.children.length,0);
+  assert.equal(by('bookmark-import-summary').textContent,'');
+  click('bookmark-import-cancel'); by('bookmark-import-apply').onclick();
+  assert.equal(messages.length,before+1);
+});
+test('Bookmark import only allows explicit Apply for the fresh receipt, including native replanning',()=>{
+  const {ui,by,click,messages,last}=importFixture();
+  const pane=by('bookmark-import-preview');
+  click('bookmark-import');
+  ui.bookmarkImportPreview(previewOf('1',[],{duplicateCount:4}));
+  assert.equal(pane.hidden,false);
+  assert.equal(by('bookmark-import-apply').disabled,true);
+  const before=messages.length;
+  by('bookmark-import-apply').onclick();
+  assert.equal(messages.length,before);
+  click('bookmark-import-cancel');
+  click('bookmark-import');
+  ui.bookmarkImportPreview(previewOf('2'));
+  click('bookmark-import-apply');
+  assert.deepEqual(last(),{v:1,action:'bookmarkImportApply',token:'2'});
+  assert.equal(pane.hidden,true);
+  const applied=messages.length;
+  for (const token of ['2','1','003','bad','0']) ui.bookmarkImportPreview(previewOf(token));
+  assert.equal(pane.hidden,true);
+  ui.bookmarkImportPreview(previewOf('3',[{title:'Replanned',host:'replanned.test'}]));
+  assert.equal(pane.hidden,false);
+  assert.match(by('bookmark-import-rows').textContent,/Replanned/);
+  assert.equal(messages.length,applied);
+  click('bookmark-import-apply'); by('bookmark-import-apply').onclick();
+  assert.deepEqual(last(),{v:1,action:'bookmarkImportApply',token:'3'});
+  assert.equal(messages.length,applied+1);
+});
+test('Bookmark preview rejects invalid display data and does not survive tab, navigation, profile or library transitions',()=>{
+  const {ui,by,click,show,messages}=importFixture(), pane=by('bookmark-import-preview');
+  click('bookmark-import');
+  for (const malformed of [
+    previewOf('1',[{title:'Injected',host:'test.invalid/path'}]),
+    previewOf('1',Array(13).fill(sampleBookmark)),
+    previewOf('1',[sampleBookmark],{newCount:2}),
+    previewOf('1',[sampleBookmark],{duplicateCount:-1}),
+  ]) ui.bookmarkImportPreview(malformed);
+  assert.equal(pane.hidden,true);
+  let token=1;
+  for (const transition of [
+    ()=>ui.page('https://fixture.test/new',false,false),
+    ()=>show('1',{browserProfiles:{...profileModel,activeId:namedProfile}}),
+    ()=>click('library-history'),
+    ()=>click('library-close'),
+    ()=>show('2',{activePrivate:true}),
+  ]) {
+    click('library-open'); click('library-bookmarks'); click('bookmark-import');
+    ui.bookmarkImportPreview(previewOf(String(token++)));
+    assert.equal(pane.hidden,false);
+    transition();
+    assert.equal(pane.hidden,true);
+    assert.equal(by('bookmark-import-rows').textContent,'');
+    const before=messages.length;
+    ui.bookmarkImportPreview(previewOf(String(token)));
+    by('bookmark-import-apply').onclick();
+    assert.equal(pane.hidden,true);
+    assert.equal(messages.length,before);
+  }
+  assert.ok(messages.every(m=>m.action!=='bookmarkImportApply'));
 });

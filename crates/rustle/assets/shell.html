@@ -1197,6 +1197,31 @@ body:is([data-placement="left"], [data-placement="right"]) :is(.pal-result,.pal-
   flex: none;
 }
 #library-status:empty { display: none; }
+#bookmark-import-preview {
+  flex:1; display:flex; flex-direction:column; min-height:0; gap:5px;
+  color:var(--text-primary);
+}
+#bookmark-import-title { margin:0; font-size:14px; }
+#bookmark-import-summary, #bookmark-import-note { margin:0; color:var(--text-secondary); font-size:12px; }
+#bookmark-import-summary { color:var(--text-primary); font-weight:650; }
+#bookmark-import-rows {
+  display:flex; flex-direction:column; flex:1 1 0; min-height:0; gap:3px;
+  overflow-y:auto; scrollbar-width:thin;
+}
+.import-example {
+  display:flex; gap:12px; align-items:center; justify-content:space-between; padding:4px 7px;
+  border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--bg-elevated);
+}
+.import-example span {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; unicode-bidi:plaintext;
+}
+.import-example-host { font-size:11px; color:var(--text-secondary); }
+.import-preview-actions { display:flex; flex:none; flex-wrap:wrap; gap:5px; }
+.import-preview-actions button { min-height:26px; }
+#bookmark-import-apply:not(:disabled) { color:var(--on-accent); background:var(--accent); }
+@media(max-width:440px) {
+  .import-example { flex-direction:column; align-items:stretch; gap:0; }
+}
 
 @media (max-width: 720px) {
   .keep-text { display: none; }
@@ -1525,23 +1550,23 @@ body:is([data-placement="left"],[data-placement="right"]) #tabactions:has(#space
 }
 body:is([data-placement="left"],[data-placement="right"]) #space-open { width:100%; max-width:100%; }
 body:is([data-placement="left"],[data-placement="right"]) #space-active-label { flex:1 1 0; text-align:left; }
-#space-panel {
+#space-panel, #browser-profile-panel {
   position:fixed; z-index:102; inset:4px 4px auto auto; width:min(480px,calc(100vw - 8px));
   max-height:calc(100vh - 8px); overflow:auto; overscroll-behavior:contain;
   padding:5px 7px; color:var(--text-primary); background:var(--bg-elevated);
   border:1px solid var(--border-strong); border-radius:var(--radius-md); box-shadow:0 3px 14px #0003;
 }
-body[data-window-controls="true"] #space-panel { width:min(480px,calc(100vw - 92px)); }
-body[data-placement="bottom"] #space-panel { inset:auto 4px 4px auto; }
+body[data-window-controls="true"] :is(#space-panel,#browser-profile-panel) { width:min(480px,calc(100vw - 92px)); }
+body[data-placement="bottom"] :is(#space-panel,#browser-profile-panel) { inset:auto 4px 4px auto; }
 .space-head, .space-edit-row {
   display:flex; align-items:center; gap:4px; min-width:0;
 }
-#space-panel-title { flex:1; min-width:0; font-size:var(--font-size-sm); font-weight:700; }
-#space-panel :is(button, input, select) {
+#space-panel-title, #browser-profile-title { flex:1; min-width:0; font-size:var(--font-size-sm); font-weight:700; }
+:is(#space-panel,#browser-profile-panel) :is(button,input,select) {
   min-height:24px; height:24px; padding:1px 6px; font-size:12px; border-radius:var(--radius-sm);
 }
-#space-close { min-width:22px; margin-left:auto; }
-#space-list {
+#space-close, #browser-profile-close { min-width:22px; margin-left:auto; }
+#space-list, #browser-profile-list {
   display:flex; gap:4px; overflow:auto; padding:2px 0;
   scrollbar-width:thin; overscroll-behavior:contain;
 }
@@ -1561,9 +1586,14 @@ body[data-placement="bottom"] #space-panel { inset:auto 4px 4px auto; }
   flex:1; min-width:0; color:var(--text-primary); background:var(--bg-control);
   border:1px solid var(--border-strong);
 }
-#space-name[aria-invalid="true"] { outline:2px solid #d36363; }
+#browser-profile-form { margin:3px 0; }
+#browser-profile-name {
+  flex:1; min-width:0; color:var(--text-primary); background:var(--bg-control);
+  border:1px solid var(--border-strong);
+}
+#space-name[aria-invalid="true"], #browser-profile-name[aria-invalid="true"] { outline:2px solid #d36363; }
 #space-destination-help { margin:0; font-size:12px; }
-body:is([data-placement="left"],[data-placement="right"]) #space-list {
+body:is([data-placement="left"],[data-placement="right"]) :is(#space-list,#browser-profile-list) {
   flex-direction:column; max-height:calc(100vh - 92px);
 }
 body:is([data-placement="left"],[data-placement="right"]) .space-choice { max-width:none; }
@@ -1572,7 +1602,7 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
 @media (forced-colors: active) {
   .space-choice[aria-current="true"] { border-color:Highlight; }
 }
-#tab-move-status, #group-error, #space-error {
+#tab-move-status, #group-error, #space-error, #browser-profile-error {
   position:absolute; width:1px; height:1px; overflow:hidden;
   clip-path:inset(50%); white-space:nowrap;
 }
@@ -1869,6 +1899,7 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
       <button type="button" id="pal-new-tab" class="pal-cmd">Новая вкладка</button>
       <button type="button" id="pal-new-window" class="pal-cmd">Новое окно</button>
       <button type="button" id="pal-spaces" class="pal-cmd" hidden>Пространства</button>
+      <button type="button" id="pal-browser-profiles" class="pal-cmd" hidden>Профили браузера</button>
       <button type="button" id="pal-private-tab" class="pal-cmd">Приватная вкладка (⌘⇧N)</button>
       <button type="button" id="pal-ai" class="pal-cmd">Открыть / скрыть ИИ</button>
       <button type="button" id="pal-library" class="pal-cmd">Закладки и история</button>
@@ -1892,7 +1923,7 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
     <button id="library-history" aria-pressed="false">История</button>
     <button id="library-close" title="Закрыть библиотеку" aria-label="Закрыть библиотеку">×</button>
   </div>
-  <div class="library-actions">
+  <div id="library-actions" class="library-actions">
     <input id="library-search" type="search" maxlength="200" autocomplete="off" placeholder="Поиск по названию и адресу" aria-label="Поиск по названию и адресу">
     <div id="book-tools" role="group" aria-label="Управление закладками">
       <button id="bookmark-add" disabled title="Добавить текущую обычную HTTP(S)-страницу">＋ Текущую</button>
@@ -1901,6 +1932,16 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
     </div>
   </div>
   <div id="library-list" aria-label="Результаты"></div>
+  <section id="bookmark-import-preview" aria-labelledby="bookmark-import-title" hidden>
+    <h2 id="bookmark-import-title" tabindex="-1">Предпросмотр импорта закладок</h2>
+    <p id="bookmark-import-summary" role="status" aria-live="polite"></p>
+    <p id="bookmark-import-note"></p>
+    <div id="bookmark-import-rows" role="list" tabindex="0" aria-label="Примеры новых закладок"></div>
+    <div class="import-preview-actions">
+      <button id="bookmark-import-apply" type="button" disabled>Добавить</button>
+      <button id="bookmark-import-cancel" type="button">Отмена</button>
+    </div>
+  </section>
   <p id="library-status" role="status" aria-live="polite"></p>
 </section>
 
@@ -1954,6 +1995,21 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
       <button id="space-cancel" type="button">Отмена</button>
     </div>
     <span id="space-error" role="status" aria-live="polite"></span>
+  </form>
+</section>
+<section id="browser-profile-panel" role="dialog" aria-labelledby="browser-profile-title" hidden>
+  <div class="space-head">
+    <span id="browser-profile-title">Профили браузера</span>
+    <button id="browser-profile-create" type="button" title="Создать отдельный профиль браузера">Новый</button>
+    <button id="browser-profile-close" type="button" aria-label="Закрыть профили браузера">×</button>
+  </div>
+  <div id="browser-profile-list" role="group" aria-label="Доступные профили"></div>
+  <p id="browser-profile-note" class="space-note">Отдельные данные сайтов, история и закладки. Не профиль ИИ.</p>
+  <form id="browser-profile-form" class="space-edit-row" hidden>
+    <input id="browser-profile-name" type="text" maxlength="96" aria-label="Название профиля браузера" aria-describedby="browser-profile-error" placeholder="Например, Рабочий" autocomplete="off" spellcheck="false">
+    <button id="browser-profile-confirm" type="submit">Создать</button>
+    <button id="browser-profile-cancel" type="button">Отмена</button>
+    <span id="browser-profile-error" role="status" aria-live="polite"></span>
   </form>
 </section>
 <script nonce="rustle-shell">
@@ -2188,6 +2244,7 @@ function appearance(areas) {
     customizeVisible = false;
     return;
   }
+  closeBrowserProfiles();
   closeSpacePanel();
   dismissGroupEditor();
   dismissTabMenu();
@@ -2323,7 +2380,8 @@ function renderPalette(reset = false) {
     for (const node of commands.children) {
       const unavailable = (activePrivate && privateUnavailableCommands.has(node.id)) ||
         (node.id === 'pal-private-tab' && el('newPrivateTab').disabled) ||
-        (node.id === 'pal-spaces' && !spaceModel);
+        (node.id === 'pal-spaces' && !spaceModel) ||
+        (node.id === 'pal-browser-profiles' && !browserProfiles);
       node.hidden = unavailable || !terms.every(term => paletteFold(node.textContent).includes(term));
       node.setAttribute('aria-selected','false');
       if (!node.hidden) paletteChoices.push({key:node.id,node});
@@ -2371,11 +2429,13 @@ function togglePalette() {
   if (before && tabMenu.contains(before)) before = menuTarget?.origin ?? null;
   if (before && groupEditor.contains(before)) before = editorTarget?.origin ?? null;
   if (before && spacePanel.contains(before)) before = spaceOrigin;
+  if (before && profilePanel.contains(before)) before = profileOrigin;
   paletteOrigin = before && before !== document.body && !el('palette-panel').contains(before) &&
     !(customizeVisible && el('customize-panel').contains(before)) &&
     !(libraryVisible && el('library').contains(before)) ? before : null;
   if (libraryVisible) closeLibrary(false);
   closeOverlays(false);
+  closeBrowserProfiles();
   closeSpacePanel();
   dismissGroupEditor();
   dismissTabMenu();
@@ -2525,6 +2585,7 @@ function paletteCommand(id, action) {
 paletteCommand('pal-new-tab',() => send('newTab'));
 paletteCommand('pal-new-window',() => send('newWindow'));
 paletteCommand('pal-spaces',origin => openSpacePanel(origin));
+paletteCommand('pal-browser-profiles',origin => openBrowserProfiles(origin));
 paletteCommand('pal-private-tab',() => send('newPrivateTab'));
 paletteCommand('pal-ai',() => { if (!activePrivate) send('aiToggle'); });
 paletteCommand('pal-library',() => { if (!activePrivate) openLibrary(); });
@@ -2553,9 +2614,16 @@ document.addEventListener('keydown', e => {
     closeOverlays(true);
     return;
   }
+  if (e.key === 'Escape' && profileMode) {
+    if (profileComposing || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    closeBrowserProfiles(true);
+    return;
+  }
   if (e.key === 'Escape' && libraryVisible) {
     e.preventDefault();
-    closeLibrary();
+    if (bookmarkReceipt) cancelBookmarkImport();
+    else closeLibrary();
     return;
   }
   if (e.key === 'Escape' && !el('finder').hidden) {
@@ -2673,6 +2741,84 @@ const libraryRowId = id => typeof id === 'string' && /^[A-Za-z0-9:_-]{1,80}(?![\
 const libraryRowCap = 200;
 let libraryVisible = false, libraryKind = 'bookmarks', libraryRows = [];
 let libraryCanAdd = false, libraryCanOpen = false, libraryLoading = false;
+const bookmarkPreview = el('bookmark-import-preview');
+const bookmarkExamples = el('bookmark-import-rows');
+const bookmarkApply = el('bookmark-import-apply');
+let bookmarkWait = null, bookmarkReceipt = null, lastBookmarkReceipt = 0n;
+const canReviewImport = () => libraryVisible && libraryKind === 'bookmarks' && !activePrivate;
+const bookmarkScope = () => ({
+  tab:activeId, address:current, profile:browserProfiles?.activeId ?? null
+});
+function liveImportScope(scope) {
+  if (!canReviewImport() || !scope) return false;
+  const now = bookmarkScope();
+  return now.tab === scope.tab && now.address === scope.address && now.profile === scope.profile;
+}
+function clearBookmarkPreview() {
+  bookmarkReceipt = null;
+  bookmarkPreview.hidden = true;
+  el('library-actions').hidden = false;
+  el('library-list').hidden = false;
+  el('bookmark-import-summary').textContent = '';
+  el('bookmark-import-note').textContent = '';
+  bookmarkExamples.replaceChildren();
+  bookmarkApply.disabled = true;
+  bookmarkApply.textContent = 'Добавить';
+}
+function resetBookmarkImport() {
+  bookmarkWait = null;
+  clearBookmarkPreview();
+}
+function bookmarkImportPreview(value) {
+  if (!liveImportScope(bookmarkWait) || !value || !groupId(value.token) ||
+      BigInt(value.token) <= lastBookmarkReceipt || !Array.isArray(value.rows) || value.rows.length > 12) return;
+  const {token,newCount,duplicateCount,skippedCount,remaining} = value;
+  if (![newCount,duplicateCount,skippedCount,remaining].every(n =>
+      Number.isInteger(n) && n >= 0 && n <= 10000) ||
+      value.rows.length + remaining !== newCount) return;
+  const examples = [];
+  for (const row of value.rows) {
+    const host = paletteHost(row?.host);
+    if (!host || typeof row.title !== 'string') return;
+    const example = make('div','import-example');
+    example.setAttribute('role','listitem');
+    example.append(make('span','import-example-title',tabSearchLabel(row,host)),
+      make('span','import-example-host',host));
+    examples.push(example);
+  }
+  lastBookmarkReceipt = BigInt(token);
+  bookmarkReceipt = {token,newCount,scope:bookmarkWait};
+  bookmarkWait = null;
+  el('library-actions').hidden = true;
+  el('library-list').hidden = true;
+  el('bookmark-import-summary').textContent =
+    'Новых: '+newCount+' · Дубликатов: '+duplicateCount+' · Пропущено: '+skippedCount;
+  el('bookmark-import-note').textContent = !newCount ? 'Нечего добавлять. Закладки не изменены.'
+    : remaining ? 'Показано '+examples.length+', ещё '+remaining+' будет добавлено.' : '';
+  bookmarkExamples.hidden = !examples.length;
+  bookmarkExamples.replaceChildren(...examples);
+  bookmarkApply.disabled = !newCount;
+  bookmarkApply.textContent = newCount ? 'Добавить ('+newCount+')' : 'Добавить';
+  bookmarkPreview.hidden = false;
+  if (document.hasFocus()) el('bookmark-import-title').focus({preventScroll:true});
+}
+function cancelBookmarkImport() {
+  const receipt = bookmarkReceipt;
+  resetBookmarkImport();
+  if (!receipt || !liveImportScope(receipt.scope)) return;
+  send('bookmarkImportCancel',{token:receipt.token});
+  if (document.hasFocus()) el('bookmark-import').focus({preventScroll:true});
+}
+bookmarkApply.onclick = () => {
+  const receipt = bookmarkReceipt;
+  if (!receipt?.newCount || !liveImportScope(receipt.scope)) return;
+  clearBookmarkPreview();
+  // Rust may return a replacement plan rather than applying this consumed receipt.
+  bookmarkWait = receipt.scope;
+  if (document.hasFocus()) el('bookmark-import').focus({preventScroll:true});
+  send('bookmarkImportApply',{token:receipt.token});
+};
+el('bookmark-import-cancel').onclick = cancelBookmarkImport;
 function cleanUrl(raw) {
   if (typeof raw !== 'string' || !raw || raw.length > 8192 || /[\u0000-\u001f\u007f]/.test(raw)) return null;
   try {
@@ -2763,6 +2909,7 @@ function library(value) {
 }
 function setLibraryKind(kind) {
   if (!libraryKinds.has(kind)) return;
+  resetBookmarkImport();
   libraryKind = kind; libraryRows = []; libraryCanAdd = false; libraryCanOpen = false; libraryLoading = true;
   el('library-bookmarks').setAttribute('aria-pressed',String(kind === 'bookmarks'));
   el('library-history').setAttribute('aria-pressed',String(kind === 'history'));
@@ -2772,6 +2919,7 @@ function setLibraryKind(kind) {
 }
 function openLibrary() {
   if (libraryVisible || activePrivate) return;
+  closeBrowserProfiles();
   closeSpacePanel();
   dismissGroupEditor();
   dismissTabMenu();
@@ -2783,6 +2931,7 @@ function openLibrary() {
 }
 function closeLibrary(restoreFocus = true, notify = true) {
   if (!libraryVisible) return;
+  resetBookmarkImport();
   libraryVisible = false;
   libraryRows = [];
   el('library-list').replaceChildren();
@@ -2796,7 +2945,11 @@ el('library-bookmarks').onclick = () => setLibraryKind('bookmarks');
 el('library-history').onclick = () => setLibraryKind('history');
 el('library-search').oninput = renderLibraryRows;
 el('bookmark-add').onclick = () => { if (!el('bookmark-add').disabled) send('bookmarkCurrent'); };
-el('bookmark-import').onclick = () => send('bookmarkImport');
+el('bookmark-import').onclick = () => {
+  if (!canReviewImport() || bookmarkReceipt) return;
+  bookmarkWait = bookmarkScope();
+  send('bookmarkImport');
+};
 el('bookmark-export').onclick = () => send('bookmarkExport');
 
 const tabMenu = el('tab-menu');
@@ -3313,13 +3466,16 @@ document.addEventListener('pointerdown', e => {
   if (menuTarget && !tabMenu.contains(e.target)) dismissTabMenu();
   if (editorTarget && !groupEditor.contains(e.target)) dismissGroupEditor();
   if (spaceMode && !spacePanel.contains(e.target) && !spaceOpen.contains(e.target)) closeSpacePanel();
+  if (profileMode && !profilePanel.contains(e.target)) closeBrowserProfiles();
 }, true);
 // WebKit can blur a focused button before dispatching a click on its sibling.
 tabMenu.onmousedown = e => e.preventDefault();
 tabMenu.onfocusout = e => {
   if (!tabMenu.contains(e.relatedTarget)) dismissTabMenu();
 };
-window.addEventListener?.('blur', () => { closeSpacePanel(); dismissGroupEditor(); dismissTabMenu(); stopTabGesture(); });
+window.addEventListener?.('blur', () => {
+  closeBrowserProfiles(); closeSpacePanel(); dismissGroupEditor(); dismissTabMenu(); stopTabGesture();
+});
 window.addEventListener?.('resize', () => { dismissTabMenu(); stopTabGesture(); });
 const spacePanel = el('space-panel'), spaceOpen = el('space-open'), spaceList = el('space-list');
 const spaceName = el('space-name'), spaceTarget = el('space-target'), spaceForm = el('space-form');
@@ -3431,6 +3587,7 @@ function showSpaceList() {
 }
 function openSpacePanel(origin = null) {
   if (!spaceModel || activePrivate) return false;
+  closeBrowserProfiles();
   closeOverlays(false);
   dismissGroupEditor();
   dismissTabMenu();
@@ -3560,6 +3717,143 @@ spacePanel.onkeydown = event => {
   event.preventDefault();
   const end = choices.length - 1;
   choices[event.key === 'Home' ? 0 : event.key === 'End' ? end : clamp(current+(step ? 1 : -1),0,end)]?.focus();
+};
+
+const profilePanel = el('browser-profile-panel'), profileList = el('browser-profile-list');
+const profileForm = el('browser-profile-form'), profileName = el('browser-profile-name');
+const profileCreate = el('browser-profile-create');
+let browserProfiles = null, browserProfilesKey = '', profileMode = null, profileOrigin = null;
+let profileComposing = false;
+
+const browserProfileId = id => id === 'default' || (typeof id === 'string' && id.length === 36 &&
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id));
+function parseBrowserProfiles(raw) {
+  if (activePrivate || !raw || !browserProfileId(raw.activeId) ||
+      !Array.isArray(raw.items) || !raw.items.length || raw.items.length > 128) return null;
+  const items = [], ids = new Set(), names = new Set();
+  for (const item of raw.items) {
+    if (!item || !browserProfileId(item.id) || ids.has(item.id)) return null;
+    const name = groupName(item.name);
+    if (!name || names.has(name.toLowerCase())) return null;
+    ids.add(item.id); names.add(name.toLowerCase());
+    items.push({id:item.id,name});
+  }
+  return ids.has(raw.activeId) ? {activeId:raw.activeId,items} : null;
+}
+function updateBrowserProfiles(raw,reoriented) {
+  const next = parseBrowserProfiles(raw);
+  const nextKey = next ? JSON.stringify(next) : '';
+  const changed = nextKey !== browserProfilesKey;
+  if (profileMode && (changed || reoriented)) closeBrowserProfiles();
+  const ownerChanged = next?.activeId !== browserProfiles?.activeId;
+  browserProfiles = next;
+  browserProfilesKey = nextKey;
+  if (ownerChanged) resetBookmarkImport();
+  if (!next) el('pal-browser-profiles').hidden = true;
+  return changed;
+}
+function clearBrowserProfileForm() {
+  profileComposing = false;
+  profileName.value = '';
+  profileName.setAttribute('aria-invalid','false');
+  el('browser-profile-error').textContent = '';
+}
+function closeBrowserProfiles(restore = false) {
+  if (!profileMode) return;
+  const origin = profileOrigin;
+  profileMode = null; profileOrigin = null;
+  profilePanel.hidden = true;
+  profileList.replaceChildren();
+  clearBrowserProfileForm();
+  if (!restore || !document.hasFocus()) return;
+  if (origin?.isConnected && !origin.disabled && !origin.hidden && origin.getClientRects().length) {
+    origin.focus({preventScroll:true});
+  } else send('focusContent');
+}
+function showBrowserProfilesList() {
+  if (!profileMode || !browserProfiles || activePrivate) return;
+  profileMode = 'list';
+  clearBrowserProfileForm();
+  profileForm.hidden = true;
+  profileCreate.hidden = false;
+  profileList.hidden = false;
+  el('browser-profile-note').hidden = false;
+  el('browser-profile-title').textContent = 'Профили браузера';
+  const choices = browserProfiles.items.map(item => {
+    const button = make('button','space-choice');
+    button.type = 'button';
+    button.dataset.profileId = item.id;
+    const active = item.id === browserProfiles.activeId;
+    button.title = item.name;
+    button.setAttribute('aria-current',String(active));
+    const mark = make('span','space-choice-mark',active ? '✓' : '·');
+    mark.setAttribute('aria-hidden','true');
+    button.append(mark,make('span','space-choice-name',item.name));
+    button.onclick = () => {
+      if (profileMode !== 'list' || activePrivate || !profileList.contains(button) ||
+          !browserProfiles?.items.some(p => p.id === item.id)) return;
+      const opening = item.id !== browserProfiles.activeId;
+      closeBrowserProfiles(!opening);
+      if (opening) send('browserProfile',{op:'open',profileId:item.id});
+    };
+    return button;
+  });
+  profileList.replaceChildren(...choices);
+  choices.find(button => button.dataset.profileId === browserProfiles.activeId)?.focus();
+}
+function openBrowserProfiles(origin) {
+  if (!browserProfiles || activePrivate) return;
+  closeSpacePanel();
+  dismissGroupEditor();
+  dismissTabMenu();
+  stopTabGesture();
+  profileOrigin = document.hasFocus() ? origin : null;
+  profileMode = 'list';
+  profilePanel.hidden = false;
+  showBrowserProfilesList();
+}
+profileCreate.onclick = () => {
+  if (profileMode !== 'list' || !browserProfiles || activePrivate) return;
+  profileMode = 'create';
+  clearBrowserProfileForm();
+  profileCreate.hidden = profileList.hidden = el('browser-profile-note').hidden = true;
+  el('browser-profile-title').textContent = 'Новый профиль браузера';
+  profileForm.hidden = false;
+  profileName.focus();
+};
+el('browser-profile-close').onclick = () => closeBrowserProfiles(true);
+el('browser-profile-cancel').onclick = showBrowserProfilesList;
+profileName.oncompositionstart = () => { profileComposing = true; };
+profileName.oncompositionend = () => { profileComposing = false; };
+profileName.oninput = () => {
+  profileName.setAttribute('aria-invalid','false');
+  el('browser-profile-error').textContent = '';
+};
+profileForm.onsubmit = event => {
+  event.preventDefault();
+  if (profileMode !== 'create' || activePrivate || !browserProfiles || profileComposing) return;
+  const name = groupName(profileName.value);
+  if (!name || browserProfiles.items.some(p => p.name.toLowerCase() === name.toLowerCase())) {
+    profileName.setAttribute('aria-invalid','true');
+    el('browser-profile-error').textContent = name
+      ? 'Профиль с таким названием уже есть.'
+      : 'Укажите от 1 до 48 знаков без управляющих символов.';
+    profileName.focus();
+    return;
+  }
+  closeBrowserProfiles();
+  send('browserProfile',{op:'create',name});
+};
+profilePanel.onkeydown = event => {
+  if (profileMode !== 'list' || event.isComposing) return;
+  const items = Array.from(profileList.children), index = items.indexOf(document.activeElement);
+  if (index < 0) return;
+  const arrows = tabAxis() === 'x' ? ['ArrowLeft','ArrowRight'] : ['ArrowUp','ArrowDown'];
+  const step = arrows.indexOf(event.key);
+  if (step < 0 && event.key !== 'Home' && event.key !== 'End') return;
+  event.preventDefault();
+  const last = items.length - 1;
+  items[event.key === 'Home' ? 0 : event.key === 'End' ? last : clamp(index+(step ? 1 : -1),0,last)]?.focus();
 };
 
 function makeTabGroup(id) {
@@ -3875,16 +4169,19 @@ function renderTabs(state) {
     el('shield-wrap').dataset.shieldDisabled = 'true';
   }
   const spacesChanged = updateSpaceModel(state.spaces,reoriented);
+  const profilesChanged = updateBrowserProfiles(state.browserProfiles,reoriented);
+  if (oldActive !== activeId) resetBookmarkImport();
   if (paletteVisible && oldActive !== activeId && !document.hasFocus()) closePalette(false);
   updatePaletteTabs(visible,previousPrivate !== activePrivate,
-    reoriented || spacesChanged || oldPrivateUnavailable !== el('newPrivateTab').disabled);
+    reoriented || spacesChanged || profilesChanged || oldPrivateUnavailable !== el('newPrivateTab').disabled);
 }
 
 window.rustleUi = {
-  library, libraryStatus, appearance, preferences, togglePalette,
+  library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {
     if (which === 'palette') { focusPalette(); return; }
+    closeBrowserProfiles();
     closeSpacePanel();
     dismissGroupEditor();
     dismissTabMenu();
@@ -3913,7 +4210,9 @@ window.rustleUi = {
     // A child webview may retain activeElement after focus moved to content.
     const editing = document.activeElement === address && document.hasFocus()
       && address.value !== current;
-    current = url === 'about:blank' ? '' : url;
+    const next = url === 'about:blank' ? '' : url;
+    if (next !== current) resetBookmarkImport();
+    current = next;
     updateLibraryActions();
     if (!editing) {
       address.value = current;
