@@ -9,6 +9,21 @@ use std::{
 };
 use tao::dpi::LogicalSize;
 
+#[cfg(target_os = "linux")]
+fn gtk_client_size(window: &tao::window::Window) -> (i32, i32) {
+    use gtk::prelude::GtkWindowExt;
+    use tao::platform::unix::WindowExtUnix;
+    window.gtk_window().size()
+}
+
+#[cfg(target_os = "linux")]
+fn viewport(layout: rustle_core::TabLayout) -> (f64, f64) {
+    (
+        (layout.shell.x + layout.shell.width).max(layout.content.x + layout.content.width),
+        (layout.shell.y + layout.shell.height).max(layout.content.y + layout.content.height),
+    )
+}
+
 pub struct Smoke {
     proxy: WindowProxy,
     start: Instant,
@@ -16,7 +31,7 @@ pub struct Smoke {
     matches: [bool; 2],
     original: String,
     #[cfg(target_os = "linux")]
-    first_height: f64,
+    first_viewport: (f64, f64),
 }
 
 impl Smoke {
@@ -34,7 +49,7 @@ impl Smoke {
             matches: [false; 2],
             original: String::new(),
             #[cfg(target_os = "linux")]
-            first_height: 0.,
+            first_viewport: (0., 0.),
         }
     }
 
@@ -43,29 +58,42 @@ impl Smoke {
         match message {
             Message::Tick => {
                 if self.start.elapsed() > Duration::from_secs(20) {
-                    return Err(format!(
+                    let error = format!(
                         "smoke timeout: round={}, shell ready={}, seen={:?}",
                         self.round, app.shell_ready, self.matches
-                    )
-                    .into());
+                    );
+                    #[cfg(target_os = "linux")]
+                    let error = {
+                        let tao = app
+                            .window
+                            .inner_size()
+                            .to_logical::<f64>(app.window.scale_factor());
+                        format!(
+                            "{error}; GTK client={:?}; Tao configure={}x{}; browser viewport {:?}→{:?}",
+                            gtk_client_size(&app.window),
+                            tao.width,
+                            tao.height,
+                            self.first_viewport,
+                            viewport(l)
+                        )
+                    };
+                    return Err(error.into());
                 }
                 #[cfg(target_os = "linux")]
                 if self.round == 1 {
-                    let size = app
-                        .window
-                        .inner_size()
-                        .to_logical::<f64>(app.window.scale_factor());
-                    let content_height =
-                        (l.shell.y + l.shell.height).max(l.content.y + l.content.height);
-                    // The GTK menu consumes actual client height; native and
-                    // DOM bounds below still have to match the reduced viewport.
-                    if (size.width - 700.).abs() > 1.
-                        || (size.height - 420.).abs() > 1.
-                        || ((l.shell.x + l.shell.width).max(l.content.x + l.content.width) - 700.)
-                            .abs()
-                            > 1.
-                        || content_height > size.height + 1.
-                        || content_height >= self.first_height - 8.
+                    let (width, height) = viewport(l);
+                    let (client_width, client_height) = gtk_client_size(&app.window);
+                    // Tao sends gtk_window_resize using logical *client* size,
+                    // but inner_size caches raw GDK configure dimensions;
+                    // Wayland CSD may add borders/titlebar to those. Compare
+                    // the request with GTK's client-size readback instead.
+                    // An actual, smaller allocation on both axes is still
+                    // mandatory. The GTK menu can consume part of its height.
+                    if (client_width, client_height) != (700, 420)
+                        || (width - f64::from(client_width)).abs() > 1.
+                        || height > f64::from(client_height) + 1.
+                        || width >= self.first_viewport.0 - 8.
+                        || height >= self.first_viewport.1 - 8.
                     {
                         return Ok(false);
                     }
@@ -292,8 +320,7 @@ impl Smoke {
                     }
                     #[cfg(target_os = "linux")]
                     {
-                        self.first_height =
-                            (l.shell.y + l.shell.height).max(l.content.y + l.content.height);
+                        self.first_viewport = viewport(l);
                     }
                     self.round = 1;
                     self.matches = [false; 2];
