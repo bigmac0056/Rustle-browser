@@ -1371,6 +1371,23 @@ body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin
   #customize-panel .cust-group:has(.sp-range) { grid-template-columns:minmax(0,1fr) 42px; }
   #customize-panel .cust-group:has(.sp-range) > span { grid-column:1/-1; }
 }
+/* With side tabs a 320pt window leaves only 80pt for Settings. */
+@media (max-width: 400px) {
+  body:is([data-placement="left"],[data-placement="right"]) #customize-panel { padding:4px; gap:4px; }
+}
+@container (max-width: 112px) {
+  #customize-panel .overlay-head { flex-wrap:nowrap; gap:4px; min-width:0; }
+  #customize-panel .overlay-title {
+    min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px;
+  }
+  #customize-close { flex:0 0 28px; }
+  #customize-panel .overlay-tabs { grid-template-columns:minmax(0,1fr); }
+  #customize-panel .overlay-tabs button { height:28px; min-height:28px; }
+  #customize-panel .seg, #customize-panel .seg:has(button:nth-child(4)) {
+    grid-template-columns:minmax(0,1fr); grid-auto-flow:row;
+  }
+  #customize-panel :is(.seg button,.tool-chip) { white-space:normal; overflow-wrap:anywhere; }
+}
 #customize-panel .seg button { height:32px; flex:auto; border-radius:var(--radius-xs); font-size:12px; }
 #customize-panel .seg button.swatch { flex:none; margin:6px; }
 #customize-panel .tool-chip { height:32px; flex:auto; font-size:12px; }

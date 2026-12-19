@@ -1689,6 +1689,11 @@ test('Settings arrows follow the category grid, close palette on native open and
   categories.onkeydown(paletteEvent('End'));
   assert.equal(document.activeElement,by('cust-tab-tools'));
   assert.equal(by('cust-pane-tools').hidden,false);
+  categories.testGridColumns='71px'; // physical 80pt drawer stacks every category
+  categories.onkeydown(paletteEvent('ArrowUp'));
+  assert.equal(document.activeElement,by('cust-tab-ui'));
+  categories.onkeydown(paletteEvent('End'));
+  assert.equal(document.activeElement,by('cust-tab-tools'));
   const input=by('sp-tile-title');
   input.value='Not applied';
   input.focus();
