@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Rustle
+GenericName=Web Browser
+GenericName[ru]=Веб-браузер
+Comment=Browse the web with Rustle
+Comment[ru]=Открывать сайты в Rustle
+Exec=rustle
+TryExec=rustle
+Icon=io.github.bigmac0056.Rustle
+Terminal=false
+Categories=Network;WebBrowser;

@@ -2,11 +2,12 @@
 //! Disk integrity checks detect corruption, not a local adversary. Never call
 //! Engine::deserialize on a disk blob: adblock 0.13.7 skips same-version
 //! FlatBuffer verification. Reparse bounded raw text on startup instead.
+#[cfg(any(not(target_os = "linux"), test))]
+use adblock::request::Request;
 use adblock::{
     Engine,
     content_blocking::CbType,
     lists::{FilterSet, ParseOptions},
-    request::Request,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -58,7 +59,7 @@ const EKITAN_FILTERS: [(&str, &str); 2] = [
 ];
 type Result<T> = std::result::Result<T, String>;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub struct Shard {
     pub id: String,
     pub json: String,
@@ -66,10 +67,11 @@ pub struct Shard {
 
 pub struct Rules {
     pub generation: String,
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     pub network: Vec<Shard>,
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     pub cosmetic: Vec<Shard>,
+    #[cfg(any(not(target_os = "linux"), test))]
     engine: Arc<Engine>,
     allowlist: HashSet<String>,
     #[cfg(any(target_os = "macos", test))]
@@ -93,6 +95,7 @@ impl Rules {
     }
 
     // Caller provides the top-level document, not a possibly third-party iframe.
+    #[cfg(any(not(target_os = "linux"), test))]
     pub fn matches(
         &self,
         url: &str,
@@ -128,6 +131,7 @@ impl Rules {
             .count()
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn document_blocks(&self, document_url: &str) -> bool {
         document_url.len() <= 8_192
             && Url::parse(document_url).is_ok_and(|url| {
@@ -215,8 +219,11 @@ fn run(
     }
     publish(&current, &allow, &emit);
 
-    let mut refresh = true;
-    let mut next = Instant::now();
+    // The write replay explicitly requests its first refresh after observing
+    // pending UI. A cold GTK Shell can start after the fixture's first reply.
+    let mut refresh = !matches!(&source, Source::Fixture(url)
+        if url.path() == "/lists/one-good-then-fail.txt");
+    let mut next = Instant::now() + INTERVAL;
     loop {
         if refresh {
             refresh = false;
@@ -456,7 +463,7 @@ impl Prepared {
         }
         // Preserve the same last-good generation checks on WebView2, without
         // publishing WebKit JSON or scriptlets that only WKWebView consumes.
-        #[cfg(not(any(target_os = "macos", test)))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", test)))]
         if !self.network.is_empty() || !self.cosmetic.is_empty() {
             shard_size(CAP, exceptions.len())?;
         }
@@ -469,10 +476,11 @@ impl Prepared {
         let generation = hex(&id.finalize());
         Ok(Rules {
             generation,
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(any(target_os = "macos", target_os = "linux", test))]
             network: shard("network", &self.network, &exceptions, CAP)?,
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(any(target_os = "macos", target_os = "linux", test))]
             cosmetic: shard("cosmetic", &self.cosmetic, &exceptions, CAP)?,
+            #[cfg(any(not(target_os = "linux"), test))]
             engine: self.engine.clone(),
             allowlist: allowlist.clone(),
             #[cfg(any(target_os = "macos", test))]
@@ -515,7 +523,7 @@ fn shard_size(cap: usize, exceptions: usize) -> Result<usize> {
         .ok_or_else(|| "adblock: exceptions exceed the WK shard rule budget".into())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn shard(
     kind: &str,
     actions: &[EncodedRule],
@@ -617,7 +625,7 @@ fn input_id(raw: &[String; 2], fixture: bool) -> String {
     hex(&digest.finalize())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }

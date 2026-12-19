@@ -1,0 +1,43 @@
+# Prepared by prepare.sh from an exact, reviewed commit; not an AUR recipe.
+pkgname=rustle
+pkgver=0.1.0
+pkgrel=4
+pkgdesc='Rustle desktop browser (experimental native Wayland port)'
+arch=('x86_64')
+url='https://github.com/bigmac0056/Rustle-browser'
+license=('MIT')
+depends=('glibc' 'glib2' 'gtk3' 'webkit2gtk-4.1' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'dbus' 'libx11')
+optdepends=('xdg-desktop-portal: use desktop portals if configured')
+makedepends=('cargo' 'pkgconf')
+# GCC LTO bytecode from bundled sqlite/ring cannot be linked by rust-lld.
+# This disables makepkg's injected native LTO, not Rust release optimization.
+options=('!debug' '!lto')
+source=('rustle-source.tar')
+sha256sums=('@SOURCE_SHA256@')
+
+build() {
+  cd "$srcdir/rustle-source"
+  # No dependency downloads during the actual package build.
+  export CARGO_NET_OFFLINE=true
+  export CARGO_TARGET_DIR="$srcdir/target"
+  local registry="${CARGO_HOME:-$HOME/.cargo}"
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$srcdir=/usr/src/rustle-build --remap-path-prefix=$registry=/usr/src/cargo"
+  cargo build --release --locked --offline -p rustle
+}
+
+check() {
+  local exe="$srcdir/target/release/rustle"
+  LC_ALL=C readelf -h "$exe" | grep -q 'Advanced Micro Devices X86-64'
+  [[ "$("$exe" --version)" == "Rustle $pkgver" ]]
+}
+
+package() {
+  cd "$srcdir/rustle-source"
+  local id=io.github.bigmac0056.Rustle
+  install -Dm755 "$srcdir/target/release/rustle" "$pkgdir/usr/bin/rustle"
+  install -Dm644 "packaging/linux/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"
+  install -Dm644 crates/rustle/assets/rustle-32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/$id.png"
+  install -Dm644 packaging/linux/rustle-128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/$id.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD_PARTY_NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+}

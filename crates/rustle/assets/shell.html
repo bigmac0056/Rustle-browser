@@ -3022,6 +3022,14 @@ el('keepLoaded').onclick = () => {
   send('siteSettings', {host: site.host, keepLoaded: !site.keepLoaded});
 };
 
+function supportsYoutube(state) {
+  return typeof state.youtube === 'boolean' && (state.platform === 'macos' ||
+    (document.body?.dataset.rustlePlatform === 'linux' && typeof state.sponsor === 'boolean'));
+}
+function supportsSponsor(state) {
+  return (state.platform === 'macos' || document.body?.dataset.rustlePlatform === 'linux')
+    && typeof state.sponsor === 'boolean';
+}
 el('shield').onchange = () => {
   const select = el('shield');
   const value = select.value;
@@ -3031,7 +3039,8 @@ el('shield').onchange = () => {
   else if (value === 'site' && blocker.host) {
     send('adblockSite', {host: blocker.host, disabled: !blocker.siteDisabled});
   } else if (['network', 'cosmetic', 'scriptlets'].includes(value) ||
-             (['youtube','sponsor'].includes(value) && blocker.platform === 'macos' && typeof blocker[value] === 'boolean')) {
+             (value === 'sponsor' && supportsSponsor(blocker) && blocker.state !== 'off') ||
+             (value === 'youtube' && supportsYoutube(blocker) && blocker.state !== 'off')) {
     send('adblockToggle', {layer: value, enabled: !blocker[value]});
   }
 };
@@ -3040,19 +3049,23 @@ function renderBlocker(state) {
   if (!state || !modes.includes(state.state)) return;
   const host = typeof state.host === 'string' && state.host.length <= 253 ? state.host : null;
   blocker = {...state, host};
+  const linuxGtk = document.body?.dataset.rustlePlatform === 'linux';
   const switches = [['network','shieldNetwork','Сетевые фильтры'],
-    ['cosmetic','shieldCosmetic','Косметические фильтры'], ['scriptlets','shieldScriptlets','Скриптлеты']];
-  const hasYoutube = state.platform === 'macos' && typeof state.youtube === 'boolean';
+    ['cosmetic','shieldCosmetic','Косметические фильтры']];
+  el('shieldScriptlets').hidden = linuxGtk;
+  el('shieldScriptlets').disabled = linuxGtk;
+  if (!linuxGtk) switches.push(['scriptlets','shieldScriptlets','Скриптлеты']);
+  const hasYoutube = supportsYoutube(state);
   el('shieldYoutube').hidden = !hasYoutube;
   el('shieldYoutube').disabled = !hasYoutube;
   if (hasYoutube) switches.push(['youtube','shieldYoutube','Видеореклама YouTube']);
-  const hasSponsor = state.platform === 'macos' && typeof state.sponsor === 'boolean';
+  const hasSponsor = supportsSponsor(state);
   el('shieldSponsor').hidden = !hasSponsor;
   el('shieldSponsor').disabled = !hasSponsor;
   if (hasSponsor) switches.push(['sponsor','shieldSponsor','SponsorBlock · пропуск интеграций']);
   for (const [layer,id,name] of switches) {
     el(id).textContent = (state[layer] === true ? '✓ ' : '○ ') + name;
-    el(id).disabled = state.state === 'off' || (state.platform === 'preview' && layer !== 'network');
+    el(id).disabled = state.state === 'off' || (!linuxGtk && state.platform === 'preview' && layer !== 'network');
   }
   const siteEl = el('shieldSite');
   siteEl.textContent = state.siteDisabled ? 'Включить на этом сайте' : 'Отключить на этом сайте';
@@ -3060,19 +3073,23 @@ function renderBlocker(state) {
   siteEl.disabled = !host || state.state === 'off';
   const n = state.platform === 'macos' && Number.isInteger(state.estimate)
     && state.estimate >= 0 && state.estimate <= 64 ? state.estimate : null;
-  const short = state.siteDisabled ? 'Щит · выкл' : state.state === 'pending' ? 'Щит · …'
+  const layersDisabled = linuxGtk && state.network !== true && state.cosmetic !== true;
+  const short = state.siteDisabled || layersDisabled || (linuxGtk && state.state === 'off') ? 'Щит · выкл' : state.state === 'pending' ? 'Щит · …'
     : state.state === 'failed' ? 'Щит · !' : n === null ? 'Щит' : 'Щит · ≈' + n;
   const message = state.state === 'pending' ? 'Правила подготавливаются; до готовности фильтрация может быть недоступна.'
     : state.state === 'failed' ? 'Списки фильтров недоступны.' : state.state === 'cached' ? 'Обновление не удалось; действуют последние правила.'
     : state.state === 'off' ? 'Фильтры не используются в этой проверке.' : 'Правила готовы.';
   const estimate = n === null ? '' : ' Оценка: ' + n + ' совпадений в выборке ресурсов. Это не счётчик фактических блокировок.';
   const bypass = state.siteDisabled ? 'Все слои отключены для ' + host + '.' : '';
-  const preview = state.platform === 'preview' ? ' WebView2: проверка запуском не проводилась.' : '';
+  const preview = linuxGtk
+    ? (state.state === 'off' ? ' WebKitGTK: защита в этой сборке выключена.' : ' WebKitGTK: без скриптлетов и счётчика.')
+    : state.platform === 'preview' ? ' WebView2: проверка запуском не проводилась.' : '';
   el('shield').disabled = state.state === 'off';
-  el('shield').dataset.disabled = String(state.siteDisabled === true);
-  el('shield-wrap').dataset.shieldDisabled = String(state.siteDisabled === true || state.state === 'off');
+  el('shield').dataset.disabled = String(state.siteDisabled === true || layersDisabled);
+  el('shield-wrap').dataset.shieldDisabled = String(state.siteDisabled === true || layersDisabled || state.state === 'off');
   el('shield-wrap').dataset.state = state.state;
-  el('shield').title = bypass || (message + estimate + preview);
+  el('shield').title = bypass || (layersDisabled && state.state !== 'off'
+    ? 'Сетевые и косметические фильтры выключены.' + (hasSponsor && state.sponsor ? ' SponsorBlock включён.' : '') : message + estimate + preview);
   el('shield').setAttribute('aria-label', 'Блокировщик. ' + el('shield').title);
   el('shieldStatus').textContent = short;
 }

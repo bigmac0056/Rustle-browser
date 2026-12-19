@@ -41,7 +41,7 @@ const defaults = [
   {id:'local',name:'Local',provider_type:'ollama',base_url:'http://127.0.0.1:11434',model:'fixture',max_context_chars:4096,agent_enabled:false},
   {id:'small',name:'Small',provider_type:'openai_compat',base_url:'https://api.example.test/v1',model:'fixture-2',max_context_chars:128,agent_enabled:true},
 ];
-function setup() {
+function setup(credentialStorage = 'native') {
   const elements = new Map(), messages = [];
   for (const m of html.matchAll(/<(\w+)\b[^>]*?\bid="([^"]+)"[^>]*>/g)) elements.set(m[2],new Element(m[1]));
   const by = id => { assert.ok(elements.has(id), 'missing #' + id); return elements.get(id); };
@@ -51,6 +51,7 @@ function setup() {
   const allowed = new Set('option p pre code strong ul ol li blockquote h3 h4 h5 article div'.split(' '));
   const events = new Map();
   const document = {
+    documentElement:{dataset:{credentialStorage}},
     getElementById:by, addEventListener:(type,listener)=>events.set(type,listener),
     createTextNode:s => new Text(s), createDocumentFragment:() => new Element('fragment'),
     createElement(tag) { assert.ok(allowed.has(tag),'unsafe/unexpected DOM element '+tag); return new Element(tag); }
@@ -150,6 +151,24 @@ test('in-UI profile CRUD and one-way key entry clear input immediately',() => {
   by('ai-prof-delete').click();
   assert.deepEqual(last(),{v:1,action:'aiDeleteProfile',id:savedId});
   assert.ok(messages.every(m => m.action !== 'aiSetKey' || m.key === 'secret-test-token'));
+});
+
+test('a build without protected storage never collects keys or dispatches secret IPC', () => {
+  const {ai,by,click,edit,messages} = setup('unavailable');
+  ai.profiles([{...defaults[1], key_required:true, has_key:false, editable:true}]);
+  click('profile-toggle');
+  assert.equal(by('ai-key-controls').hidden, true);
+  assert.equal(by('ai-key-input').disabled, true);
+  assert.match(by('ai-key-hint').textContent, /нет защищённого хранилища/);
+  by('ai-key-input').value = 'synthetic-only';
+  by('ai-key-save').onclick();
+  by('ai-key-delete').onclick();
+  assert.equal(by('ai-key-input').value, '');
+  edit('question', 'Test');
+  assert.equal(by('ai-submit').disabled, true);
+  assert.ok(!messages.some(m => m.action === 'aiSetKey' || m.action === 'aiDeleteKey'));
+  ai.profiles([{...defaults[0], key_required:false, editable:true}]);
+  assert.equal(by('ai-submit').disabled, false);
 });
 
 test('model settings preserve the draft and cannot cover a review',()=>{

@@ -101,20 +101,47 @@ fn platform_support() -> AppResult<PathBuf> {
     }
 }
 
+// XDG paths are supplied by the launching user. Never resolve a relative path
+// against the binary, checkout or working directory. check_directory additionally
+// rejects symlinks when the store is opened and creates new components mode 0700.
+#[cfg(any(all(target_os = "linux", not(debug_assertions)), all(test, unix)))]
+fn linux_data_base(xdg: Option<&Path>, home: Option<&Path>) -> AppResult<PathBuf> {
+    let safe = |p: &&Path| {
+        p.is_absolute()
+            && p.parent().is_some()
+            && !p.components().any(|c| matches!(c, Component::ParentDir))
+    };
+    xdg.filter(safe)
+        .map(Path::to_owned)
+        .or_else(|| home.filter(safe).map(|p| p.join(".local/share")))
+        .ok_or_else(|| {
+            "Для данных Rustle нужен безопасный абсолютный XDG_DATA_HOME или HOME.".into()
+        })
+}
+
+#[cfg(all(target_os = "linux", not(debug_assertions)))]
+fn platform_support() -> AppResult<PathBuf> {
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    linux_data_base(xdg.as_deref(), home.as_deref())
+}
+
 #[cfg(all(
     not(debug_assertions),
-    not(any(target_os = "macos", target_os = "windows"))
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
 ))]
 fn platform_support() -> AppResult<PathBuf> {
-    Err("Пакетный режим Rustle поддерживается только на macOS и Windows.".into())
+    Err("Пакетный режим Rustle недоступен на этой платформе.".into())
 }
 
 pub(crate) fn download_base(state: &Path, isolated: bool) -> PathBuf {
-    #[cfg(debug_assertions)]
+    // Linux uses its own state in both build modes: two debug QA keys must
+    // not share downloaded files. Preserve existing other-platform debug paths.
+    #[cfg(all(debug_assertions, not(target_os = "linux")))]
     if !isolated {
         return project_root().join(".stage2-local");
     }
-    #[cfg(not(debug_assertions))]
+    #[cfg(any(not(debug_assertions), target_os = "linux"))]
     let _ = isolated;
     state.to_owned()
 }
@@ -157,6 +184,22 @@ pub(crate) fn release_qa_dir(path: &Path) -> AppResult<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn xdg_data_uses_only_absolute_paths_and_never_cwd() {
+        let home = Path::new("/home/fixture");
+        let xdg = Path::new("/run/fixture/data");
+        assert_eq!(linux_data_base(Some(xdg), None).unwrap(), xdg);
+        assert_eq!(linux_data_base(Some(xdg), Some(home)).unwrap(), xdg);
+        for invalid in ["", ".", "relative", "/", "/data/../somewhere"] {
+            assert_eq!(
+                linux_data_base(Some(Path::new(invalid)), Some(home)).unwrap(),
+                home.join(".local/share")
+            );
+            assert!(linux_data_base(None, Some(Path::new(invalid))).is_err());
+        }
+        assert!(linux_data_base(None, None).is_err());
+    }
     #[test]
     fn release_qa_path_fails_closed_for_relative_and_wrong_names() {
         assert!(release_qa_dir(Path::new("qa-release-relative")).is_err());

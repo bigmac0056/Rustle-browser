@@ -16,7 +16,10 @@ impl App {
         if self.ai_view.is_none() {
             self.ai_view = Some(
                 WryEngine {
+                    #[cfg(not(target_os = "linux"))]
                     parent: &self.window,
+                    #[cfg(target_os = "linux")]
+                    gtk_host: &self.gtk_host,
                     start_html: None,
                     proxy: self.proxy.clone(),
                     files: Default::default(),

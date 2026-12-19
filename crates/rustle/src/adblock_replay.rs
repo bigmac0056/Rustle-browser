@@ -102,14 +102,17 @@ impl Probe {
                     "document.getElementById('shieldStatus').textContent==='Щит · …' && document.getElementById('shield').title.includes('Правила подготавливаются') && !document.getElementById('shield').title.includes('Оценка:')",
                     move|s|{let _=p.send_event(Message::Probe(usize::MAX,s));})?;
             }
-            if a.blocker.borrow().usable() && (self.mode != Mode::Write || self.pending_seen) {
+            if a.blocker.borrow().usable()
+                && (!cfg!(target_os = "linux") || a.tabs[a.current()].blocker_applied)
+                && (self.mode != Mode::Write || self.pending_seen)
+            {
                 if self.mode == Mode::Restore {
                     if !a.blocker.borrow().excluded("127.0.0.1")
                         || a.blocker.borrow().excluded("localhost")
                         || !a.config.adblock_network
                         || !a.config.adblock_cosmetic
-                        || !a.config.adblock_scriptlets
-                        || (cfg!(target_os = "macos")
+                        || (cfg!(target_os = "macos") && !a.config.adblock_scriptlets)
+                        || (cfg!(any(target_os = "macos", target_os = "linux"))
                             && (a.config.adblock_sponsor || !a.config.adblock_youtube))
                     {
                         return Err(
@@ -155,6 +158,7 @@ impl Probe {
         };
         if *step == usize::MAX && raw == "true" {
             if !self.pending_seen {
+                a.blocker.borrow_mut().refresh();
                 println!("PASS adblock: fresh pending shield reports preparation without count");
             }
             self.pending_seen = true;
@@ -173,6 +177,126 @@ impl Probe {
         if generation <= self.generation || v["afterLoad"] != true || v["positiveRan"] != true {
             return Ok(false);
         }
+        #[cfg(target_os = "linux")]
+        {
+            self.gtk_observation(a, generation, &v)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.other_observation(a, generation, &v)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn gtk_observation(&mut self, a: &mut App, generation: u64, v: &Value) -> AppResult<bool> {
+        let (network, cosmetic, localhost) = match (self.mode, self.step) {
+            (Mode::Write, 1 | 3 | 6) => (true, true, false),
+            (Mode::Write, 4) => (true, false, false),
+            (Mode::Write, 5 | 7 | 9) | (Mode::Restore, 1) => (false, false, false),
+            (Mode::Write, 8) | (Mode::Restore, 2) => (true, true, true),
+            _ => return Ok(false),
+        };
+        if v["aclibRan"] != !network
+            || v["targetedRan"] != !network
+            || v["cosmeticHidden"] != cosmetic
+            || v["scriptletEarly"] != false
+            || v["href"].as_str() != Some(self.tested_url(localhost)?.as_str())
+        {
+            return Ok(false);
+        }
+        if self.step == 7 && !a.blocker.borrow().usable() {
+            // Do not navigate the positive-control tab until its matching
+            // exact-host exception is compiled, attached and routable.
+            return Ok(false);
+        }
+        self.generation = generation;
+        if self.mode == Mode::Restore {
+            if self.step == 1 {
+                a.navigate(&self.tested_url(true)?)?;
+                self.advance("GTK relaunch: saved exact allowance bypasses both native layers");
+            } else {
+                self.advance("GTK relaunch: localhost filters both resources and selector");
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let layer = |a: &mut App, l: &str, enabled| {
+            a.set_adblock_layer(&json!({"layer":l,"enabled":enabled}))
+        };
+        match self.step {
+            1 => {
+                if !a.config.adblock_sponsor {
+                    return Err("Expected SponsorBlock on in a fresh GTK profile".into());
+                }
+                if !a.content().blocker.youtube_registered() {
+                    return Err("GTK YouTube filter was not attached".into());
+                }
+                layer(a, "youtube", false)?;
+                if a.content().blocker.youtube_registered() || !a.config.adblock_sponsor {
+                    return Err(
+                        "GTK YouTube disable affected SponsorBlock or kept the script".into(),
+                    );
+                }
+                layer(a, "youtube", true)?;
+                if !a.content().blocker.youtube_registered() || a.pending_blocker_reload.is_some() {
+                    return Err("GTK YouTube toggle failed or scheduled an unrelated reload".into());
+                }
+                println!("PASS GTK YouTube filter registration and removal");
+                layer(a, "sponsor", false)?;
+                if a.config.adblock_sponsor
+                    || !a.config.adblock_network
+                    || !a.config.adblock_cosmetic
+                    || a.pending_blocker_reload.is_some()
+                {
+                    return Err("GTK SponsorBlock toggle must not reload or change filters".into());
+                }
+                println!("PASS GTK independent SponsorBlock toggle");
+                a.blocker.borrow_mut().refresh();
+                self.advance("GTK: two resources blocked, positive control ran, selector hidden, no scriptlet");
+            }
+            3 => {
+                layer(a, "cosmetic", false)?;
+                self.advance("GTK: previous filters still effective after refresh returned 503");
+            }
+            4 => {
+                layer(a, "network", false)?;
+                self.advance("GTK: cosmetic disabled, network still filters both scripts");
+            }
+            5 => {
+                layer(a, "network", true)?;
+                layer(a, "cosmetic", true)?;
+                self.advance("GTK: both controls disabled; both test resources now execute");
+            }
+            6 => {
+                a.set_adblock_site(&json!({"host":"127.0.0.1","disabled":true}))?;
+                if a.blocker.borrow().phase() != "pending" || a.tabs[a.current()].blocker_applied {
+                    return Err("GTK stale native filters presented for changed allowance".into());
+                }
+                self.advance("GTK: both controls restored; new allowance detached old filters");
+            }
+            7 => {
+                a.navigate(&self.redirected_url(false)?)?;
+                self.advance("GTK: exact host bypasses both layers");
+            }
+            8 => {
+                a.navigate(&self.redirected_url(true)?)?;
+                self.advance("GTK: redirect into other host filters without inheriting exception");
+            }
+            9 => {
+                if !a.blocker.borrow().excluded("127.0.0.1") {
+                    return Err("GTK exact exception not persisted".into());
+                }
+                a.save()?;
+                self.advance("GTK: redirect back to allowed host bypasses filtering");
+                return Ok(true);
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn other_observation(&mut self, a: &mut App, generation: u64, v: &Value) -> AppResult<bool> {
         let (network, cosmetic, scriptlet, localhost) = match (self.mode, self.step) {
             (Mode::Write, 1 | 3) => (true, true, false, false),
             (Mode::Write, 4 | 7 | 11) => (true, true, true, false),

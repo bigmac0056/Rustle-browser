@@ -280,6 +280,25 @@ impl CredentialScope {
     }
 }
 
+const NO_VAULT: &str =
+    "В этой сборке нет защищённого хранилища API-ключей. Выберите локальную модель без ключа.";
+
+const HAS_VAULT: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// A compile-time native capability on our trusted, embedded AI panel only.
+pub(crate) fn panel_html() -> String {
+    let html = include_str!("../assets/ai.html");
+    if HAS_VAULT {
+        html.to_owned()
+    } else {
+        html.replacen(
+            r#"data-credential-storage="native""#,
+            r#"data-credential-storage="unavailable""#,
+            1,
+        )
+    }
+}
+
 trait SecretStore {
     fn read(&self, scope: &CredentialScope) -> Result<Option<String>, String>;
     fn write(&self, scope: &CredentialScope, secret: &str) -> Result<(), String>;
@@ -323,13 +342,13 @@ impl SecretStore for NativeStore {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl SecretStore for NativeStore {
     fn read(&self, _: &CredentialScope) -> Result<Option<String>, String> {
-        Err("No native credential store on this build.".into())
+        Err(NO_VAULT.into())
     }
     fn write(&self, _: &CredentialScope, _: &str) -> Result<(), String> {
-        Err("No native credential store on this build.".into())
+        Err(NO_VAULT.into())
     }
     fn delete(&self, _: &CredentialScope) -> Result<(), String> {
-        Err("No native credential store on this build.".into())
+        Err(NO_VAULT.into())
     }
 }
 
@@ -364,6 +383,10 @@ fn read_key(
 
 /// Call from a Rust background worker only, never on a webview IPC key request.
 pub fn get_key(p: &AiProfile, browser: ProfileId) -> Result<Option<String>, String> {
+    if !HAS_VAULT && !requires_key(p) {
+        canonical_endpoint(p.provider_type, &p.base_url)?;
+        return Ok(None);
+    }
     read_key(p, browser, &NativeStore)
 }
 
@@ -413,6 +436,10 @@ pub fn run_key_command(args: &[String], state_dir: &Path) -> Result<bool, String
     if !matches!(cmd.as_str(), "set" | "delete") {
         return Err("Expected --ai-key set PROFILE or --ai-key delete PROFILE.".into());
     }
+    // Never solicit a password when the build cannot store it securely.
+    if !HAS_VAULT {
+        return Err(NO_VAULT.into());
+    }
     let p = load_profiles(state_dir)?
         .into_iter()
         .find(|p| p.id == *id)
@@ -453,6 +480,28 @@ mod tests {
     }
     fn profile() -> AiProfile {
         rows(vec![row()]).unwrap().remove(0)
+    }
+
+    #[test]
+    fn panel_advertises_the_compiled_vault() {
+        let html = panel_html();
+        let marker = if HAS_VAULT { "native" } else { "unavailable" };
+        assert!(html.contains(&format!(r#"data-credential-storage="{marker}""#)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_never_prompts_for_a_key_without_a_vault() {
+        let args = ["--ai-key", "set", "sample"].map(str::to_owned);
+        assert_eq!(
+            run_key_command(&args, Path::new("unused")).unwrap_err(),
+            NO_VAULT
+        );
+        assert_eq!(get_key(&local_default(), ProfileId::Default).unwrap(), None);
+        assert_eq!(
+            set_key(&profile(), ProfileId::Default, "fixture").unwrap_err(),
+            NO_VAULT
+        );
     }
 
     #[test]

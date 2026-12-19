@@ -16,13 +16,33 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::{cell::RefCell, rc::Rc};
 use std::{collections::HashSet, path::Path, sync::Arc};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub const YOUTUBE_HOSTS: &[&str] = &[
     "www.youtube.com",
     "youtube.com",
     "m.youtube.com",
     "music.youtube.com",
 ];
+
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+pub fn youtube_hosts(enabled: bool, excluded: &HashSet<String>) -> Vec<&'static str> {
+    YOUTUBE_HOSTS
+        .iter()
+        .copied()
+        .filter(|host| enabled && !excluded.contains(*host))
+        .collect()
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn youtube_registration_respects_exclusions() {
+    let excluded = HashSet::from(["www.youtube.com".to_string()]);
+    assert!(youtube_hosts(false, &excluded).is_empty());
+    let hosts = youtube_hosts(true, &excluded);
+    assert!(!hosts.contains(&"www.youtube.com"));
+    assert!(hosts.contains(&"m.youtube.com"));
+    assert!(youtube_hosts(true, &YOUTUBE_HOSTS.iter().map(|h| h.to_string()).collect()).is_empty());
+}
 
 pub struct Blocker {
     worker: Option<Worker>,
@@ -36,6 +56,8 @@ pub struct Blocker {
 
     #[cfg(target_os = "macos")]
     native: Option<NativeBlocker>,
+    #[cfg(target_os = "linux")]
+    gtk: Option<crate::adblock_native::GtkBlocker>,
     #[cfg(target_os = "windows")]
     win: Rc<RefCell<WinPolicy>>,
     #[cfg(target_os = "macos")]
@@ -82,6 +104,16 @@ impl Blocker {
                 }
             }
         };
+        #[cfg(target_os = "linux")]
+        let gtk = source.as_ref().and_then(|_| {
+            match crate::adblock_native::GtkBlocker::new(&path.join("webkitgtk")) {
+                Ok(n) => Some(n),
+                Err(e) => {
+                    eprintln!("Rustle adblock: {e}");
+                    None
+                }
+            }
+        });
         let worker = source.map(|source| {
             let p = proxy.clone();
             adblock_engine::start(path.join("engine"), allow.clone(), source, move |event| {
@@ -114,6 +146,8 @@ impl Blocker {
             failed: false,
             #[cfg(target_os = "macos")]
             native,
+            #[cfg(target_os = "linux")]
+            gtk,
             #[cfg(target_os = "windows")]
             win: Default::default(),
             #[cfg(target_os = "macos")]
@@ -209,7 +243,22 @@ impl Blocker {
                         return self.native_result(self.seq, &Err(e));
                     }
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
+                {
+                    let p = proxy.clone();
+                    let Some(n) = &self.gtk else {
+                        return self.native_result(
+                            self.seq,
+                            &Err("Хранилище фильтров WebKitGTK недоступно".into()),
+                        );
+                    };
+                    if let Err(e) = n.stage(self.seq, r.clone(), move |seq, result| {
+                        let _ = p.send_event(Message::BlockerNative(seq, result));
+                    }) {
+                        return self.native_result(self.seq, &Err(e));
+                    }
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 {
                     let _ = proxy;
                     self.native_result(self.seq, &Ok(()));
@@ -230,6 +279,11 @@ impl Blocker {
 
         match result {
             Ok(()) => {
+                #[cfg(target_os = "linux")]
+                if self.gtk.as_ref().is_none_or(|n| !n.publish(seq)) {
+                    self.failed = true;
+                    return true;
+                }
                 self.current = Some(rule);
                 #[cfg(target_os = "macos")]
                 {
@@ -251,6 +305,20 @@ impl Blocker {
         if let Some(n) = &self.native {
             n.apply(&view.web, &mut view.blocker, ready, flags)?;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(n) = &self.gtk {
+            // usable() and attached generation must both match: a worker event can
+            // arrive before Tao consumes the native completion for another generation.
+            n.apply(
+                &view.web,
+                &mut view.blocker,
+                self.current.as_deref().filter(|_| ready),
+                flags,
+                &self.allow,
+            )
+        } else {
+            Ok(false)
+        }
         #[cfg(target_os = "windows")]
         if self.worker.is_some() {
             {
@@ -263,6 +331,7 @@ impl Blocker {
                 view.blocker = Some(WindowsRegistration::new(&view.web, self.win.clone())?);
             }
         }
+        #[cfg(not(target_os = "linux"))]
         Ok(ready)
     }
     #[cfg(target_os = "macos")]
@@ -287,6 +356,7 @@ impl Blocker {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn ordered(hosts: &HashSet<String>) -> Vec<String> {
     let mut v = hosts.iter().cloned().collect::<Vec<_>>();
     v.sort_unstable();

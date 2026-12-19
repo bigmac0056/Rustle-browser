@@ -29,6 +29,12 @@ pub enum Action {
     NewPrivateTab,
     CloseTab,
     ReopenTab,
+    #[cfg(target_os = "linux")]
+    NextTab,
+    #[cfg(target_os = "linux")]
+    PreviousTab,
+    #[cfg(target_os = "linux")]
+    Quit,
 }
 
 #[cfg(target_os = "windows")]
@@ -160,13 +166,36 @@ pub struct NativeUi {
     window: usize,
     #[cfg(target_os = "windows")]
     hwnd: isize,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     _menu: Menu,
+    #[cfg(target_os = "linux")]
+    gtk_window: gtk::ApplicationWindow,
+    #[cfg(target_os = "linux")]
+    tab_handler: Option<gtk::glib::SignalHandlerId>,
 }
 
 fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     match action {
+        #[cfg(target_os = "linux")]
+        Action::History => ("history", "Открыть всю историю", CMD_OR_CTRL, Code::KeyH),
+        #[cfg(not(target_os = "linux"))]
         Action::History => ("history", "Открыть всю историю", CMD_OR_CTRL, Code::KeyY),
+        #[cfg(target_os = "linux")]
+        Action::NextTab => (
+            "nextTab",
+            "Следующая вкладка (Ctrl+Tab)",
+            CMD_OR_CTRL,
+            Code::Tab,
+        ),
+        #[cfg(target_os = "linux")]
+        Action::PreviousTab => (
+            "previousTab",
+            "Предыдущая вкладка (Ctrl+Shift+Tab)",
+            CMD_OR_CTRL | Modifiers::SHIFT,
+            Code::Tab,
+        ),
+        #[cfg(target_os = "linux")]
+        Action::Quit => ("quit", "Завершить Rustle", CMD_OR_CTRL, Code::KeyQ),
         Action::AddBookmark => (
             "addBookmark",
             "Добавить страницу в закладки",
@@ -255,6 +284,12 @@ const ACTIONS: &[Action] = &[
     Action::CloseTab,
     Action::ReopenTab,
     Action::FocusAddress,
+    #[cfg(target_os = "linux")]
+    Action::NextTab,
+    #[cfg(target_os = "linux")]
+    Action::PreviousTab,
+    #[cfg(target_os = "linux")]
+    Action::Quit,
     Action::TabPalette,
     Action::Back,
     Action::Forward,
@@ -307,16 +342,23 @@ fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
             Action::Profiles => &profiles,
             Action::TabPalette | Action::FocusAddress => &tabs,
             Action::Find => &edit,
+            #[cfg(target_os = "linux")]
+            Action::NextTab | Action::PreviousTab => &tabs,
+            #[cfg(target_os = "linux")]
+            Action::Quit => &file,
             _ => &view,
         };
         let (id, title, mods, key) = binding(action);
         let id = owner.map_or_else(|| id.to_owned(), |instance| format!("{instance}:{id}"));
-        section.append(&MenuItem::with_id(
-            id,
-            title,
-            true,
-            Some(Accelerator::new(mods, key)),
-        ))?;
+        // GTK reserves Tab for native focus traversal, so those two exact chords
+        // are handled on our own Window below instead of registering invalid accelerators.
+        #[cfg(target_os = "linux")]
+        let accelerator = (key != Code::Tab).then(|| Accelerator::new(mods, key));
+        #[cfg(not(target_os = "linux"))]
+        let accelerator = Some(Accelerator::new(mods, key));
+        let enabled = !cfg!(target_os = "linux")
+            || !matches!(action, Action::NewPrivateTab | Action::Profiles);
+        section.append(&MenuItem::with_id(id, title, enabled, accelerator))?;
     }
     menu.append_items(&[&file, &edit, &view, &history, &bookmarks, &profiles, &tabs])?;
     #[cfg(target_os = "macos")]
@@ -448,26 +490,53 @@ impl Drop for ProcessMenu {
 }
 
 impl NativeUi {
-    pub fn install(_window: &Window, _instance: u64) -> crate::AppResult<Self> {
+    pub fn install(_window: &Window, _proxy: &WindowProxy) -> crate::AppResult<Self> {
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let instance = _proxy.instance();
         #[cfg(target_os = "macos")]
         {
             use tao::platform::macos::WindowExtMacOS;
             let window = _window.ns_window() as usize;
-            NS_WINDOWS.with(|windows| windows.borrow_mut().push((window, _instance)));
+            NS_WINDOWS.with(|windows| windows.borrow_mut().push((window, instance)));
             Ok(Self { window })
         }
         #[cfg(target_os = "windows")]
         {
             use tao::platform::windows::WindowExtWindows;
             let hwnd = _window.hwnd();
-            let menu = browser_menu(Some(_instance))?;
+            let menu = browser_menu(Some(instance))?;
             // SAFETY: own HWND is live; NativeUi owns the registered table and
             // unregisters it before App's native window drops on the UI thread.
             unsafe { menu.init_for_hwnd(hwnd)? };
             ACCEL.with(|entries| entries.borrow_mut().push((hwnd, menu.haccel())));
             Ok(Self { hwnd, _menu: menu })
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::{glib::Propagation, prelude::*};
+            use tao::platform::unix::WindowExtUnix;
+            let gtk_window = _window.gtk_window();
+            let container = _window
+                .default_vbox()
+                .ok_or("GTK-контейнер окна недоступен.")?;
+            let menu = browser_menu(Some(instance))?;
+            menu.init_for_gtk_window(gtk_window, Some(container))?;
+            let proxy = _proxy.clone();
+            let tab_handler = gtk_window.connect_key_press_event(move |_, event| {
+                if let Some(action) = gtk_tab_chord(event.keyval(), event.state()) {
+                    let _ = proxy.send_event(Message::Native(action));
+                    Propagation::Stop
+                } else {
+                    Propagation::Proceed
+                }
+            });
+            Ok(Self {
+                _menu: menu,
+                gtk_window: gtk_window.clone(),
+                tab_handler: Some(tab_handler),
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         Ok(Self {})
     }
 
@@ -522,6 +591,17 @@ impl NativeUi {
             use tao::platform::windows::WindowExtWindows;
             popup.show_context_menu_for_hwnd(window.hwnd(), Some(anchor.into()));
         }
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            use tao::platform::unix::WindowExtUnix;
+            let window = window.gtk_window().upcast_ref::<gtk::Window>();
+            let bar = self._menu.clone().gtk_menubar_for_gtk_window(window);
+            let menu_height = bar.map_or(0, |m| m.allocated_height());
+            let position =
+                tao::dpi::LogicalPosition::new(anchor.x, anchor.y + f64::from(menu_height));
+            popup.show_context_menu_for_gtk_window(window, Some(position.into()));
+        }
         Ok(())
     }
 }
@@ -539,6 +619,98 @@ impl Drop for NativeUi {
         NS_WINDOWS.with(|windows| windows.borrow_mut().retain(|&(id, _)| id != self.window));
         #[cfg(target_os = "windows")]
         ACCEL.with(|entries| entries.borrow_mut().retain(|&(hwnd, _)| hwnd != self.hwnd));
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            if let Some(handler) = self.tab_handler.take() {
+                self.gtk_window.disconnect(handler);
+            }
+            let _ = self._menu.remove_for_gtk_window(&self.gtk_window);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn gtk_tab_chord(key: gtk::gdk::keys::Key, mods: gtk::gdk::ModifierType) -> Option<Action> {
+    use gtk::gdk::{
+        ModifierType as M,
+        keys::constants::{ISO_Left_Tab, Tab},
+    };
+    if key != Tab && key != ISO_Left_Tab {
+        return None;
+    }
+    // Ignore Caps/Num Lock, but never claim Alt/Super or other shortcut chords.
+    let mods = mods & gtk::accelerator_get_default_mod_mask();
+    if mods == M::CONTROL_MASK && key == Tab {
+        Some(Action::NextTab)
+    } else if mods == M::CONTROL_MASK | M::SHIFT_MASK {
+        Some(Action::PreviousTab)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) enum FileChoice {
+    Wallpaper,
+    ImportBookmarks,
+    ExportBookmarks,
+}
+
+/// GTK portals when configured, native GTK chooser otherwise. No shell command,
+/// global initial directory or X11 handle. Only a local file may be returned.
+#[cfg(target_os = "linux")]
+pub(crate) fn pick_file(window: &Window, choice: FileChoice) -> Option<std::path::PathBuf> {
+    use gtk::{FileChooserAction, FileChooserNative, FileFilter, ResponseType, prelude::*};
+    use tao::platform::unix::WindowExtUnix;
+    let (title, action, label, kind, patterns): (_, _, _, _, &[&str]) = match choice {
+        FileChoice::Wallpaper => (
+            "Фон новой вкладки",
+            FileChooserAction::Open,
+            "Выбрать",
+            "JPEG, PNG, WebP",
+            &[
+                "*.jpg", "*.jpeg", "*.png", "*.webp", "*.JPG", "*.JPEG", "*.PNG", "*.WEBP",
+            ],
+        ),
+        FileChoice::ImportBookmarks => (
+            "Импорт закладок",
+            FileChooserAction::Open,
+            "Открыть",
+            "HTML-закладки",
+            &["*.html", "*.htm", "*.HTML", "*.HTM"],
+        ),
+        FileChoice::ExportBookmarks => (
+            "Экспорт закладок",
+            FileChooserAction::Save,
+            "Сохранить",
+            "HTML-закладки",
+            &["*.html", "*.htm", "*.HTML", "*.HTM"],
+        ),
+    };
+    let dialog = FileChooserNative::new(
+        Some(title),
+        Some(window.gtk_window()),
+        action,
+        Some(label),
+        Some("Отмена"),
+    );
+    dialog.set_modal(true);
+    dialog.set_local_only(true);
+    let filter = FileFilter::new();
+    filter.set_name(Some(kind));
+    for pattern in patterns {
+        filter.add_pattern(pattern);
+    }
+    dialog.add_filter(filter);
+    if matches!(choice, FileChoice::ExportBookmarks) {
+        dialog.set_current_name("Rustle-bookmarks.html");
+        dialog.set_do_overwrite_confirmation(true);
+    }
+    if dialog.run() == ResponseType::Accept {
+        dialog.filename()
+    } else {
+        None
     }
 }
 
