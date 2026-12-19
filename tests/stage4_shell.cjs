@@ -305,6 +305,40 @@ test('Local compare cancel drains a late preparation receipt and never reconsent
   ai.comparePreview(null); ai.comparePreview({...p,token:'201'}); click('compare-apply');
   assert.ok(messages.every(m=>m.action!=='aiCompareApply'));
 });
+test('Local compare explains guard failure without changing ordinary chat, but cancellation and scope loss are silent',()=>{
+  const f=setup(), {ai,by,click,edit,last,messages}=f;
+  edit('question','мой отдельный черновик');
+  ai.notice({text:'Обычный статус чата'});
+  const feedback=by('ai-compare-feedback');
+  ai.comparePreview(null); // no operation in progress
+  assert.equal(feedback.textContent,'');
+  compareStart(f);
+  ai.comparePreview(null);
+  assert.equal(by('ai-compare-panel').hidden,true);
+  assert.equal(by('ai-compare-open').disabled,false);
+  assert.match(feedback.textContent,/Сравнение не удалось/);
+  assert.equal(by('ai-status').textContent,'Обычный статус чата');
+  assert.equal(by('ai-question').value,'мой отдельный черновик');
+  assert.equal(messages.length,1);
+  ai.comparePreview(null); // a duplicate clear must not erase the previous explanation
+  assert.match(feedback.textContent,/Сравнение не удалось/);
+  compareStart(f);
+  assert.equal(feedback.textContent,'');
+  click('compare-cancel');
+  ai.comparePreview(null);
+  assert.equal(feedback.textContent,'');
+  compareStart(f);
+  ai.comparePreview(frozen());
+  click('compare-apply');
+  ai.comparePreview(null);
+  assert.match(feedback.textContent,/Сравнение не удалось/);
+  assert.equal(by('ai-compare-result').hidden,true);
+  ai.compareAvailability(null);
+  assert.equal(feedback.textContent,'');
+  assert.equal(by('ai-compare-launch').hidden,true);
+  assert.deepEqual(last(),compareOp('Apply',{token:'200'}));
+  assert.match(html,/id="ai-compare-feedback"[^>]*role="status"/);
+});
 test('Local compare cancels native checking and never displays a raced result for that receipt',()=>{
   const f=setup(), {ai,by,click,last,messages}=f;
   compareStart(f);

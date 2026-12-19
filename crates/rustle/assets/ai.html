@@ -837,6 +837,8 @@ body:has(#ai-profile-drawer:not([hidden])) footer:has(#ai-status:empty) { displa
   flex:none; padding:4px 12px; border-top:1px solid var(--border-subtle); background:var(--bg-header);
 }
 #ai-compare-open { width:100%; min-height:28px; white-space:normal; }
+#ai-compare-feedback { margin:0; }
+#ai-compare-feedback:not(:empty) { margin-top:4px; overflow-wrap:anywhere; }
 body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:none; }
 #ai-compare-panel {
   flex:1 1 0; min-height:0; min-width:0; display:flex; flex-direction:column; gap:6px;
@@ -998,7 +1000,8 @@ body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:
 </main>
 
 <div id="ai-compare-launch" hidden>
-  <button type="button" id="ai-compare-open" aria-controls="ai-compare-panel" hidden>Сравнить две страницы</button>
+  <button type="button" id="ai-compare-open" aria-controls="ai-compare-panel" aria-describedby="ai-compare-feedback" hidden>Сравнить две страницы</button>
+  <p id="ai-compare-feedback" class="hint" role="status" aria-live="polite"></p>
 </div>
 <section id="ai-compare-panel" aria-labelledby="ai-compare-destination" hidden>
   <h2 id="ai-compare-destination">Локальное сравнение (макет)</h2>
@@ -1745,6 +1748,7 @@ function clearCompare(notify = false, drain = false) {
   compareInput.value = '';
   clearCompareContent();
   by('ai-compare-status').textContent = '';
+  by('ai-compare-feedback').textContent = '';
 }
 function invalidateCompare(notify = false) {
   clearCompare(notify);
@@ -1788,8 +1792,18 @@ function compareAvailability(value) {
   redraw();
 }
 function comparePreview(packet) {
-  if (packet === null) { clearCompare(); redraw(); return; }
   const job = compareJob;
+  if (packet === null) {
+    if (!job) return;
+    const failed = compareMatches(job.scope) && ['preparing','preview','applying'].includes(job.phase);
+    const hadFocus = failed && document.hasFocus?.() && comparePanel.contains(document.activeElement);
+    clearCompare(); redraw();
+    if (failed) {
+      by('ai-compare-feedback').textContent = 'Сравнение не удалось. Убедитесь, что обе страницы видны, и попробуйте ещё раз.';
+      if (hadFocus && !compareOpenButton.disabled) compareOpenButton.focus({preventScroll:true});
+    }
+    return;
+  }
   if (!job || (job.phase !== 'preparing' && job.phase !== 'draining') ||
       !compareMatches(job.scope) || !packet || !validCompareToken(packet.token) ||
       BigInt(packet.token) <= highestCompareReceipt || BigInt(packet.token) <= BigInt(job.scope.pairToken) ||
@@ -1847,6 +1861,7 @@ function dismissCompare() {
 compareOpenButton.onclick = () => {
   if (!compareMatches(compareCapability) || compareBusyElsewhere() || compareJob) return;
   closeProfileDrawer(false);
+  by('ai-compare-feedback').textContent = '';
   compareJob = {phase:'edit',scope:compareCapability};
   redraw(); compareInput.focus();
 };
