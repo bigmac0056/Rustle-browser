@@ -337,7 +337,21 @@ impl BrowserEngine for WryEngine<'_> {
                     } else {
                         shell_html()
                     })
-                    .with_navigation_handler(|u| u == "about:blank")
+                    .with_navigation_handler(|u| {
+                        #[cfg(target_os = "windows")]
+                        if std::env::args_os().any(|arg| arg == "--release-smoke") {
+                            eprintln!(
+                                "Shell navigation len={} scheme={} blank={} mime={:?}",
+                                u.len(),
+                                u.split(':').next().unwrap_or_default().len(),
+                                u == "about:blank",
+                                u.strip_prefix("data:")
+                                    .and_then(|s| s.split_once(','))
+                                    .map(|(mime, _)| mime.chars().take(60).collect::<String>())
+                            );
+                        }
+                        u == "about:blank"
+                    })
                     .with_devtools(false)
                     .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                     .with_download_started_handler(|_, _| false)

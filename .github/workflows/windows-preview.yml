@@ -13,7 +13,6 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: 186fc453d968b216aa1b8f9ce772215348d2fde6
           persist-credentials: false
       - name: Build Windows x64
         shell: pwsh
