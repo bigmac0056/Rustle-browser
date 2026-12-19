@@ -6,7 +6,10 @@ pub use address::{
     AddressError, SearchEngine, parse_address, parse_address_with_engine, safe_download_name,
 };
 mod tab_layout;
-pub use tab_layout::{HORIZONTAL_CHROME_HEIGHT, TabLayout, TabPlacement, VERTICAL_CHROME_WIDTH};
+pub use tab_layout::{
+    HORIZONTAL_CHROME_HEIGHT, SPLIT_MAX, SPLIT_MIN, SplitBounds, TabLayout, TabPlacement,
+    VERTICAL_CHROME_WIDTH,
+};
 
 pub const SHELL_HEIGHT: f64 = 56.0;
 

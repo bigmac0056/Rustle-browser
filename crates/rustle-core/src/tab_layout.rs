@@ -165,6 +165,70 @@ impl TabLayout {
     }
 }
 
+pub const SPLIT_MIN: u16 = 200;
+pub const SPLIT_MAX: u16 = 800;
+const SPLIT_PANE_MIN: f64 = 220.;
+const SPLIT_GUTTER: f64 = 12.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitBounds {
+    pub left: Bounds,
+    pub gutter: Bounds,
+    pub right: Bounds,
+    pub permille: u16,
+    pub min: u16,
+    pub max: u16,
+}
+
+impl SplitBounds {
+    /// The Mac child backend quantizes sizes to integer logical points.
+    /// Derive all child frames from shared rounded edges before splitting.
+    pub fn new(page: Bounds, preferred: u16) -> Option<Self> {
+        if ![page.x, page.y, page.width, page.height]
+            .iter()
+            .all(|n| n.is_finite())
+            || !page.has_area()
+        {
+            return None;
+        }
+        let x = page.x.round();
+        let y = page.y.round();
+        let width = (page.x + page.width).round() - x - SPLIT_GUTTER;
+        let height = (page.y + page.height).round() - y;
+        if !width.is_finite() || !height.is_finite() || width < 2. * SPLIT_PANE_MIN || height <= 0.
+        {
+            return None;
+        }
+        let min = ((1000. * SPLIT_PANE_MIN / width).ceil() as u16).max(SPLIT_MIN);
+        let max = (1000 - min).min(SPLIT_MAX);
+        let permille = preferred.clamp(min, max);
+        let left = (width * f64::from(permille) / 1000.).round();
+        Some(Self {
+            left: Bounds {
+                x,
+                y,
+                width: left,
+                height,
+            },
+            gutter: Bounds {
+                x: x + left,
+                y,
+                width: SPLIT_GUTTER,
+                height,
+            },
+            right: Bounds {
+                x: x + left + SPLIT_GUTTER,
+                y,
+                width: width - left,
+                height,
+            },
+            permille,
+            min,
+            max,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +321,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn two_panes_share_retina_edges_and_never_overlap_sidebar_in_all_placements() {
+        for placement in PLACEMENTS {
+            let (page, ai) = TabLayout::new(1224.5, 627.5, placement).with_sidebar(true);
+            for ratio in [0, 200, 500, 800, u16::MAX] {
+                let split = SplitBounds::new(page, ratio).unwrap();
+                assert_eq!(split.left.x, page.x.round());
+                assert_eq!(split.left.x + split.left.width, split.gutter.x);
+                assert_eq!(split.gutter.x + split.gutter.width, split.right.x);
+                assert_eq!(split.right.x + split.right.width, ai.x.round());
+                assert_eq!(
+                    split.right.y + split.right.height,
+                    (page.y + page.height).round()
+                );
+                assert!(split.left.width >= 220. && split.right.width >= 220.);
+                assert!((split.min..=split.max).contains(&split.permille));
+            }
+        }
+    }
+
+    #[test]
+    fn pane_constraints_suspend_narrow_or_degenerate_page() {
+        let page = Bounds {
+            x: 0.,
+            y: 0.,
+            width: 452.,
+            height: 330.,
+        };
+        let equal = SplitBounds::new(page, 800).unwrap();
+        assert_eq!((equal.min, equal.permille, equal.max), (500, 500, 500));
+        assert!(
+            SplitBounds::new(
+                Bounds {
+                    width: 451.4,
+                    ..page
+                },
+                500
+            )
+            .is_none()
+        );
+        assert!(
+            SplitBounds::new(
+                Bounds {
+                    height: 0.1,
+                    ..page
+                },
+                500
+            )
+            .is_none()
+        );
+        assert!(
+            SplitBounds::new(
+                Bounds {
+                    x: f64::INFINITY,
+                    ..page
+                },
+                500
+            )
+            .is_none()
+        );
     }
 
     #[test]
