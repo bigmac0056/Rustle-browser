@@ -23,10 +23,11 @@ Darwin)
   "$tmp/Rustle.app/Contents/MacOS/Rustle" --release-smoke "$tmp/qa-release-before"
   mv "$app" "$tmp/previous.app"
   if ! mv "$tmp/Rustle.app" "$app"; then mv "$tmp/previous.app" "$app"; exit 1; fi
-  if ! "$exe" --release-smoke "$tmp/qa-release-after" || ! open "$app"; then
+  launch() { [ "${RUSTLE_INSTALL_TEST:-}" = 1 ] || open "$app"; }
+  if ! "$exe" --release-smoke "$tmp/qa-release-after" || ! launch; then
     mv "$app" "$tmp/rejected.app"
     mv "$tmp/previous.app" "$app"
-    open "$app"
+    launch
     exit 1
   fi
   rm -rf "$tmp/previous.app"
@@ -35,8 +36,11 @@ Darwin)
 Linux)
   [ "$exe" = /usr/bin/rustle ] || exit 1
   [ "$(sha256sum "$asset" | cut -d' ' -f1)" = "$RUSTLE_EXPECTED" ] || exit 1
-  # System packages remain under pacman's control. Do not escalate privileges
-  # or pass a mutable user-owned package to an unattended privileged helper.
-  xdg-open "$(dirname "$asset")"
+  if /usr/bin/pkexec --disable-internal-agent /usr/lib/rustle/update "$RUSTLE_BUILD"; then
+    rm -f "$asset"
+  else
+    xdg-open "$(dirname "$asset")" || true
+  fi
+  exec "$exe"
   ;;
 esac

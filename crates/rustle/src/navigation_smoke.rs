@@ -93,9 +93,21 @@ impl Probe {
             }
             let js = match self.step {
                 0 | 4 => START_DOCUMENT,
-                1 | 3 | 5 | 9 | 11 => {
+                #[cfg(target_os = "macos")]
+                1 => {
+                    r#"(() => {
+                  if (location.pathname!='/first' || document.title!=='Rustle Stage 2 First') return 0;
+                  if (!window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) return 1;
+                  window.qaPlatform ??= (PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+                    .then(ok=>window.qaResult=ok?3:2,()=>window.qaResult=1));
+                  return window.qaResult || 0;
+                })()"#
+                }
+                3 | 5 | 9 | 11 => {
                     "location.pathname==='/first' && document.title==='Rustle Stage 2 First'"
                 }
+                #[cfg(not(target_os = "macos"))]
+                1 => "location.pathname==='/first' && document.title==='Rustle Stage 2 First'",
                 2 | 6 => {
                     "location.pathname==='/second' && document.title==='Rustle Stage 2 Second'"
                 }
@@ -164,7 +176,15 @@ impl Probe {
         if let Message::Probe(step, s) = msg
             && *step == self.step
         {
-            if self.step == 7 {
+            if cfg!(target_os = "macos") && self.step == 1 {
+                let status = match s.as_str() {
+                    "1" => "unsupported or error",
+                    "2" => "false",
+                    "3" => "true",
+                    _ => return Ok(false),
+                };
+                println!("WebAuthn platform authenticator (fixture): {status}");
+            } else if self.step == 7 {
                 self.old_visit = s.parse::<u64>().unwrap_or_default();
                 if self.old_visit == 0 {
                     return Ok(false);

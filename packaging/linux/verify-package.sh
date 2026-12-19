@@ -8,10 +8,10 @@ pkg=$(realpath -- "$1")
 t=$(mktemp -d)
 trap 'rm -rf -- "$t"' EXIT
 id=io.github.bigmac0056.Rustle
-files=(usr/bin/rustle "usr/share/applications/$id.desktop"
+files=(usr/lib/rustle/{update,build,public.der} usr/bin/rustle "usr/share/applications/$id.desktop"
   "usr/share/icons/hicolor/32x32/apps/$id.png" "usr/share/icons/hicolor/128x128/apps/$id.png"
   usr/share/licenses/rustle/LICENSE usr/share/licenses/rustle/THIRD_PARTY_NOTICES.md)
-# Allow only the six declared files, their exact ancestors and package metadata.
+# Allow only the nine declared files, their exact ancestors and package metadata.
 # No install scripts, hooks, default changes, hardlinks, symlinks, profiles or dotfiles.
 {
   printf '%s\n' .BUILDINFO .MTREE .PKGINFO
@@ -32,6 +32,7 @@ grep -qxF 'depend = gtk3' "$t/info"
 pacman -Qip "$pkg" >/dev/null
 # Only extract the allowlisted payload.
 bsdtar -xf "$pkg" -C "$t" "${files[@]}"
+bash -n "$t/usr/lib/rustle/update"
 desktop-file-validate "$t/usr/share/applications/$id.desktop"
 exe="$t/usr/bin/rustle"
 readelf -h "$exe" | grep 'Advanced Micro Devices X86-64'

@@ -1,0 +1,26 @@
+#!/usr/bin/bash
+# Installed by pacman. Never accept a caller-supplied path, host or hash.
+set -euo pipefail
+export PATH=/usr/bin
+umask 077
+[[ $EUID == 0 && $# == 1 && $1 =~ ^[1-9][0-9]{9}$ ]]
+(( $1 > $(cat /usr/lib/rustle/build) ))
+tmp=$(mktemp -d /var/tmp/rustle.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+file=rustle-arch-x86_64.pkg.tar.zst
+url="https://github.com/bigmac0056/Rustle-browser/releases/download/build-$1/$file"
+fetch() {
+  curl -q --proto '=https' --fail --silent --show-error --location --max-redirs 4 \
+    --max-time 120 --max-filesize "$2" -o "$file$1" "$url$1"
+}
+fetch .json 2048
+fetch .json.sig 64
+openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey /usr/lib/rustle/public.der \
+  -in "$file.json" -sigfile "$file.json.sig"
+hash=$(jq -er --arg file "$file" --argjson build "$1" \
+  'select(.build==$build and .file==$file and .size>0 and .size<=100663296) | .sha256' "$file.json")
+[[ $hash =~ ^[a-f0-9]{64}$ ]]
+fetch '' 100663296
+printf '%s  %s\n' "$hash" "$file" | sha256sum -c -
+pacman -U --noconfirm "$tmp/$file"

@@ -15,7 +15,7 @@ if pacman -Q rustle >/dev/null 2>&1 || [[ -e /usr/bin/rustle || -L /usr/bin/rust
   echo 'Refusing to replace a pre-existing Rustle installation' >&2; exit 1
 fi
 pacman -Syu --noconfirm --needed base-devel git rustup gtk3 webkit2gtk-4.1 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav \
-  dbus desktop-file-utils nodejs python
+  dbus polkit jq curl openssl desktop-file-utils nodejs python
 pacman -Q gtk3 webkit2gtk-4.1 gstreamer
 pkg-config --modversion gtk+-3.0 webkit2gtk-4.1 gstreamer-1.0
 useradd -m rustlebuild

@@ -6,7 +6,7 @@ pkgdesc='Rustle desktop browser (experimental native Wayland port)'
 arch=('x86_64')
 url='https://github.com/bigmac0056/Rustle-browser'
 license=('MIT')
-depends=('glibc' 'glib2' 'gtk3' 'webkit2gtk-4.1' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'dbus' 'libx11')
+depends=('glibc' 'glib2' 'gtk3' 'webkit2gtk-4.1' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'dbus' 'libx11' 'polkit' 'curl' 'jq' 'openssl')
 optdepends=('xdg-desktop-portal: use desktop portals if configured')
 makedepends=('cargo' 'pkgconf')
 # GCC LTO bytecode from bundled sqlite/ring cannot be linked by rust-lld.
@@ -35,6 +35,9 @@ check() {
 package() {
   cd "$srcdir/rustle-source"
   local id=io.github.bigmac0056.Rustle
+  install -Dm755 packaging/linux/update "$pkgdir/usr/lib/rustle/update"
+  install -Dm644 packaging/updates/public.der "$pkgdir/usr/lib/rustle/public.der"
+  printf '%s\n' "$SOURCE_DATE_EPOCH" > "$pkgdir/usr/lib/rustle/build"
   install -Dm755 "$srcdir/target/release/rustle" "$pkgdir/usr/bin/rustle"
   install -Dm644 "packaging/linux/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"
   install -Dm644 crates/rustle/assets/rustle-32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/$id.png"

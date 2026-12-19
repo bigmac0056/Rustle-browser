@@ -20,10 +20,10 @@ try {
     [IO.File]::Replace($next,$exe,$backup)
     try {
         Test-RustlePackage $exe 'after'
-        Start-Process -FilePath $exe
+        if ($env:RUSTLE_INSTALL_TEST -ne '1') { Start-Process -FilePath $exe }
     } catch {
-        [IO.File]::Replace($backup,$exe,$null)
-        Start-Process -FilePath $exe
+        [IO.File]::Replace($backup,$exe,(Join-Path $tmp 'rejected.exe'))
+        if ($env:RUSTLE_INSTALL_TEST -ne '1') { Start-Process -FilePath $exe }
         throw
     }
     Remove-Item -LiteralPath $backup

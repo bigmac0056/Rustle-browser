@@ -2,6 +2,8 @@ name: Verified desktop builds
 on:
   push:
     branches: [main, codex/autonomous-updates]
+  pull_request:
+    paths: [Cargo.lock]
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,12 +41,20 @@ jobs:
           ditto -x -k dist/Rustle-macos-arm64.zip "$RUNNER_TEMP/extracted"
           codesign --verify --deep --strict "$RUNNER_TEMP/extracted/Rustle.app"
           "$RUNNER_TEMP/extracted/Rustle.app/Contents/MacOS/Rustle" --release-smoke "$RUNNER_TEMP/qa-release-mac"
+          export RUSTLE_PID=2147483647 RUSTLE_INSTALL_TEST=1
+          export RUSTLE_EXE="$RUNNER_TEMP/extracted/Rustle.app/Contents/MacOS/Rustle"
+          export RUSTLE_ASSET="$RUNNER_TEMP/incoming.zip"
+          cp dist/Rustle-macos-arm64.zip "$RUSTLE_ASSET"
+          export RUSTLE_EXPECTED=$(shasum -a 256 "$RUSTLE_ASSET" | cut -d' ' -f1)
+          sh packaging/updates/install.sh
+          test ! -e "$RUSTLE_ASSET"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: mac-desktop
           path: dist/Rustle-*
           retention-days: 2
   sign:
+    if: github.event_name != 'pull_request'
     needs: [checks, arch, windows, mac]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

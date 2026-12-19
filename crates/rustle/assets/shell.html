@@ -5281,6 +5281,8 @@ function renderTabs(state) {
 
 let releaseInfo = null;
 function updateInfo(info) {
+  if (info?.available && !activePrivate && releaseInfo?.available !== info.available)
+    window.rustleUi.status('Готово обновление Rustle. Откройте настройки → Ещё.');
   releaseInfo = info;
   el('release-info').hidden = !info || activePrivate;
   if (!info || activePrivate) return;
@@ -5289,7 +5291,7 @@ function updateInfo(info) {
   el('release-auto').checked = info.enabled;
   el('release-check').disabled = info.busy;
   el('release-apply').hidden = !info.available || info.busy;
-  if (document.body.dataset.rustlePlatform === 'linux') el('release-apply').textContent='Закрыть и показать пакет для pacman';
+  if (document.body.dataset.rustlePlatform === 'linux') el('release-apply').textContent='Установить через pacman и перезапустить';
 }
 el('release-check').onclick = () => { if (!activePrivate) send('updates',{op:'check'}); };
 el('release-auto').onchange = () => { if (!activePrivate) send('updates',{op:el('release-auto').checked?'enable':'disable'}); };
@@ -5333,6 +5335,8 @@ window.rustleUi = {updateInfo,managerBounds,bar,tabChoice,
       && address.value !== current;
     const next = url === 'about:blank' ? '' : url;
     if (next !== current) {
+      if (/^https:\/\/accounts\.google\.com\/(?:[^?#]*\/)?challenge\/pk\/error(?:[?#]|$)/.test(next))
+        window.rustleUi.status('Ключ доступа не сработал. Выберите «Другой способ» на странице Google.');
       resetBookmarkImport();
       closeSitePermissions();
       // A separately delivered snapshot for a different new origin can be

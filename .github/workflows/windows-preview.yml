@@ -36,4 +36,16 @@ jobs:
         shell: pwsh
         run: |
           & ./dist/Rustle-windows-x64.exe --release-smoke "$env:RUNNER_TEMP/qa-release-windows"
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Replace a disposable portable installation
+        shell: powershell
+        run: |
+          $env:RUSTLE_INSTALL_TEST = '1'
+          $env:RUSTLE_PID = '2147483647'
+          $env:RUSTLE_EXE = "$env:RUNNER_TEMP/Rustle Test.exe"
+          $env:RUSTLE_ASSET = "$env:RUNNER_TEMP/incoming.exe"
+          Copy-Item dist/Rustle-windows-x64.exe $env:RUSTLE_ASSET
+          $env:RUSTLE_EXPECTED = (Get-FileHash $env:RUSTLE_ASSET).Hash
+          Set-Content $env:RUSTLE_EXE 'previous'
+          & ./packaging/updates/install.ps1
+          if ((Get-FileHash $env:RUSTLE_EXE).Hash -ne $env:RUSTLE_EXPECTED) { throw 'Update failed' }

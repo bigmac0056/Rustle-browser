@@ -85,6 +85,11 @@ fn fetch(dir: &Path) -> Option<Option<Release>> {
     if r.build == build() {
         return Some(None);
     }
+    if fs::metadata(dir.join(FILE)).is_ok_and(|m| m.len() == r.size)
+        && fs::read(dir.join(FILE)).is_ok_and(|data| valid(&r, &data))
+    {
+        return Some(Some(r));
+    }
     let data = get(format!("{ROOT}/download/build-{}/{FILE}", r.build), r.size)?;
     if !valid(&r, &data) {
         return None;
@@ -118,7 +123,7 @@ fn state() -> Option<&'static Mutex<State>> {
     if let Some(s) = STATE.get() {
         return Some(s);
     }
-    let dir = crate::paths::packaged_state_dir().ok()?.join("updates");
+    let dir = crate::paths::state_dir().ok()?.join("updates");
     fs::create_dir_all(&dir).ok()?;
     crate::storage::check_directory(&dir, false).ok()?;
     Some(STATE.get_or_init(|| {
@@ -275,6 +280,7 @@ pub fn finish() -> std::io::Result<()> {
         c
     };
     cmd.env("RUSTLE_PID", std::process::id().to_string())
+        .env("RUSTLE_BUILD", r.build.to_string())
         .env("RUSTLE_ASSET", asset)
         .env("RUSTLE_EXPECTED", &r.sha256)
         .env("RUSTLE_EXE", std::env::current_exe()?)
