@@ -49,8 +49,10 @@ function setup() {
     const o = new Element('option'); o.value = value; by('ai-mode').append(o);
   }
   const allowed = new Set('option p pre code strong ul ol li blockquote h3 h4 h5 article div'.split(' '));
+  const events = new Map();
   const document = {
-    getElementById:by, createTextNode:s => new Text(s), createDocumentFragment:() => new Element('fragment'),
+    getElementById:by, addEventListener:(type,listener)=>events.set(type,listener),
+    createTextNode:s => new Text(s), createDocumentFragment:() => new Element('fragment'),
     createElement(tag) { assert.ok(allowed.has(tag),'unsafe/unexpected DOM element '+tag); return new Element(tag); }
   };
   const window = {ipc:{postMessage(raw) { messages.push(JSON.parse(raw)); }}};
@@ -60,7 +62,7 @@ function setup() {
   const click = id => by('ai-'+id).click();
   const last = () => messages.at(-1);
   const edit = (id,value) => { const n = by('ai-'+id); n.value = value; (n.oninput || n.onchange)(); };
-  return {ai:window.rustleAi,by,click,edit,last,messages};
+  return {ai:window.rustleAi,by,click,edit,last,messages,events};
 }
 test('explicit page consent is one-shot; preserves exact untrusted Unicode; no text in IPC confirmation',() => {
   const {ai,by,click,edit,last,messages} = setup();
@@ -196,4 +198,154 @@ test('Daylight styling is temporary in the AI panel and restores the independent
   assert.equal(by('ai-theme-day').hidden,true);
   assert.equal(by('ai-day-style').textContent,'');
   assert.equal(messages.length,0);
+});
+
+const localMock='Локальное сравнение (макет)';
+const comparePair=(pairToken='100',profileId='local')=>({pairToken,profileId});
+const frozen=(token='200',profileId='local',question='Что различается?')=>({
+  token,profileId,question,destination:localMock,pages:[
+    {name:'Слева <img onerror=run()>',origin:'https://left.test:8443',text:'  Заголовок 😀\n<script>не выполнять</script>\n',truncated:false},
+    {name:'Справа',origin:'http://[::1]:8123',text:'Правый текст\n<svg onload=network()>\n  ',truncated:true}
+  ]
+});
+const compareOp=(action,fields)=>({v:1,action:'aiCompare'+action,...fields});
+function compareStart(f,pair='100',profileId='local',q='Что различается?') {
+  f.ai.compareAvailability(comparePair(pair,profileId));
+  f.click('compare-open'); f.edit('compare-question',q); f.click('compare-prepare');
+}
+test('Local compare renders both exact frozen snapshots and applies each receipt once, separate from AI chat',()=>{
+  const f=setup(), {ai,by,click,edit,last,messages}=f;
+  const question='Что различается?';
+  edit('question','обычный неотправленный черновик');
+  compareStart(f,'100','local','  '+question+'  ');
+  assert.deepEqual(last(),compareOp('Prepare',{pairToken:'100',profileId:'local',question}));
+  const p=frozen();
+  ai.compareResult({token:p.token,summary:'late no apply'});
+  assert.equal(by('ai-compare-result').hidden,true);
+  ai.comparePreview(p);
+  assert.equal(by('ai-compare-preview').hidden,false);
+  assert.equal(by('ai-compare-preview-question').textContent,question);
+  for (const [i,side] of ['left','right'].entries()) {
+    for (const key of ['name','origin','text']) {
+      assert.equal(by('ai-compare-'+side+'-'+key).textContent,p.pages[i][key]);
+      assert.equal(by('ai-compare-'+side+'-'+key).childElementCount,0);
+    }
+    assert.equal(by('ai-compare-'+side+'-truncated').hidden,!p.pages[i].truncated);
+  }
+  assert.equal(messages.length,1);
+  by('ai-submit').onclick(); // forged normal send while comparison UI is foreground
+  click('compare-apply'); click('compare-apply'); ai.comparePreview(p);
+  assert.deepEqual(last(),compareOp('Apply',{token:'200'}));
+  assert.equal(messages.length,2);
+  assert.equal(by('ai-compare-left-text').textContent,'');
+  ai.compareResult({token:'201',summary:'wrong'});
+  assert.equal(by('ai-compare-result').hidden,true);
+  const result='<img src=evil onerror=run()>\nмакет, не чат';
+  ai.compareResult({token:'200',summary:result});
+  assert.equal(by('ai-compare-result-text').textContent,result);
+  assert.equal(by('ai-compare-result-text').childElementCount,0);
+  assert.equal(by('ai-compare-result').hidden,false);
+  assert.equal(by('ai-history').childElementCount,0);
+  assert.equal(by('ai-question').value,'обычный неотправленный черновик');
+  click('compare-cancel');
+  assert.equal(by('ai-compare-result-text').textContent,'');
+  assert.equal(by('ai-compare-panel').hidden,true);
+  assert.equal(messages.length,2);
+  assert.match(html,/connect-src 'none'/);
+  assert.match(html,/Локальное сравнение \(макет\)/);
+});
+test('Local compare capability requires a current existing AI profile and drops stale/private or malformed tokens',()=>{
+  const {ai,by,click,edit,last,messages}=setup();
+  assert.equal(by('ai-compare-open').hidden,true);
+  for (const packet of [comparePair('01'),comparePair('0'),comparePair('18446744073709551616'),comparePair('34','missing')]) {
+    ai.compareAvailability(packet); click('compare-open'); click('compare-prepare');
+    assert.equal(by('ai-compare-panel').hidden,true);
+    assert.equal(by('ai-compare-open').hidden,true);
+  }
+  assert.equal(messages.length,0);
+  ai.compareAvailability(comparePair('40'));
+  assert.equal(by('ai-compare-open').hidden,false);
+  click('compare-open');
+  edit('compare-question','😀'.repeat(401));
+  click('compare-prepare');
+  assert.equal(messages.length,0);
+  edit('compare-question','😀'.repeat(400));
+  click('compare-prepare');
+  assert.equal(Array.from(last().question).length,400);
+  ai.compareAvailability(null); // private / closed split / unsupported platform
+  ai.comparePreview(frozen('60','local','😀'.repeat(400)));
+  ai.compareAvailability(comparePair('40')); // a retired pair never returns
+  assert.equal(by('ai-compare-panel').hidden,true);
+  assert.equal(by('ai-compare-open').hidden,true);
+  assert.equal(by('ai-compare-left-text').textContent,'');
+  assert.equal(messages.length,1);
+});
+test('Local compare cancel drains a late preparation receipt and never reconsents to the same receipt',()=>{
+  const f=setup(), {ai,by,click,last,messages,events}=f;
+  compareStart(f);
+  events.get('keydown')({key:'Escape',isComposing:true,preventDefault(){}});
+  assert.equal(by('ai-compare-panel').hidden,false);
+  events.get('keydown')({key:'Escape',preventDefault(){}});
+  assert.equal(by('ai-compare-panel').hidden,true);
+  assert.equal(by('ai-compare-open').disabled,true);
+  assert.equal(messages.length,1); // no token yet
+  const p=frozen();
+  ai.comparePreview(p);
+  assert.deepEqual(last(),compareOp('Cancel',{token:'200'}));
+  assert.equal(by('ai-compare-open').disabled,true);
+  assert.equal(by('ai-compare-left-text').textContent,'');
+  ai.comparePreview(null);
+  assert.equal(by('ai-compare-open').disabled,false);
+  compareStart(f);
+  ai.comparePreview(p); click('compare-apply');
+  assert.equal(by('ai-compare-preview').hidden,true);
+  ai.comparePreview({...p,token:'201'});
+  click('compare-cancel');
+  assert.deepEqual(last(),compareOp('Cancel',{token:'201'}));
+  ai.comparePreview(null); ai.comparePreview({...p,token:'201'}); click('compare-apply');
+  assert.ok(messages.every(m=>m.action!=='aiCompareApply'));
+});
+test('Choosing another existing AI profile invalidates local consent including A→B→A and late results',()=>{
+  const f=setup(), {ai,by,click,edit,last,messages}=f;
+  const first=frozen('200');
+  compareStart(f,'100');
+  ai.comparePreview(first);
+  edit('profile','small');
+  assert.deepEqual(messages.at(-2),compareOp('Cancel',{token:'200'}));
+  assert.deepEqual(last(),{v:1,action:'aiSelectProfile',profileId:'small'});
+  assert.equal(by('ai-compare-preview').hidden,true);
+  assert.equal(by('ai-compare-left-text').textContent,'');
+  edit('profile','local');
+  ai.compareAvailability(comparePair('100'));
+  assert.equal(by('ai-compare-open').hidden,true);
+  compareStart(f,'300');
+  ai.comparePreview({...first,token:'250'}); // older capture even though the profile and question match again
+  assert.equal(by('ai-compare-preview').hidden,true);
+  ai.comparePreview({...first,token:'320'});
+  click('compare-apply');
+  ai.compareAvailability(null);
+  ai.compareResult({token:'320',summary:'must not display'});
+  assert.equal(by('ai-compare-result-text').textContent,'');
+  assert.ok(messages.every(m=>!['aiAsk','aiSendPreview','aiApproveAction','aiStop'].includes(m.action)));
+});
+test('Out-of-bounds local preview fields fail closed before confirmation, without altering the ordinary draft',()=>{
+  const f=setup(), {ai,by,click,edit,last,messages}=f;
+  edit('question','обычный ввод');
+  const p=frozen();
+  const invalid=[
+    {...p,pages:[{...p.pages[0],origin:'https://left.test/page?secret=1'},p.pages[1]]},
+    {...p,pages:[p.pages[0],{...p.pages[1],text:'😀'.repeat(4001)}]},
+    {...p,pages:[{...p.pages[0],name:'/private/file'},p.pages[1]]},
+    {...p,pages:[{...p.pages[0],truncated:'yes'},p.pages[1]]},
+  ];
+  for (const [i,bad] of invalid.entries()) {
+    compareStart(f,String(100+3*i));
+    ai.comparePreview({...bad,token:String(101+3*i)});
+    assert.deepEqual(last(),compareOp('Cancel',{token:String(101+3*i)}));
+    assert.equal(by('ai-compare-preview').hidden,true);
+    assert.equal(by('ai-question').value,'обычный ввод');
+    ai.comparePreview(null);
+    click('compare-apply');
+  }
+  assert.ok(messages.every(m=>m.action!=='aiCompareApply'));
 });

@@ -833,6 +833,48 @@ body:has(#ai-profile-drawer:not([hidden])) footer:has(#ai-status:empty) { displa
   #thread:has(#ai-history:empty) { display:none; }
   footer { flex:1; max-height:none; }
 }
+#ai-compare-launch {
+  flex:none; padding:4px 12px; border-top:1px solid var(--border-subtle); background:var(--bg-header);
+}
+#ai-compare-open { width:100%; min-height:28px; white-space:normal; }
+body[data-compare-open="true"] :is(#thread,footer,#ai-compare-launch) { display:none; }
+#ai-compare-panel {
+  flex:1 1 0; min-height:0; min-width:0; display:flex; flex-direction:column; gap:6px;
+  padding:8px 10px; background:var(--bg-surface);
+}
+#ai-compare-destination { margin:0; font-size:13px; color:var(--text-primary); overflow-wrap:anywhere; }
+#ai-compare-scroll { min-height:0; flex:1 1 0; overflow:auto; scrollbar-width:thin; }
+#ai-compare-panel p { margin:4px 0; }
+#ai-compare-panel h3 { font-size:12px; margin:4px 0; }
+#ai-compare-question {
+  width:100%; min-height:45px; padding:6px; margin:4px 0;
+  background:var(--bg-input); color:var(--text-primary);
+  border:1px solid var(--border-subtle); border-radius:var(--radius-sm); resize:vertical;
+}
+.compare-pages { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
+.compare-page {
+  padding:6px; min-width:0; background:var(--bg-card);
+  border:1px solid var(--border-subtle); border-radius:var(--radius-sm);
+}
+.compare-page :is(h3,p) { overflow-wrap:anywhere; unicode-bidi:plaintext; }
+.compare-origin { color:var(--text-secondary); font-size:11px; }
+.compare-truncation { color:var(--warn); font-size:11px; font-weight:650; }
+#ai-compare-panel pre {
+  margin:4px 0; padding:6px; border-radius:var(--radius-xs); background:var(--bg-elevated);
+  color:var(--text-primary); white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext;
+  font:11.5px/1.4 var(--font-mono);
+}
+#ai-compare-actions {
+  display:flex; flex:none; gap:4px; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:4px;
+}
+#ai-compare-actions button { min-height:27px; white-space:normal; }
+#ai-compare-prepare, #ai-compare-apply { flex:1 1 auto; }
+#ai-compare-panel [role="status"]:empty { display:none; }
+@media(min-width:380px) { .compare-pages { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-height:280px) {
+  #ai-compare-panel { padding:4px 6px; gap:4px; }
+  #ai-compare-destination { font-size:12px; }
+}
 @media (prefers-reduced-motion:reduce) {
   *, *::before, *::after { animation:none !important; transition:none !important; }
 }
@@ -952,6 +994,52 @@ body:has(#ai-profile-drawer:not([hidden])) footer:has(#ai-status:empty) { displa
   </div>
   <div id="ai-history"></div>
 </main>
+
+<div id="ai-compare-launch" hidden>
+  <button type="button" id="ai-compare-open" aria-controls="ai-compare-panel" hidden>Сравнить две страницы</button>
+</div>
+<section id="ai-compare-panel" aria-labelledby="ai-compare-destination" hidden>
+  <h2 id="ai-compare-destination">Локальное сравнение (макет)</h2>
+  <div id="ai-compare-scroll">
+    <p id="ai-compare-local-note" class="hint">Текст не отправляется модели или в сеть.</p>
+    <div id="ai-compare-draft">
+      <label for="ai-compare-question">Вопрос для сравнения</label>
+      <textarea id="ai-compare-question" rows="2" maxlength="800" spellcheck="false" placeholder="Что сравнить на двух страницах?" aria-describedby="ai-compare-question-limit"></textarea>
+      <small id="ai-compare-question-limit">До 400 символов.</small>
+    </div>
+    <section id="ai-compare-preview" aria-labelledby="ai-compare-review-title" tabindex="-1" hidden>
+      <h3 id="ai-compare-review-title">Проверьте точный снимок</h3>
+      <small>Вопрос</small>
+      <pre id="ai-compare-preview-question" dir="auto"></pre>
+      <div class="compare-pages">
+        <section id="ai-compare-left" class="compare-page" aria-labelledby="ai-compare-left-label">
+          <h3 id="ai-compare-left-label">Левая страница</h3>
+          <p id="ai-compare-left-name" dir="auto"></p>
+          <p id="ai-compare-left-origin" class="compare-origin" dir="ltr"></p>
+          <p id="ai-compare-left-truncated" class="compare-truncation" hidden>Текст обрезан до лимита</p>
+          <pre id="ai-compare-left-text" dir="auto" tabindex="0" aria-label="Точный текст левой страницы"></pre>
+        </section>
+        <section id="ai-compare-right" class="compare-page" aria-labelledby="ai-compare-right-label">
+          <h3 id="ai-compare-right-label">Правая страница</h3>
+          <p id="ai-compare-right-name" dir="auto"></p>
+          <p id="ai-compare-right-origin" class="compare-origin" dir="ltr"></p>
+          <p id="ai-compare-right-truncated" class="compare-truncation" hidden>Текст обрезан до лимита</p>
+          <pre id="ai-compare-right-text" dir="auto" tabindex="0" aria-label="Точный текст правой страницы"></pre>
+        </section>
+      </div>
+    </section>
+    <section id="ai-compare-result" aria-labelledby="ai-compare-result-title" hidden>
+      <h3 id="ai-compare-result-title">Результат локального макета</h3>
+      <pre id="ai-compare-result-text" dir="auto" tabindex="0" role="status"></pre>
+    </section>
+    <p id="ai-compare-status" class="hint" role="status" aria-live="polite"></p>
+  </div>
+  <div id="ai-compare-actions">
+    <button id="ai-compare-prepare" type="button" class="primary">Показать текст</button>
+    <button id="ai-compare-apply" type="button" class="primary" hidden disabled>Сравнить локально</button>
+    <button id="ai-compare-cancel" type="button">Отмена</button>
+  </div>
+</section>
 
 <footer>
   <div id="ai-streaming-bar" hidden>
@@ -1183,9 +1271,13 @@ by('ai-profile-toggle').onclick = () => {
   else closeProfileDrawer();
 };
 document.addEventListener?.('keydown', event => {
-  if (event.key === 'Escape' && !event.isComposing && !by('ai-profile-drawer').hidden) {
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+  if (!by('ai-profile-drawer').hidden) {
     event.preventDefault();
     closeProfileDrawer();
+  } else if (compareOpen()) {
+    event.preventDefault();
+    dismissCompare();
   }
 });
 if (by('ai-new-profile-btn')) by('ai-new-profile-btn').onclick = () => openProfileDrawer(true, false);
@@ -1288,7 +1380,7 @@ function redraw() {
   if (contextOff || (mode.value === 'agent' && !allow)) mode.value = 'chat';
   by('ai-agent-help').hidden = mode.value !== 'agent';
   by('ai-submit').textContent = mode.value === 'chat' ? 'Отправить' : 'Показать, что отправится';
-  by('ai-submit').disabled = !p || !draft() || !!pending || !!active || !!preview || reviewBusy();
+  by('ai-submit').disabled = !p || !draft() || !!pending || !!active || !!preview || reviewBusy() || compareOpen();
   const streamingNormal = !!active && !active.reviewed;
   by('ai-cancel').hidden = !streamingNormal;
   if (by('ai-streaming-bar')) by('ai-streaming-bar').hidden = !streamingNormal;
@@ -1301,6 +1393,7 @@ function redraw() {
   by('ai-action-proposal').hidden = !actionProposal;
   by('empty').hidden = historyBox.childElementCount !== 0;
   updateProfileMeta(p);
+  redrawCompare();
 }
 function clearPreview(notify) {
   const old = preview;
@@ -1340,6 +1433,9 @@ function profiles(rows) {
     profile.value = old;
   }
   const row = profileMap.get(profile.value);
+  if ((oldRow && (profile.value !== old || !row ||
+      ['provider_type','model','base_url','max_context_chars','agent_enabled','has_key','stream']
+        .some(k => oldRow[k] !== row[k]))) || (compareJob && !compareMatches(compareJob.scope))) invalidateCompare(true);
   if (preview && (profile.value !== old || !oldRow || !row ||
       ['provider_type','model','base_url','max_context_chars','agent_enabled'].some(k => oldRow[k] !== row[k]))) {
     clearPreview(true); status('Профиль изменился. Проверьте текст заново.');
@@ -1360,6 +1456,7 @@ function changed() {
   route(profileMap.get(profile.value)); redraw();
 }
 profile.onchange = () => {
+  invalidateCompare(true);
   if (pending === 'preview') pending = false;
   creatingProfile = false;
   clearKeyInput();
@@ -1372,12 +1469,13 @@ profile.onchange = () => {
 mode.onchange = changed;
 question.oninput = changed;
 by('ai-close').onclick = () => {
+  invalidateCompare(true);
   closeProfileDrawer(false);
   clearPreview(true); clearReview();
   if (mode.value === 'agent') mode.value = 'chat';
   redraw(); send('aiClose');
 };
-by('ai-clear').onclick = () => { clearPreview(true); clearReview(); redraw(); send('aiClear'); };
+by('ai-clear').onclick = () => { clearCompare(true); clearPreview(true); clearReview(); redraw(); send('aiClear'); };
 by('ai-cancel').onclick = () => { if (active) { by('ai-cancel').disabled = true; send('aiCancel'); status('Останавливаю ответ…'); } };
 by('ai-submit').onclick = () => {
   if (by('ai-submit').disabled || (mode.value === 'agent' && !allowedAgent(profileMap.get(profile.value)))) return;
@@ -1471,6 +1569,7 @@ function begin(b) {
   if (reviewed && (!agentStart || agentStart.profileId !== b.profileId ||
       agentStart.question !== b.question || !allowedAgent(profileMap.get(b.profileId)))) return;
   agentStart = null;
+  clearCompare(true);
   pending = false; clearPreview(false);
   const turn = put('article',undefined,'turn'), name = profileMap.get(b.profileId)?.name || 'ИИ';
   const answer = put('div',undefined,'body raw'), tail = put('p','', 'finish');
@@ -1588,12 +1687,194 @@ by('ai-stop').onclick = () => {
   status('Остановка запрошена. Уже выполненное действие не отменяется.');
   redraw(); send('aiStop');
 };
+const comparePanel = by('ai-compare-panel'), compareInput = by('ai-compare-question');
+const compareOpenButton = by('ai-compare-open'), compareApply = by('ai-compare-apply');
+const compareDestination = 'Локальное сравнение (макет)';
+const compareSides = ['left','right'];
+let compareCapability = null, compareJob = null;
+let highestPairToken = 0n, retiredPairToken = 0n, highestCompareReceipt = 0n;
+const compareOpen = () => !!compareJob && compareJob.phase !== 'draining' && compareJob.phase !== 'canceling';
+const validCompareToken = value => actionToken(value) && BigInt(value) <= 18446744073709551615n;
+const compareText = () => compareInput.value.trim();
+const compareMatches = scope => scope && compareCapability &&
+  scope.pairToken === compareCapability.pairToken && scope.profileId === compareCapability.profileId &&
+  scope.profileId === profile.value && profileMap.has(scope.profileId);
+const compareBusyElsewhere = () => !!active || !!pending || !!preview || reviewBusy() || !!agentStart;
+function withinCompareLimits(value,max,bytes,mayBeEmpty = false) {
+  if (typeof value !== 'string' || value.length > max*2 || (!value && !mayBeEmpty)) return false;
+  let count = 0, used = 0;
+  for (const char of value) {
+    const n = char.codePointAt(0);
+    if (n >= 0xd800 && n <= 0xdfff) return false;
+    used += n <= 0x7f ? 1 : n <= 0x7ff ? 2 : n <= 0xffff ? 3 : 4;
+    if (++count > max || used > bytes) return false;
+  }
+  return true;
+}
+function compareOrigin(value) {
+  if (typeof value !== 'string' || !value || value.length > 320) return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:') &&
+      url.origin === value && !url.username && !url.password;
+  } catch (_) { return false; }
+}
+function compareLabel(value) {
+  // A name is a label, never a stand-in for an address or a file path.
+  return withinCompareLimits(value,120,480) &&
+    !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value) &&
+    !/(?:\b[a-z][a-z\d+.-]*:\/\/|^\s*(?:[a-z]:[\\/]|[\\/]))/i.test(value);
+}
+function clearCompareContent() {
+  for (const side of compareSides) {
+    for (const field of ['name','origin','text']) by('ai-compare-'+side+'-'+field).textContent = '';
+    by('ai-compare-'+side+'-truncated').hidden = true;
+  }
+  by('ai-compare-preview-question').textContent = '';
+  by('ai-compare-result-text').textContent = '';
+  by('ai-compare-scroll').scrollTop = 0;
+}
+function clearCompare(notify = false, drain = false) {
+  const old = compareJob;
+  if (notify && old?.phase === 'preview') send('aiCompareCancel',{token:old.token});
+  compareJob = drain && old?.phase === 'preparing' ? {...old,phase:'draining'}
+    : drain && notify && old?.phase === 'preview' ? {...old,phase:'canceling'} : null;
+  compareInput.value = '';
+  clearCompareContent();
+  by('ai-compare-status').textContent = '';
+}
+function invalidateCompare(notify = false) {
+  clearCompare(notify);
+  retiredPairToken = highestPairToken;
+  compareCapability = null;
+}
+function redrawCompare() {
+  const available = compareMatches(compareCapability);
+  const visible = compareOpen() && compareMatches(compareJob.scope);
+  const phase = visible ? compareJob.phase : '';
+  if (document.body) {
+    if (visible) document.body.dataset.compareOpen = 'true';
+    else delete document.body.dataset.compareOpen;
+  }
+  by('ai-compare-launch').hidden = !available;
+  compareOpenButton.hidden = !available;
+  compareOpenButton.disabled = !available || compareBusyElsewhere() || !!compareJob;
+  compareOpenButton.title = compareJob && !compareOpen() ? 'Завершаю отмену предыдущего сравнения' : '';
+  comparePanel.hidden = !visible;
+  by('ai-compare-draft').hidden = phase !== 'edit';
+  by('ai-compare-prepare').hidden = phase !== 'edit';
+  by('ai-compare-prepare').disabled = phase !== 'edit' || !withinCompareLimits(compareText(),400,1600);
+  by('ai-compare-preview').hidden = phase !== 'preview';
+  compareApply.hidden = compareApply.disabled = phase !== 'preview';
+  by('ai-compare-result').hidden = phase !== 'result';
+  by('ai-compare-cancel').textContent = phase === 'result' ? 'К чату' : 'Отмена';
+}
+function compareAvailability(value) {
+  if (!value || !validCompareToken(value.pairToken) || !idLike(value.profileId)) {
+    invalidateCompare(); redraw(); return;
+  }
+  const serial = BigInt(value.pairToken);
+  if (serial <= retiredPairToken || serial < highestPairToken) return;
+  if (compareCapability?.pairToken === value.pairToken) {
+    if (compareCapability.profileId !== value.profileId) { invalidateCompare(); redraw(); }
+    return;
+  }
+  clearCompare();
+  highestPairToken = serial;
+  compareCapability = {pairToken:value.pairToken,profileId:value.profileId};
+  redraw();
+}
+function comparePreview(packet) {
+  if (packet === null) { clearCompare(); redraw(); return; }
+  const job = compareJob;
+  if (!job || (job.phase !== 'preparing' && job.phase !== 'draining') ||
+      !compareMatches(job.scope) || !packet || !validCompareToken(packet.token) ||
+      BigInt(packet.token) <= highestCompareReceipt || BigInt(packet.token) <= BigInt(job.scope.pairToken) ||
+      packet.profileId !== job.scope.profileId ||
+      packet.question !== job.question || packet.destination !== compareDestination) return;
+  highestCompareReceipt = BigInt(packet.token);
+  if (job.phase === 'draining') {
+    clearCompare();
+    compareJob = {...job,phase:'canceling',token:packet.token};
+    send('aiCompareCancel',{token:packet.token});
+    redraw(); return;
+  }
+  if (!Array.isArray(packet.pages) || packet.pages.length !== 2 ||
+      !packet.pages.every(p => p && compareLabel(p.name) && compareOrigin(p.origin) &&
+          withinCompareLimits(p.text,4000,16384,true) && typeof p.truncated === 'boolean')) {
+    send('aiCompareCancel',{token:packet.token});
+    clearCompare();
+    compareJob = {phase:'edit',scope:job.scope};
+    compareInput.value = job.question;
+    by('ai-compare-status').textContent = 'Предпросмотр не удалось проверить. Текст не использован.';
+    redraw(); return;
+  }
+  compareJob = {...job,phase:'preview',token:packet.token};
+  by('ai-compare-preview-question').textContent = packet.question;
+  for (let i=0;i<compareSides.length;i++) {
+    const prefix = 'ai-compare-'+compareSides[i]+'-', page = packet.pages[i];
+    for (const field of ['name','origin','text']) by(prefix+field).textContent = page[field];
+    by(prefix+'truncated').hidden = !page.truncated;
+  }
+  by('ai-compare-status').textContent = 'Ничего не отправлено. Сравнение использует только этот снимок.';
+  by('ai-compare-scroll').scrollTop = 0;
+  redraw();
+  if (document.hasFocus?.()) by('ai-compare-preview').focus({preventScroll:true});
+}
+function compareResult(packet) {
+  const job = compareJob;
+  if (job?.phase !== 'applying' || !compareMatches(job.scope) || packet?.token !== job.token ||
+      !withinCompareLimits(packet.summary,4000,16384)) return;
+  compareJob = {phase:'result',scope:job.scope};
+  by('ai-compare-result-text').textContent = packet.summary;
+  by('ai-compare-status').textContent = '';
+  by('ai-compare-scroll').scrollTop = 0;
+  redraw();
+}
+function dismissCompare() {
+  if (!compareOpen()) return;
+  clearCompare(true,true);
+  redraw();
+  if (document.hasFocus?.()) {
+    (compareOpenButton.disabled || compareOpenButton.hidden ? question : compareOpenButton).focus({preventScroll:true});
+  }
+}
+compareOpenButton.onclick = () => {
+  if (!compareMatches(compareCapability) || compareBusyElsewhere() || compareJob) return;
+  closeProfileDrawer(false);
+  compareJob = {phase:'edit',scope:compareCapability};
+  redraw(); compareInput.focus();
+};
+compareInput.oninput = () => redrawCompare();
+by('ai-compare-prepare').onclick = () => {
+  const job = compareJob, questionText = compareText();
+  if (job?.phase !== 'edit' || !compareMatches(job.scope) || compareBusyElsewhere() ||
+      !withinCompareLimits(questionText,400,1600)) return;
+  compareJob = {...job,phase:'preparing',question:questionText};
+  by('ai-compare-status').textContent = 'Готовлю снимок двух страниц…';
+  redraw();
+  send('aiComparePrepare',{pairToken:job.scope.pairToken,profileId:job.scope.profileId,question:questionText});
+};
+compareApply.onclick = () => {
+  const job = compareJob;
+  if (job?.phase !== 'preview' || !compareMatches(job.scope) || compareBusyElsewhere() ||
+      !validCompareToken(job.token) || job.question !== compareText()) return;
+  compareJob = {...job,phase:'applying'};
+  clearCompareContent(); compareInput.value = '';
+  by('ai-compare-status').textContent = 'Сравниваю локально…';
+  redraw();
+  send('aiCompareApply',{token:job.token});
+};
+by('ai-compare-cancel').onclick = dismissCompare;
+
 function reset() {
+  clearCompare();
   active = null; pending = false; clearPreview(false); clearReview(); clearKeyInput(); question.value = '';
   if (mode.value === 'agent') mode.value = 'chat';
   historyBox.replaceChildren(); status(''); redraw();
 }
-window.rustleAi = Object.freeze({skin,profiles,preview:showPreview,begin,delta,notice,end,reset,capabilities,proposal,proposalCleared});
+window.rustleAi = Object.freeze({skin,profiles,preview:showPreview,begin,delta,notice,end,reset,capabilities,
+  proposal,proposalCleared,compareAvailability,comparePreview,compareResult});
 redraw(); send('aiReady');
 </script>
 </body>
