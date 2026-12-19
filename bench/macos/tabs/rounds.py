@@ -58,6 +58,15 @@ def run(suite, op, sample, data, port):
         for i in ids[:3]:
             t = time.monotonic()
             sel = op("select", id=i)
+            # A JS callback queued on a provisional document can be discarded
+            # when WebKit swaps processes. Keep all waiting inside the timer.
+            current = sel
+            for _ in range(60):
+                if i not in current["busy"]:
+                    break
+                current = op("state")
+            else:
+                raise TimeoutError("navigation did not settle")
             for _ in range(30):
                 doc = op("inspect")
                 if doc and doc["secure"] and doc["ready"] and doc["body"]:
