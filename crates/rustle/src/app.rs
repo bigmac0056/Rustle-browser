@@ -708,6 +708,10 @@ impl App {
         } else {
             app.load(active)?;
             app.resize()?;
+            // GTK children start unfocused. A restored tab never goes through
+            // select(), so give it keyboard focus once its view is visible.
+            #[cfg(target_os = "linux")]
+            app.focus_content()?;
         }
         Ok(app)
     }

@@ -140,13 +140,14 @@ def exercise(executable):
             def count(label):
                 with server.lock:
                     return server.events[label]
-            def page(label):
+            def page(label, step):
                 before = count(label)
                 def hit():
                     key('F8')
                     time.sleep(.2)
                     return count(label) > before
-                until(hit, 'focused ' + label)
+                until(hit, f'{step}: focused {label}')
+                print(f'PASS Sway {step}: focused {label}', flush=True)
             def go(url):
                 ctrl('l')
                 # Allow GTK to dispatch the accelerator and focus the Shell.
@@ -210,8 +211,7 @@ def exercise(executable):
             app = open_app()
             navigate_cold()
             print('PASS Sway Ctrl+L and document GET', flush=True)
-            page('first')
-            print('PASS Sway content focus', flush=True)
+            page('first', 'initial navigation')
             type_text('Привет')
             until(lambda: count('initial') or count('unexpected'), 'first trusted text input')
             until(lambda: count('russian'), 'exact Cyrillic word')
@@ -227,22 +227,22 @@ def exercise(executable):
             ctrl('t')
             time.sleep(.5)
             go(origin + 'second')
-            page('second')
+            page('second', 'new tab navigation')
             ctrl('Tab')
-            page('first')
+            page('first', 'previous tab')
             ctrl('Tab')
-            page('second')
+            page('second', 'next tab')
             ctrl('w')
-            page('first')
+            page('first', 'close tab')
             ctrl('t', shift=True)
-            page('second')
+            page('second', 'reopen tab')
             close_app(app)
             if not (Path(env['XDG_DATA_HOME']) / 'Rustle' / 'browser.sqlite3').is_file():
                 raise RuntimeError('normal quit did not leave SQLite in the isolated XDG profile')
             app = open_app()
-            page('second')
+            page('second', 'restore active tab')
             ctrl('Tab')
-            page('first')
+            page('first', 'restore background tab')
             close_app(app)
             server.shutdown()
             th.join()
