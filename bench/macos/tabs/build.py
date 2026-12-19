@@ -18,13 +18,22 @@ src.mkdir(parents=True)
 for f in ("Cargo.toml", "Cargo.lock"):
     shutil.copy2(repo / f, src / f)
 shutil.copytree(repo / "crates", src / "crates")
-if len(sys.argv) > 2:
-    variant = sys.argv[2]
-    if variant not in ("cap", "shell", "events"):
+shutil.copy2(here / "public.txt", src / "crates/rustle/assets")
+for variant in sys.argv[2:]:
+    full = variant == "full"
+    if full:
+        variant = "shell"
+    if variant not in ("cap", "shell", "events", "guard", "epoch"):
         raise SystemExit("Unknown variant")
     subprocess.run(
-        ["git", "apply", "--no-index", here / (variant + ".patch")], cwd=src, check=True
+        ["git", "apply", "--no-index", here / (variant + ".patch")],
+        cwd=src,
+        check=True,
     )
+    if full:
+        import full as theme
+
+        theme.install(src)
     if variant == "cap":
         shutil.copy2(here / "cold-safe.js", src / "crates/rustle/assets")
 code = src / "crates/rustle/src"
