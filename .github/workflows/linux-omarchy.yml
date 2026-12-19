@@ -1,12 +1,14 @@
-name: Rustle / Arch Linux x86_64 (local package and Wayland)
+name: Arch Linux preview
 on:
+  push:
+    branches: [codex/linux-omarchy-review]
   workflow_dispatch:
     inputs:
       mode:
-        description: Package lifecycle only, or also require native GUI (needs namespace support)
+        description: Arch package checks or full disposable VM with Wayland
         type: choice
-        options: [package, gui]
-        default: package
+        options: [gui, package]
+        default: gui
 
 permissions:
   contents: read
@@ -14,20 +16,36 @@ permissions:
 jobs:
   arch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Arch build, checks and package lifecycle in a disposable image
+          fetch-depth: 0
+      - name: Build and test on Arch x86_64
         shell: bash
         env:
-          RUSTLE_LINUX_TEST_MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.mode || 'gui' }}
         run: |
-          # No push, publication, upload, access to host desktop or disabled WebKit sandbox.
-          docker pull --platform linux/amd64 archlinux:base-devel
-          image=$(docker image inspect --format='{{index .RepoDigests 0}}' archlinux:base-devel)
-          printf 'Arch image: %s\n' "$image"
-          docker run --rm --platform linux/amd64 --shm-size=1g \
-            -e RUSTLE_DISPOSABLE_ARCH=yes -v "$GITHUB_WORKSPACE:/source:ro" \
-            "$image" /bin/bash /source/packaging/linux/arch-ci.sh "$RUSTLE_LINUX_TEST_MODE"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/verified"
+          if [[ $MODE == gui && -c /dev/kvm ]]; then
+            bash packaging/linux/preview-vm.sh
+          else
+            docker pull --platform linux/amd64 archlinux:base-devel
+            image=$(docker image inspect --format='{{index .RepoDigests 0}}' archlinux:base-devel)
+            docker run --rm --platform linux/amd64 --shm-size=1g \
+              -e RUSTLE_DISPOSABLE_ARCH=yes -v "$GITHUB_WORKSPACE:/source:ro" \
+              -v "$RUNNER_TEMP/verified:/verified" \
+              "$image" /bin/bash /source/packaging/linux/arch-ci.sh package
+            if [[ $MODE == gui ]]; then echo 'BLOCKED GUI: no KVM'; exit 1; fi
+          fi
+      - name: Retain only the package that passed CLI and uninstall checks
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rustle-arch-${{ github.sha }}
+          path: ${{ runner.temp }}/verified/*.pkg.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -19,7 +19,7 @@ pacman -Syu --noconfirm --needed base-devel git rustup gtk3 webkit2gtk-4.1 gstre
 pacman -Q gtk3 webkit2gtk-4.1 gstreamer
 pkg-config --modversion gtk+-3.0 webkit2gtk-4.1 gstreamer-1.0
 useradd -m rustlebuild
-builder=(runuser -u rustlebuild -- env HOME=/home/rustlebuild RUSTUP_TOOLCHAIN=1.100.1 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2)
+builder=(runuser -u rustlebuild -- env HOME=/home/rustlebuild RUSTUP_TOOLCHAIN=1.100.1 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0)
 "${builder[@]}" bash -euo pipefail -s -- "$mode" <<'BUILD'
 git -c safe.directory=/source clone --quiet --no-local /source /tmp/rustle-ci
 cd /tmp/rustle-ci
@@ -127,4 +127,8 @@ fi
 VERIFY
 echo 'PASS Arch install/uninstall and unchanged isolated pre-existing profile canary'
 if (( cli_rc )); then echo 'FAIL installed CLI owner/version or execution' >&2; fi
+if (( cli_rc == 0 )) && [[ -d /verified ]]; then
+  sha256sum "${packages[0]}"
+  install -m644 "${packages[0]}" /verified/
+fi
 (( cli_rc == 0 && gui_rc == 0 ))
