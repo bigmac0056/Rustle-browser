@@ -46,6 +46,9 @@ webview2-com = "=0.39.1"
 
 [features]
 webkit-lab = [
+    "objc2-web-kit/objc2-core-foundation",
+    "objc2-web-kit/WKWebExtensionControllerDelegate",
+    "objc2-web-kit/WKWebExtensionWindowConfiguration",
     "objc2-web-kit/objc2-app-kit",
     "objc2-web-kit/WKWebExtension",
     "objc2-web-kit/WKWebExtensionContext",

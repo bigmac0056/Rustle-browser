@@ -92,29 +92,130 @@ pub fn run(manager: bool, smoke: bool) {
     use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder, WebViewBuilderExtMacos};
     type Tab = ProtocolObject<dyn WKWebExtensionTab>;
     type Window = ProtocolObject<dyn WKWebExtensionWindow>;
+    type OpenResult = dyn Fn(*mut Window, *mut NSError);
+    struct State {
+        web: Retained<WKWebView>,
+        pending: RefCell<Option<(String, block2::RcBlock<OpenResult>)>>,
+        closing: Cell<bool>,
+        child: bool,
+    }
+    impl State {
+        fn new(web: Retained<WKWebView>, child: bool) -> Self {
+            Self {
+                web,
+                pending: RefCell::new(None),
+                closing: Cell::new(false),
+                child,
+            }
+        }
+    }
     define_class!(
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[ivars = Retained<WKWebView>]
+        #[ivars = State]
         struct RustleLabTab;
         unsafe impl NSObjectProtocol for RustleLabTab {}
         unsafe impl WKWebExtensionTab for RustleLabTab {
             #[unsafe(method_id(webViewForWebExtensionContext:))]
-            unsafe fn webViewForWebExtensionContext(&self,_ctx:&WKWebExtensionContext)->Option<Retained<WKWebView>> {
-                Some(self.ivars().clone())
+            unsafe fn webViewForWebExtensionContext(
+                &self,
+                _ctx: &WKWebExtensionContext,
+            ) -> Option<Retained<WKWebView>> {
+                Some(self.ivars().web.clone())
             }
             #[unsafe(method_id(windowForWebExtensionContext:))]
-            unsafe fn windowForWebExtensionContext(&self,_ctx:&WKWebExtensionContext)->Option<Retained<Window>> {
+            unsafe fn windowForWebExtensionContext(
+                &self,
+                _ctx: &WKWebExtensionContext,
+            ) -> Option<Retained<Window>> {
                 Some(Window::from_ref(self).retain())
             }
         }
+        unsafe impl WKWebExtensionControllerDelegate for RustleLabTab {
+            #[unsafe(method(webExtensionController:openNewWindowUsingConfiguration:forExtensionContext:completionHandler:))]
+            unsafe fn webExtensionController_openNewWindowUsingConfiguration_forExtensionContext_completionHandler(
+                &self,
+                _ctl: &WKWebExtensionController,
+                cfg: &WKWebExtensionWindowConfiguration,
+                ctx: &WKWebExtensionContext,
+                done: &block2::DynBlock<OpenResult>,
+            ) {
+                // Copy the callback before returning to WebKit. Tao owns native window creation.
+                let urls = unsafe { cfg.tabURLs() };
+                if urls.count() == 1 && self.ivars().pending.borrow().is_none() {
+                    let base = unsafe { ctx.baseURL() }.absoluteString();
+                    if let (Some(base), Some(url)) = (base, urls.objectAtIndex(0).absoluteString())
+                    {
+                        let url = url.to_string();
+                        if passkey_popup(&base.to_string(), &url) {
+                            self.ivars().pending.replace(Some((url, done.copy())));
+                            return;
+                        }
+                    }
+                }
+                done.call((std::ptr::null_mut(), std::ptr::null_mut()));
+            }
+        }
         unsafe impl WKWebExtensionWindow for RustleLabTab {
+            // Bitwarden computes popup coordinates from both frames.
+            #[unsafe(method(frameForWebExtensionContext:))]
+            unsafe fn frameForWebExtensionContext(
+                &self,
+                _: &WKWebExtensionContext,
+            ) -> objc2_foundation::NSRect {
+                self.ivars()
+                    .web
+                    .window()
+                    .map(|w| w.frame())
+                    .unwrap_or_default()
+            }
+            #[unsafe(method(screenFrameForWebExtensionContext:))]
+            unsafe fn screenFrameForWebExtensionContext(
+                &self,
+                _: &WKWebExtensionContext,
+            ) -> objc2_foundation::NSRect {
+                self.ivars()
+                    .web
+                    .window()
+                    .and_then(|w| w.screen())
+                    .map(|s| s.frame())
+                    .unwrap_or_default()
+            }
+            #[unsafe(method(focusForWebExtensionContext:completionHandler:))]
+            unsafe fn focusForWebExtensionContext_completionHandler(
+                &self,
+                _: &WKWebExtensionContext,
+                done: &block2::DynBlock<dyn Fn(*mut NSError)>,
+            ) {
+                if let Some(w) = self.ivars().web.window() {
+                    w.makeKeyAndOrderFront(None);
+                    w.makeFirstResponder(Some(&self.ivars().web));
+                }
+                done.call((std::ptr::null_mut(),));
+            }
+            #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
+            unsafe fn closeForWebExtensionContext_completionHandler(
+                &self,
+                _: &WKWebExtensionContext,
+                done: &block2::DynBlock<dyn Fn(*mut NSError)>,
+            ) {
+                if self.ivars().child {
+                    self.ivars().closing.set(true);
+                }
+                done.call((std::ptr::null_mut(),));
+            }
             #[unsafe(method_id(tabsForWebExtensionContext:))]
-            unsafe fn tabsForWebExtensionContext(&self,_ctx:&WKWebExtensionContext)->Retained<NSArray<Tab>>{
+            unsafe fn tabsForWebExtensionContext(
+                &self,
+                _ctx: &WKWebExtensionContext,
+            ) -> Retained<NSArray<Tab>> {
                 NSArray::from_slice(&[Tab::from_ref(self)])
             }
             #[unsafe(method_id(activeTabForWebExtensionContext:))]
-            unsafe fn activeTabForWebExtensionContext(&self,_ctx:&WKWebExtensionContext)->Option<Retained<Tab>>{
+            unsafe fn activeTabForWebExtensionContext(
+                &self,
+                _ctx: &WKWebExtensionContext,
+            ) -> Option<Retained<Tab>> {
                 Some(Tab::from_ref(self).retain())
             }
         }
@@ -242,17 +343,25 @@ pub fn run(manager: bool, smoke: bool) {
     const CAPABILITY: &str = "(() => { void PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v=>window.labAvailable=v); return window.labAvailable === true; })()";
     const LOADED: &str = "document.documentElement.dataset.labScript==='loaded' && !window.ipc";
     const ROUND_TRIP: &str = "document.documentElement.dataset.extension==='pong' && document.documentElement.dataset.world==='true' && window.rustleLabPage===true && !window.rustleLabIsolated && !window.ipc";
-    event_loop.run(move |event, _, flow| {
+    let mut confirmation: Option<(tao::window::Window, wry::WebView, Retained<RustleLabTab>)> =
+        None;
+    event_loop.run(move |event, target, flow| {
         let _keep = &menu;
-        if matches!(
-            event,
-            Event::WindowEvent {
-                event: tao::event::WindowEvent::CloseRequested,
-                ..
+        if let Event::WindowEvent {
+            window_id,
+            event: tao::event::WindowEvent::CloseRequested,
+            ..
+        } = &event
+        {
+            if *window_id == window.id() {
+                *flow = ControlFlow::Exit;
+                return;
             }
-        ) {
-            *flow = ControlFlow::Exit;
-            return;
+            if let Some((win, _, tab)) = &confirmation
+                && win.id() == *window_id
+            {
+                tab.ivars().closing.set(true);
+            }
         }
         if finished {
             return;
@@ -386,10 +495,17 @@ pub fn run(manager: bool, smoke: bool) {
                 .with_permission_handler(|_| PermissionResponse::Deny)
                 .build(&window)
                 .unwrap();
-                let obj = RustleLabTab::alloc(mtm).set_ivars(view.webview().into_super());
+                let obj = RustleLabTab::alloc(mtm)
+                    .set_ivars(State::new(view.webview().into_super(), false));
                 let tab: Retained<RustleLabTab> = msg_send![super(obj), init];
+                if manager {
+                    ctl.setDelegate(Some(ProtocolObject::from_ref(&*tab)));
+                }
                 ctl.didOpenWindow(Window::from_ref(&*tab));
                 ctl.didOpenTab(Tab::from_ref(&*tab));
+                if manager {
+                    ctl.didFocusWindow(Some(Window::from_ref(&*tab)));
+                }
                 if bit && !manager {
                     let action = ctx.actionForTab(Some(Tab::from_ref(&*tab))).unwrap();
                     popup = Some(action.popupWebView().expect("no popup"));
@@ -399,6 +515,57 @@ pub fn run(manager: bool, smoke: bool) {
         }
         if let Some((view, ctx, ctl, _tab)) = &host {
             if manager {
+                if confirmation
+                    .as_ref()
+                    .is_some_and(|(_, _, tab)| tab.ivars().closing.get())
+                    && let Some((_win, _web, tab)) = confirmation.take()
+                {
+                    unsafe {
+                        ctl.didCloseTab_windowIsClosing(Tab::from_ref(&*tab), true);
+                        ctl.didCloseWindow(Window::from_ref(&*tab));
+                        ctl.didFocusWindow(Some(Window::from_ref(&**_tab)));
+                    }
+                }
+                let request = _tab.ivars().pending.take();
+                if let Some((url, done)) = request {
+                    // Only a verified extension page may be opened here. Never add shell IPC.
+                    let child = (|| {
+                        if !granted.get() || confirmation.is_some() {
+                            return None;
+                        }
+                        let cfg = unsafe { ctx.webViewConfiguration() }?;
+                        let win = WindowBuilder::new()
+                            .with_title("Bitwarden — Ключ доступа")
+                            .with_inner_size(tao::dpi::LogicalSize::new(430., 610.))
+                            .build(target)
+                            .ok()?;
+                        let allowed = url.clone();
+                        let web = WebViewBuilder::new()
+                            .with_webview_configuration(cfg)
+                            .with_url(&url)
+                            .with_navigation_handler(move |u| u == allowed)
+                            .with_permission_handler(|_| PermissionResponse::Deny)
+                            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+                            .build(&win)
+                            .ok()?;
+                        let obj = RustleLabTab::alloc(mtm)
+                            .set_ivars(State::new(web.webview().into_super(), true));
+                        let tab: Retained<RustleLabTab> = unsafe { msg_send![super(obj), init] };
+                        Some((win, web, tab))
+                    })();
+                    if let Some((_, _, tab)) = &child {
+                        let w = Window::from_ref(&**tab);
+                        unsafe {
+                            ctl.didOpenWindow(w);
+                            ctl.didOpenTab(Tab::from_ref(&**tab));
+                            ctl.didFocusWindow(Some(w));
+                        }
+                        done.call((std::ptr::from_ref(w).cast_mut(), std::ptr::null_mut()));
+                        confirmation = child;
+                    } else {
+                        done.call((std::ptr::null_mut(), std::ptr::null_mut()));
+                    }
+                }
                 if background.get() && !reloaded && !panel_ready.load(Ordering::Relaxed) {
                     let result = panel_ready.clone();
                     let _ = view.evaluate_script_with_callback(
@@ -583,5 +750,36 @@ fn login_scope() {
         "https://accounts.google.com@evil.invalid/",
     ] {
         assert!(!google_login(bad));
+    }
+}
+
+fn passkey_popup(base: &str, raw: &str) -> bool {
+    let Some(suffix) = raw.strip_prefix(base) else {
+        return false;
+    };
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    suffix.starts_with("popup/index.html?")
+        && u.path() == "/popup/index.html"
+        && u.fragment().is_some_and(|f| f.starts_with("/fido2?"))
+        && u.query_pairs()
+            .any(|(k, v)| k == "uilocation" && v == "popout")
+}
+
+#[test]
+fn only_passkey_confirmation_from_current_extension() {
+    let base = "webkit-extension://test-id/";
+    let page = "popup/index.html?uilocation=popout&singleActionPopout=fido#/fido2?sessionId=test";
+    assert!(passkey_popup(base, &format!("{base}{page}")));
+    for invalid in [
+        format!("webkit-extension://other/{page}"),
+        format!("https://example.com/{page}"),
+        format!("{base}{}", page.replace("fido2", "login")),
+        format!("{base}{}", page.replace("popout", "popup")),
+        format!("{base}{}", page.replace("popup/index.html", "options.html")),
+        format!("{base}popup/index.html?uilocation=popout"),
+    ] {
+        assert!(!passkey_popup(base, &invalid));
     }
 }
