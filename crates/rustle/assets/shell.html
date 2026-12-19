@@ -1721,8 +1721,58 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
   .tab-group { border-color:ButtonText; }
   .tab[data-group-color]::before { background:ButtonText; forced-color-adjust:none; }
 }
+/* The native Shell expands behind both panes. Only these two regions are UI. */
+body[data-split="visible"] #chrome {
+  position:absolute; left:var(--split-x); top:var(--split-y);
+  width:var(--split-w); height:var(--split-h);
+}
+body[data-split="visible"] #palette-panel {
+  inset:auto; left:calc(var(--split-x) + 4px); top:calc(var(--split-y) + 4px);
+  width:calc(var(--split-w) - 8px); height:calc(var(--split-h) - 8px);
+}
+body[data-split="visible"] :is(#space-panel,#browser-profile-panel,#site-permissions-panel,#group-editor) {
+  inset:auto; top:calc(var(--split-y) + 4px); right:calc(100vw - var(--split-right) + 4px);
+  width:min(400px,calc(var(--split-w) - 8px)); max-height:calc(var(--split-h) - 8px);
+}
+body[data-split="visible"][data-window-controls="true"] :is(#space-panel,#browser-profile-panel,#site-permissions-panel,#group-editor) {
+  width:min(400px,calc(var(--split-w) - 92px));
+}
+body[data-split="visible"] #tab-menu {
+  width:min(212px,calc(var(--split-w) - 8px)); max-height:calc(var(--split-h) - 8px);
+}
+#split-gutter {
+  position:absolute; z-index:49; cursor:col-resize; touch-action:none; user-select:none;
+  background:var(--bg-chrome); border-inline:1px solid var(--border-subtle);
+}
+#split-gutter::before {
+  content:""; position:absolute; inset:calc(50% - 16px) calc(50% - 1px);
+  width:2px; height:32px; border-radius:2px; background:var(--border-strong);
+}
+#split-gutter:is(:hover,:focus-visible,[data-dragging="true"])::before { background:var(--accent); }
+#split-gutter:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.split-pane-mark {
+  flex:0 0 auto; font-size:10px; line-height:14px; padding:0 3px; border-radius:3px;
+  font-weight:700; color:var(--text-primary); border:1px solid var(--border-strong);
+}
+.tab[data-active="true"] .split-pane-mark { border-color:var(--accent); background:var(--accent-soft); }
+body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark {
+  position:absolute; right:1px; top:1px; font-size:8px; line-height:9px; padding:0 2px;
+  background:var(--bg-elevated);
+}
+#split-note {
+  max-width:88px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  color:var(--text-secondary); font-size:11px;
+}
+@media(max-width:460px) {
+  body:is([data-placement="top"],[data-placement="bottom"]) #split-note { max-width:34px; }
+}
+@media(forced-colors:active) {
+  #split-gutter:focus-visible { outline-color:Highlight; }
+  .split-pane-mark { border-color:ButtonText; }
+}
 </style>
 <style id="glass-style"></style>
+<style id="split-geometry-style"></style>
 </head>
 <body data-surface="shell" data-placement="top" data-theme="system" data-accent="pine" data-density="comfortable">
 <main id="chrome">
@@ -1829,6 +1879,7 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
       <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
     </button>
     <div id="tabactions" role="group" aria-label="Управление вкладками">
+      <span id="split-note" role="status" aria-live="polite" hidden></span>
       <button id="space-open" class="tab-action-btn" aria-label="Пространства" aria-haspopup="dialog" aria-controls="space-panel" aria-expanded="false" hidden>
         <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="m2 5 6-3 6 3-6 3-6-3Zm0 3 6 3 6-3M2 11l6 3 6-3"/></svg>
         <span id="space-active-label"></span>
@@ -1849,6 +1900,8 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
     </div>
   </div>
 </main>
+<div id="split-gutter" role="separator" aria-label="Размер левой области"
+  aria-orientation="vertical" aria-keyshortcuts="ArrowLeft ArrowRight Home End" tabindex="0" hidden></div>
 
 <!-- Host positions this drawer next to the content child. -->
 <section id="customize-panel" aria-label="Оформление" hidden>
@@ -2012,6 +2065,8 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
       <button type="button" id="pal-spaces" class="pal-cmd" hidden>Пространства</button>
       <button type="button" id="pal-browser-profiles" class="pal-cmd" hidden>Профили браузера</button>
       <button type="button" id="pal-site-permissions" class="pal-cmd" hidden>Разрешения сайта</button>
+      <button type="button" id="pal-split-open" class="pal-cmd" hidden>Разделить окно…</button>
+      <button type="button" id="pal-split-close" class="pal-cmd" hidden>Выйти из разделения</button>
       <button type="button" id="pal-private-tab" class="pal-cmd">Приватная вкладка (⌘⇧N)</button>
       <button type="button" id="pal-ai" class="pal-cmd">Открыть / скрыть ИИ</button>
       <button type="button" id="pal-library" class="pal-cmd">Закладки и история</button>
@@ -2072,6 +2127,8 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
     Закрыть вкладку
   </button>
   <button id="tab-space-move" role="menuitem" type="button" hidden>В пространство…</button>
+  <button id="tab-menu-split-open" role="menuitem" type="button" hidden>Открыть рядом с текущей</button>
+  <button id="tab-menu-split-close" role="menuitem" type="button" hidden>Выйти из разделения</button>
   <button id="tab-group-create" role="menuitem" type="button" hidden>Создать группу</button>
   <button id="tab-group-extract" role="menuitem" type="button" hidden>Извлечь из группы</button>
   <button id="tab-group-edit" role="menuitem" type="button" hidden>Название и цвет</button>
@@ -2394,6 +2451,7 @@ el('hidefind').onclick = () => send('closeFind');
 let customizeVisible = false;
 let paletteVisible = false, paletteMode = 'tabs', paletteOrigin = null, paletteComposing = false;
 let paletteTabs = [], paletteChoices = [], paletteHighlight = null;
+let splitPickerLeft = null;
 const paletteSearch = el('palette-search');
 const privateUnavailableCommands = new Set(['pal-ai','pal-library','pal-downloads','pal-customize']);
 const custTabs = ['start', 'clock', 'ui', 'tools'];
@@ -2434,6 +2492,7 @@ function appearance(areas) {
     chrome.removeAttribute('style');
     panel.hidden = true;
     customizeVisible = false;
+    drawSplit();
     return;
   }
   closeSitePermissions();
@@ -2454,6 +2513,7 @@ function appearance(areas) {
     el('customize-close').focus({preventScroll:true});
   }
   customizeVisible = true;
+  drawSplit();
 }
 const paletteFold = text => text.normalize('NFKC').toLowerCase();
 function paletteHost(raw) {
@@ -2475,7 +2535,7 @@ function updatePaletteTabs(tabs, privacyChanged, controlsChanged) {
     .map((tab,i) => {
       const host = paletteHost(tab.searchHost);
       const name = tabSearchLabel(tab,host);
-      return {id:tab.id,name,host,number:i+1,icon:raster(tab.icon),
+      return {id:tab.id,name,host,number:i+1,icon:raster(tab.icon),liveSplit:tab.canSplit === true && tab.unloaded !== true,
         active:tab.id === activeId,pinned:tab.canPin === true && tab.pinned === true && !activePrivate};
     });
   const changed = scoped.length !== paletteTabs.length || scoped.some((tab,i) => {
@@ -2484,7 +2544,7 @@ function updatePaletteTabs(tabs, privacyChanged, controlsChanged) {
   });
   paletteTabs = scoped;
   if (!paletteVisible) return;
-  if (privacyChanged) {
+  if (privacyChanged || (paletteMode === 'split' && !canStartSplit(splitPickerLeft))) {
     paletteSearch.value = '';
     paletteHighlight = null;
     paletteComposing = false;
@@ -2506,6 +2566,13 @@ function paletteSelect(choice) {
   if (paletteMode === 'commands') { choice.node.click(); return; }
   const row = paletteTabs.find(tab => tab.id === choice.key);
   if (!row) return;
+  if (paletteMode === 'split') {
+    const left = splitPickerLeft;
+    if (!canStartSplit(left,row.id)) return;
+    closePalette(false);
+    startSplit(left,row.id);
+    return;
+  }
   closePalette(false);
   send('selectTab',{id:row.id,source:'palette'});
 }
@@ -2545,21 +2612,25 @@ function renderPalette(reset = false) {
   const previous = paletteHighlight;
   const q = paletteFold(paletteSearch.value.slice(0,120).trim());
   const terms = q.split(/\s+/).filter(Boolean);
-  const searchingTabs = paletteMode === 'tabs';
+  const choosingSplit = paletteMode === 'split';
+  const searchingTabs = paletteMode !== 'commands';
   const results = el('palette-results'), commands = el('palette-list');
   results.hidden = !searchingTabs;
   commands.hidden = searchingTabs;
   paletteSearch.setAttribute('aria-controls',searchingTabs ? 'palette-results' : 'palette-list');
-  paletteSearch.setAttribute('aria-label',searchingTabs
-    ? (activePrivate ? 'Поиск приватных вкладок' : 'Поиск открытых вкладок') : 'Поиск команды');
-  results.setAttribute('aria-label',activePrivate ? 'Приватные вкладки' : 'Открытые вкладки');
-  paletteSearch.placeholder = searchingTabs ? 'Название или сайт' : 'Название команды';
+  const leftName = choosingSplit ? paletteTabs.find(tab => tab.id === splitPickerLeft)?.name : null;
+  paletteSearch.setAttribute('aria-label',choosingSplit ? 'Правая вкладка; слева: '+(leftName || 'текущая вкладка')
+    : searchingTabs ? (activePrivate ? 'Поиск приватных вкладок' : 'Поиск открытых вкладок') : 'Поиск команды');
+  results.setAttribute('aria-label',choosingSplit ? 'Выберите вкладку справа'
+    : activePrivate ? 'Приватные вкладки' : 'Открытые вкладки');
+  paletteSearch.placeholder = choosingSplit ? 'Вкладка справа' : searchingTabs ? 'Название или сайт' : 'Название команды';
   const orientation = tabAxis() === 'x' ? 'horizontal' : 'vertical';
   results.setAttribute('aria-orientation',orientation);
   commands.setAttribute('aria-orientation',orientation);
   if (searchingTabs) {
     const matches = [];
     for (const tab of paletteTabs) {
+      if (choosingSplit && !canStartSplit(splitPickerLeft,tab.id)) continue;
       const name = paletteFold(tab.name), host = paletteFold(tab.host);
       if (!terms.every(term => name.includes(term) || host.includes(term))) continue;
       const rank = !q || name === q || host === q ? 0 : name.startsWith(q) || host.startsWith(q) ? 1 : 2;
@@ -2576,7 +2647,9 @@ function renderPalette(reset = false) {
         (node.id === 'pal-private-tab' && el('newPrivateTab').disabled) ||
         (node.id === 'pal-spaces' && !spaceModel) ||
         (node.id === 'pal-browser-profiles' && !browserProfiles) ||
-        (node.id === 'pal-site-permissions' && !usableSitePermissions());
+        (node.id === 'pal-site-permissions' && !usableSitePermissions()) ||
+        (node.id === 'pal-split-open' && !canStartSplit(activeId)) ||
+        (node.id === 'pal-split-close' && !usableSplit());
       const searchable = node.id === 'pal-downloads' ? node.textContent+' '+node.title : node.textContent;
       node.hidden = unavailable || !terms.every(term => paletteFold(searchable).includes(term));
       node.setAttribute('aria-selected','false');
@@ -2585,13 +2658,15 @@ function renderPalette(reset = false) {
   }
   const empty = el('palette-empty'), count = el('palette-count');
   empty.hidden = paletteChoices.length > 0;
-  const emptyText = q ? 'Нет совпадений' : searchingTabs ? 'Нет открытых вкладок' : 'Нет команд';
+  const emptyText = q ? 'Нет совпадений' : choosingSplit ? 'Нет другой живой обычной вкладки'
+    : searchingTabs ? 'Нет открытых вкладок' : 'Нет команд';
   if (!empty.hidden) empty.textContent = emptyText;
   const status = paletteChoices.length ? 'Результатов: '+paletteChoices.length : emptyText;
   if (count.textContent !== status) count.textContent = status;
   setPaletteHighlight(reset ? paletteChoices[0]?.key : previous,reset);
 }
 function setPaletteMode(mode,reset = true) {
+  if (mode !== 'split') splitPickerLeft = null;
   paletteMode = mode;
   el('palette-mode-tabs').setAttribute('aria-pressed',String(mode === 'tabs'));
   el('palette-mode-commands').setAttribute('aria-pressed',String(mode === 'commands'));
@@ -2603,7 +2678,7 @@ function focusPalette() {
 function closePalette(restoreFocus) {
   if (!paletteVisible) return;
   const origin = paletteOrigin;
-  paletteVisible = false; paletteOrigin = null; paletteComposing = false;
+  paletteVisible = false; paletteOrigin = null; paletteComposing = false; splitPickerLeft = null;
   paletteChoices = []; paletteSearch.value = '';
   el('palette-panel').hidden = true;
   el('palette-open').setAttribute('aria-pressed','false');
@@ -2785,6 +2860,15 @@ paletteCommand('pal-new-window',() => send('newWindow'));
 paletteCommand('pal-spaces',origin => openSpacePanel(origin));
 paletteCommand('pal-browser-profiles',origin => openBrowserProfiles(origin));
 paletteCommand('pal-site-permissions',origin => openSitePermissions(origin));
+paletteCommand('pal-split-close',() => requestSplitClose());
+el('pal-split-open').onclick = () => {
+  if (!paletteVisible || paletteMode !== 'commands' ||
+      !paletteChoices.some(choice => choice.key === 'pal-split-open') || !canStartSplit(activeId)) return;
+  splitPickerLeft = activeId;
+  paletteSearch.value = '';
+  setPaletteMode('split');
+  focusPalette();
+};
 paletteCommand('pal-private-tab',() => send('newPrivateTab'));
 paletteCommand('pal-ai',() => { if (!activePrivate) send('aiToggle'); });
 paletteCommand('pal-library',() => { if (!activePrivate) openLibrary(); });
@@ -2795,6 +2879,12 @@ for (const placement of placements) {
 }
 
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && splitDrag) {
+    e.preventDefault();
+    e.stopPropagation();
+    endSplitDrag(true);
+    return;
+  }
   if (e.key === 'Escape' && tabGesture) {
     e.preventDefault();
     e.stopPropagation();
@@ -3312,6 +3402,7 @@ function openLibrary() {
   stopTabGesture();
   closeOverlays(false);
   libraryVisible = true;
+  drawSplit();
   el('chrome').hidden = true; el('library').hidden = false;
   setLibraryKind('bookmarks'); el('library-search').focus();
 }
@@ -3319,6 +3410,7 @@ function closeLibrary(restoreFocus = true, notify = true) {
   if (!libraryVisible) return;
   resetBookmarkImport();
   libraryVisible = false;
+  drawSplit();
   libraryRows = [];
   el('library-list').replaceChildren();
   el('library').hidden = true; el('chrome').hidden = false;
@@ -3347,6 +3439,7 @@ const groupEditor = el('group-editor'), groupNameInput = el('group-name'), group
 const groupOptions = el('tab-group-options');
 const groupCreate = el('tab-group-create'), groupExtract = el('tab-group-extract');
 const spaceMoveCommand = el('tab-space-move');
+const splitOpenCommand = el('tab-menu-split-open'), splitCloseCommand = el('tab-menu-split-close');
 const groupEdit = el('tab-group-edit'), groupRemove = el('tab-group-remove');
 const groupColors = new Set(['blue','teal','green','amber','rose','violet']);
 const groupId = value => tabId(value) && value !== '0' && BigInt(value) <= 18446744073709551615n;
@@ -3387,10 +3480,220 @@ function orderItem(tab, privateMode, nextGroups) {
   const eligible = tab.private === privateMode && lane !== 'pinned' && groupId(tab.id);
   const group = eligible ? nextGroups.get(tab.groupId) : null;
   if (group) group.members++;
-  return {id:tab.id,lane,ordinary:tab.private === false,eligible,group:group?.id ?? null};
+  const ordinary = tab.private === false;
+  return {id:tab.id,lane,ordinary,eligible,group:group?.id ?? null,
+    liveSplit:ordinary && tab.canSplit === true && tab.unloaded !== true};
 }
 const tabOrderKey = order => order.map(t => t.id + ':' + t.lane + ':' + (t.group || '')).join(',');
 const orderFor = id => tabOrder.find(t => t.id === id);
+
+const splitGutter = el('split-gutter');
+let splitModel = null, splitDrag = null, splitPendingClose = null, drawnSplitPair = '';
+let splitReceipt = 0n, retiredSplitReceipt = 0n;
+
+function usableSplit() {
+  const s = splitModel;
+  return !!s && !activePrivate && [s.leftId,s.rightId].includes(activeId) &&
+    orderFor(s.leftId)?.ordinary && orderFor(s.rightId)?.ordinary ? s : null;
+}
+function splitCandidates(left) {
+  if (left !== activeId || activePrivate || !!usableSplit() || !groupId(left) || !orderFor(left)?.liveSplit) return [];
+  return tabOrder.filter(tab => tab.id !== left && tab.liveSplit && groupId(tab.id));
+}
+function canStartSplit(left,right) {
+  return splitCandidates(left).some(tab => right === undefined || tab.id === right);
+}
+function startSplit(leftId,rightId) {
+  if (canStartSplit(leftId,rightId)) send('splitView',{op:'open',leftId,rightId});
+}
+function splitRect(raw) {
+  if (!raw || !['x','y','width','height'].every(k => Number.isFinite(raw[k]) && raw[k]>=0 &&
+      raw[k]<=100000) || !raw.width || !raw.height) return null;
+  const {x,y,width,height} = raw;
+  return {x,y,width,height};
+}
+const rectRight = r => r.x+r.width;
+const rectBottom = r => r.y+r.height;
+const overlaps = (a,b) =>
+  a.x < rectRight(b)-.01 && b.x < rectRight(a)-.01 && a.y < rectBottom(b)-.01 && b.y < rectBottom(a)-.01;
+function parseSplit(raw) {
+  if (!raw || !groupId(raw.receipt) || !groupId(raw.leftId) || !groupId(raw.rightId) ||
+      raw.leftId === raw.rightId || typeof raw.suspended !== 'boolean' ||
+      ![raw.permille,raw.min,raw.max].every(n => Number.isInteger(n)&&n>=200&&n<=800) ||
+      raw.permille<raw.min || raw.permille>raw.max) return null;
+  const chrome=splitRect(raw.chrome), gutter=splitRect(raw.gutter), left=splitRect(raw.left), right=splitRect(raw.right);
+  if (!chrome) return null;
+  if (raw.suspended) {
+    if (raw.gutter !== null || (raw.left !== null && !left) || (raw.right !== null && !right) || (left && right))
+      return null;
+  } else {
+    if (!gutter || !left || !right || gutter.width>32 || overlaps(chrome,gutter) ||
+        overlaps(chrome,left) || overlaps(chrome,right) ||
+        Math.abs(rectRight(left)-gutter.x)>.75 || Math.abs(rectRight(gutter)-right.x)>.75 ||
+        [left,right].some(r => Math.abs(r.y-gutter.y)>.75 || Math.abs(r.height-gutter.height)>.75)) return null;
+  }
+  return {receipt:raw.receipt,leftId:raw.leftId,rightId:raw.rightId,permille:raw.permille,
+    min:raw.min,max:raw.max,suspended:raw.suspended,chrome,gutter,left,right};
+}
+function splitTrackKey(s) {
+  return s?.gutter ? JSON.stringify([s.receipt,s.chrome,s.left.x,s.left.y,s.left.height,
+    rectRight(s.right),s.gutter.width,s.min,s.max]) : '';
+}
+function drawSplit(syncTabs = false) {
+  const s = usableSplit();
+  if (!canStartSplit(activeId)) el('pal-split-open').hidden = true;
+  if (!s) el('pal-split-close').hidden = true;
+  if (!s && !drawnSplitPair) return;
+  const pair = s ? s.leftId+':'+s.rightId : '';
+  const updateIndicators = syncTabs || pair !== drawnSplitPair;
+  drawnSplitPair = pair;
+  const expanded = !!(s?.gutter && !s.suspended && !customizeVisible && !libraryVisible);
+  if (!expanded && splitDrag) endSplitDrag(false);
+  const lostGutterFocus = !expanded && !splitGutter.hidden &&
+    document.hasFocus() && document.activeElement === splitGutter;
+  splitGutter.hidden = !expanded;
+  const note = el('split-note');
+  note.hidden = !s?.suspended;
+  const noteText = s?.suspended ? 'Разделение приостановлено; вкладки открыты.' : '';
+  if (note.textContent !== noteText) note.title = note.textContent = noteText;
+  if (expanded) {
+    document.body.dataset.split = 'visible';
+    const c=s.chrome, g=s.gutter;
+    const css = 'body{--split-x:'+c.x+'px;--split-y:'+c.y+
+      'px;--split-w:'+c.width+'px;--split-h:'+c.height+'px;--split-right:'+rectRight(c)+'px}';
+    const geometryStyle = el('split-geometry-style');
+    if (geometryStyle.textContent !== css) geometryStyle.textContent = css;
+    splitGutter.setAttribute('style','left:'+g.x+'px;top:'+g.y+'px;width:'+g.width+'px;height:'+g.height+'px');
+    splitGutter.setAttribute('aria-valuemin',String(s.min/10));
+    splitGutter.setAttribute('aria-valuemax',String(s.max/10));
+    splitGutter.setAttribute('aria-valuenow',String(s.permille/10));
+    splitGutter.setAttribute('aria-valuetext',String(s.permille/10)+'% для левой области');
+  } else {
+    if (s?.suspended) document.body.dataset.split = 'suspended';
+    else delete document.body.dataset.split;
+    el('split-geometry-style').textContent = '';
+    splitGutter.removeAttribute('style');
+    for (const attr of ['aria-valuemin','aria-valuemax','aria-valuenow','aria-valuetext']) splitGutter.removeAttribute(attr);
+  }
+  if (updateIndicators) for (const [id,node] of nodes) {
+    const side = s?.leftId === id ? 'left' : s?.rightId === id ? 'right' : '';
+    if (side) node.row.dataset.splitPane = side;
+    else delete node.row.dataset.splitPane;
+    node.row.hidden = Boolean(node.collapsedHidden && !side);
+    node.splitMark.hidden = !side;
+    node.splitMark.textContent = side === 'left' ? 'Л' : side === 'right' ? 'П' : '';
+    const label = side === 'left' ? ', левая область' : side === 'right' ? ', правая область' : '';
+    node.select.setAttribute('aria-label',(node.baseAria || node.select.title)+label);
+  }
+  if (lostGutterFocus && !customizeVisible && !libraryVisible)
+    nodes.get(activeId)?.select.focus({preventScroll:true});
+}
+function retireSplit() {
+  retiredSplitReceipt = splitReceipt;
+  splitModel = null;
+  splitPendingClose = null;
+  endSplitDrag(false);
+}
+function splitLayout(raw) {
+  const wasAvailable = !!usableSplit(), track = splitTrackKey(splitModel);
+  const next = raw === null ? null : parseSplit(raw);
+  if (raw === null || !next) retireSplit();
+  else {
+    const receipt = BigInt(next.receipt);
+    if (receipt < splitReceipt || receipt <= retiredSplitReceipt) return;
+    if (splitModel && receipt === splitReceipt &&
+        (next.leftId !== splitModel.leftId || next.rightId !== splitModel.rightId)) {
+      retireSplit(); drawSplit(); return;
+    }
+    if (splitTrackKey(next) !== splitTrackKey(splitModel)) endSplitDrag(false);
+    if (receipt !== splitReceipt) splitPendingClose = null;
+    splitReceipt = receipt;
+    splitModel = next;
+    if (activePrivate) retireSplit();
+  }
+  if (track !== splitTrackKey(splitModel)) dismissTabMenu();
+  drawSplit();
+  if (paletteVisible && wasAvailable !== Boolean(usableSplit())) {
+    if (paletteMode === 'split' && !canStartSplit(splitPickerLeft)) setPaletteMode('commands',false);
+    else renderPalette();
+  }
+}
+function requestSplitClose(receipt = usableSplit()?.receipt) {
+  const s=usableSplit();
+  if (!s || s.receipt !== receipt || splitPendingClose === receipt) return;
+  endSplitDrag(false);
+  splitPendingClose=receipt;
+  send('splitView',{op:'close',receipt});
+}
+function sendSplitRatio(receipt,permille) {
+  const s=usableSplit();
+  if (!s?.gutter || splitGutter.hidden || s.suspended || s.receipt !== receipt || splitPendingClose === receipt ||
+      !Number.isInteger(permille) || permille<s.min || permille>s.max) return;
+  send('splitView',{op:'resize',receipt,permille});
+}
+function flushSplitDrag(g) {
+  if (g.sent === g.next) return;
+  g.sent = g.next;
+  sendSplitRatio(g.receipt,g.sent);
+}
+function endSplitDrag(restore) {
+  const g = splitDrag;
+  if (!g) return;
+  splitDrag = null;
+  delete splitGutter.dataset.dragging;
+  if (g.frame !== null) window.cancelAnimationFrame(g.frame);
+  if (splitGutter.hasPointerCapture(g.pointer)) splitGutter.releasePointerCapture(g.pointer);
+  if (restore && g.sent !== g.initial) sendSplitRatio(g.receipt,g.initial);
+}
+function setSplitPointer(g,x) {
+  if (!Number.isFinite(x)) return;
+  g.next = clamp(g.initial+Math.round((x-g.x)*1000/g.width),g.min,g.max);
+}
+splitGutter.onpointerdown = e => {
+  const s=usableSplit();
+  if (splitDrag || !s?.gutter || splitGutter.hidden || splitPendingClose === s.receipt ||
+      e.isPrimary === false || e.button !== 0 || e.ctrlKey || !Number.isFinite(e.clientX)) return;
+  const r=splitGutter.getBoundingClientRect?.();
+  if (!r || !inRect(e.clientX,e.clientY,r)) return;
+  try { splitGutter.setPointerCapture(e.pointerId); } catch { return; }
+  e.preventDefault();
+  stopTabGesture();
+  splitDrag = {pointer:e.pointerId,receipt:s.receipt,x:e.clientX,width:s.left.width+s.right.width,
+    min:s.min,max:s.max,initial:s.permille,next:s.permille,sent:s.permille,frame:null};
+  splitGutter.dataset.dragging='true';
+};
+splitGutter.onpointermove = e => {
+  const g=splitDrag;
+  if (!g || e.pointerId !== g.pointer) return;
+  if (e.pointerType === 'mouse' && !(e.buttons & 1)) { endSplitDrag(true); return; }
+  e.preventDefault();
+  setSplitPointer(g,e.clientX);
+  if (g.frame === null) g.frame = window.requestAnimationFrame(() => {
+    g.frame = null;
+    if (g === splitDrag) flushSplitDrag(g);
+  });
+};
+splitGutter.onpointerup = e => {
+  const g=splitDrag;
+  if (!g || e.pointerId !== g.pointer) return;
+  if (e.button !== 0) { endSplitDrag(true); return; }
+  setSplitPointer(g,e.clientX);
+  flushSplitDrag(g); endSplitDrag(false);
+};
+splitGutter.onpointercancel = splitGutter.onlostpointercapture = e => {
+  if (splitDrag?.pointer === e.pointerId) endSplitDrag(true);
+};
+splitGutter.onkeydown = e => {
+  const s=usableSplit();
+  if (!s?.gutter || splitGutter.hidden || document.activeElement !== splitGutter ||
+      e.isComposing || e.ctrlKey || e.metaKey || e.altKey || splitDrag) return;
+  const step = e.shiftKey ? 50 : 10;
+  const next = ({Home:s.min,End:s.max,ArrowLeft:s.permille-step,ArrowRight:s.permille+step})[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  const permille=clamp(next,s.min,s.max);
+  if (permille !== s.permille) sendSplitRatio(s.receipt,permille);
+};
 const canCreateGroup = item => item?.eligible === true && item.group === null;
 const groupCommand = (op, fields) => send('tabGroup',{op,...fields});
 function sendGroupPlace(id, group, targetId, position) {
@@ -3680,9 +3983,10 @@ function presentTabMenu(target, rect, event, choices) {
   tabMenu.hidden = false;
   const x = event.clientX || rect.left;
   const y = event.clientY || rect.bottom;
-  const inset = document.body.dataset.windowControls === 'true' ? 88 : 4;
-  const left = Math.max(4, Math.min(Math.max(inset,x), window.innerWidth - tabMenu.offsetWidth - 4));
-  const top = Math.max(4, Math.min(y, window.innerHeight - tabMenu.offsetHeight - 4));
+  const room = !splitGutter.hidden && usableSplit()?.chrome || {x:0,y:0,width:window.innerWidth,height:window.innerHeight};
+  const inset = room.x+(document.body.dataset.windowControls === 'true' ? 88 : 4);
+  const left = Math.max(room.x+4,Math.min(Math.max(inset,x),rectRight(room)-tabMenu.offsetWidth-4));
+  const top = Math.max(room.y+4,Math.min(y,rectBottom(room)-tabMenu.offsetHeight-4));
   tabMenu.setAttribute('style','left:'+left+'px;top:'+top+'px');
   tabMenu.scrollTop = 0;
   focusTabMenuItem(menuChoices[0]);
@@ -3694,7 +3998,8 @@ function showTabMenu(id, event) {
   closeSpacePanel();
   dismissGroupEditor();
   dismissTabMenu();
-  const target = {kind:'tab',id,origin:node.select,pinned:node.pinned,canPin:node.canPin};
+  const target = {kind:'tab',id,origin:node.select,pinned:node.pinned,canPin:node.canPin,
+    splitLeft:activeId,splitReceipt:usableSplit()?.receipt};
   const canEarlier = tabNeighbor(id,-1) !== null, canLater = tabNeighbor(id,1) !== null;
   earlierCommand.hidden = laterCommand.hidden = !canEarlier && !canLater;
   earlierCommand.disabled = !canEarlier;
@@ -3702,6 +4007,9 @@ function showTabMenu(id, event) {
   pinCommand.hidden = !node.canPin;
   closeCommand.hidden = false;
   spaceMoveCommand.hidden = spaceMoveCommand.disabled = !canMoveSpaceTab(id);
+  splitOpenCommand.hidden = splitOpenCommand.disabled = !canStartSplit(activeId,id);
+  const pair=usableSplit();
+  splitCloseCommand.hidden = splitCloseCommand.disabled = !(pair && [pair.leftId,pair.rightId].includes(id));
   groupCreate.hidden = groupCreate.disabled = !canCreateGroup(item);
   groupExtract.hidden = !item.eligible || item.group === null;
   groupEdit.hidden = groupRemove.hidden = true;
@@ -3730,7 +4038,8 @@ function showTabMenu(id, event) {
   }
   groupOptions.replaceChildren(...options);
   presentTabMenu(target,node.row.getBoundingClientRect(),event,
-    [pinCommand,earlierCommand,laterCommand,closeCommand,spaceMoveCommand,groupCreate,groupExtract,...options]);
+    [pinCommand,earlierCommand,laterCommand,closeCommand,splitOpenCommand,splitCloseCommand,
+      spaceMoveCommand,groupCreate,groupExtract,...options]);
 }
 function showGroupMenu(id, event = {}, origin) {
   event.preventDefault?.();
@@ -3740,10 +4049,25 @@ function showGroupMenu(id, event = {}, origin) {
   dismissGroupEditor();
   dismissTabMenu();
   pinCommand.hidden = earlierCommand.hidden = laterCommand.hidden = closeCommand.hidden =
-    groupCreate.hidden = groupExtract.hidden = spaceMoveCommand.hidden = true;
+    groupCreate.hidden = groupExtract.hidden = spaceMoveCommand.hidden =
+    splitOpenCommand.hidden = splitCloseCommand.hidden = true;
   groupEdit.hidden = groupRemove.hidden = false;
   presentTabMenu({kind:'group',id,origin:origin || node.menu,trigger:node.menu},node.row.getBoundingClientRect(),event,[groupEdit,groupRemove]);
 }
+splitOpenCommand.onclick = () => {
+  if (menuTarget?.kind !== 'tab' || splitOpenCommand.hidden ||
+      !canStartSplit(menuTarget.splitLeft,menuTarget.id)) return;
+  const {splitLeft,id} = menuTarget;
+  dismissTabMenu(true);
+  startSplit(splitLeft,id);
+};
+splitCloseCommand.onclick = () => {
+  if (menuTarget?.kind !== 'tab' || splitCloseCommand.hidden ||
+      menuTarget.splitReceipt !== usableSplit()?.receipt) return;
+  const {splitReceipt:receipt} = menuTarget;
+  dismissTabMenu(true);
+  requestSplitClose(receipt);
+};
 pinCommand.onclick = () => {
   if (menuTarget?.kind !== 'tab' || !menuTarget.canPin) return;
   const {id,pinned} = menuTarget;
@@ -3871,8 +4195,9 @@ tabMenu.onfocusout = e => {
 };
 window.addEventListener?.('blur', () => {
   closeSitePermissions(); closeBrowserProfiles(); closeSpacePanel(); dismissGroupEditor(); dismissTabMenu(); stopTabGesture();
+  endSplitDrag(false);
 });
-window.addEventListener?.('resize', () => { dismissTabMenu(); stopTabGesture(); });
+window.addEventListener?.('resize', () => { dismissTabMenu(); stopTabGesture(); endSplitDrag(false); });
 const spacePanel = el('space-panel'), spaceOpen = el('space-open'), spaceList = el('space-list');
 const spaceName = el('space-name'), spaceTarget = el('space-target'), spaceForm = el('space-form');
 const spaceConfirm = el('space-confirm'), spaceHelp = el('space-destination-help');
@@ -4317,7 +4642,10 @@ function makeTab(id) {
   const sleep = make('span', 'unloaded', '◌');
   sleep.title = 'Вкладка выгружена';
   sleep.setAttribute('aria-hidden', 'true');
-  select.append(icon, privateMark, text, sleep);
+  const splitMark = make('span','split-pane-mark');
+  splitMark.hidden = true;
+  splitMark.setAttribute('aria-hidden','true');
+  select.append(icon, privateMark, text, sleep, splitMark);
   select.onclick = () => send('selectTab', {id});
   select.onpointerdown = e => beginTabGesture(id,e);
   select.ondragstart = e => e.preventDefault();
@@ -4340,7 +4668,7 @@ function makeTab(id) {
     if (!e.repeat) moveNeighbor(id,index === 0 ? -1 : 1);
   };
   row.append(select, close);
-  return {row, select, close, image, glyph, text, sleep, privateMark, icon: null, iconInput: null};
+  return {row, select, close, image, glyph, text, sleep, privateMark, splitMark, icon: null, iconInput: null};
 }
 function updateTab(node, tab) {
   const name = title(tab.title) || 'Новая вкладка';
@@ -4446,7 +4774,10 @@ function renderTabs(state) {
   if (structuresChanged || reoriented) pendingTabMove = null;
   tabOrder = newOrder; orderKey = newKey;
   groups = nextGroups; groupStructure = newGroupStructure;
+  const hadSplit = Boolean(usableSplit());
   activeId = nextActive; activePrivate = nextPrivate;
+  if (splitModel && !usableSplit()) retireSplit();
+  else if (reoriented) endSplitDrag(false);
   document.body.dataset.placement = state.placement;
   document.body.dataset.windowControls = String(state.placement === 'top' && state.windowControls === true);
   el('placement').value = state.placement;
@@ -4489,6 +4820,7 @@ function renderTabs(state) {
     }
     updateTab(node,tab);
     const group = groups.get(item.group);
+    node.baseAria = node.select.title;
     if (group) {
       if (!seenGroups.has(group.id)) {
         put(list,updateTabGroup(group),regularCount++);
@@ -4496,12 +4828,15 @@ function renderTabs(state) {
       }
       node.row.dataset.groupColor = group.color;
       node.row.dataset.groupId = group.id;
-      node.select.setAttribute('aria-label',node.select.title + ', группа «'+group.name+'»');
+      node.baseAria += ', группа «'+group.name+'»';
+      node.select.setAttribute('aria-label',node.baseAria);
     } else {
       delete node.row.dataset.groupColor;
       delete node.row.dataset.groupId;
     }
-    node.row.hidden = Boolean(group?.collapsed && tab.id !== activeId);
+    node.collapsedHidden = Boolean(group?.collapsed && tab.id !== activeId);
+    const split = usableSplit();
+    node.row.hidden = node.collapsedHidden && tab.id !== split?.leftId && tab.id !== split?.rightId;
     if (node.row.hidden && focused && node.row.contains(focused)) hiddenFocusGroup = group.id;
     put(node.pinned ? pins : list,node.row,node.pinned ? pinCount++ : regularCount++);
     if (i === lastScoped) {
@@ -4564,17 +4899,19 @@ function renderTabs(state) {
     el('shield').setAttribute('aria-label', el('shield').title);
     el('shield-wrap').dataset.shieldDisabled = 'true';
   }
+  drawSplit(true);
+  const splitChanged = hadSplit !== Boolean(usableSplit());
   const spacesChanged = updateSpaceModel(state.spaces,reoriented);
   const profilesChanged = updateBrowserProfiles(state.browserProfiles,reoriented);
   if (oldActive !== activeId) resetBookmarkImport();
   if (paletteVisible && oldActive !== activeId && !document.hasFocus()) closePalette(false);
   updatePaletteTabs(visible,previousPrivate !== activePrivate,
-    reoriented || spacesChanged || profilesChanged || downloadsChanged || permissionsChanged ||
+    reoriented || splitChanged || spacesChanged || profilesChanged || downloadsChanged || permissionsChanged ||
       oldPrivateUnavailable !== el('newPrivateTab').disabled);
 }
 
 window.rustleUi = {
-  library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette,
+  library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette, splitLayout,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {
     if (which === 'palette') { focusPalette(); return; }

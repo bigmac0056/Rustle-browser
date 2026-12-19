@@ -57,7 +57,8 @@ function setup() {
     'palette-results','palette-empty','palette-count']) by('palette-panel').append(by(id));
   for (const id of ['group-name','group-color','group-save','group-cancel','group-error']) by('group-editor').append(by(id));
   for (const id of ['tab-menu-pin','tab-menu-earlier','tab-menu-later','tab-menu-close',
-    'tab-group-create','tab-group-extract','tab-group-edit','tab-group-remove','tab-group-options','tab-space-move']) by('tab-menu').append(by(id));
+    'tab-group-create','tab-group-extract','tab-group-edit','tab-group-remove','tab-group-options','tab-space-move',
+    'tab-menu-split-open','tab-menu-split-close']) by('tab-menu').append(by(id));
   for (const id of ['space-panel-title','space-create','space-rename','space-remove','space-close','space-list',
     'space-profile-note','space-form']) by('space-panel').append(by(id));
   for (const id of ['space-name','space-target','space-confirm','space-cancel','space-error','space-destination-help'])
@@ -1938,5 +1939,217 @@ test('Legacy Site permission snapshots are read-only without a valid document ma
   assert.equal(pane.hidden,true);
   showPerm({...old,receipt:'32',document:'0'}); viaSite();
   assert.equal(pane.hidden,true);
+  assert.equal(messages.length,0);
+});
+
+const splitOp=(op,fields)=>({v:1,action:'splitView',op,...fields});
+const liveTab=(id,fields={})=>({id,title:'Tab '+id,private:false,canPin:true,canSplit:true,...fields});
+function splitPacket(placement='top',extra={}) {
+  const chrome={
+    top:{x:0,y:0,width:920,height:92},bottom:{x:0,y:488,width:920,height:92},
+    left:{x:0,y:0,width:240,height:580},right:{x:680,y:0,width:240,height:580},
+  }[placement];
+  const vertical=placement==='left'||placement==='right';
+  const x=placement==='left'?240:0, y=placement==='top'?92:0;
+  const width=vertical?680:920, height=vertical?580:488;
+  const permille=extra.permille??500, track=width-12, aw=track*permille/1000;
+  return {receipt:'1',leftId:'1',rightId:'2',chrome,
+    left:{x,y,width:aw,height},right:{x:x+aw+12,y,width:track-aw,height},
+    gutter:{x:x+aw,y,width:12,height},permille,min:350,max:650,suspended:false,...extra};
+}
+function splitFixture(placement='top',tabs=[liveTab('1'), liveTab('2')]) {
+  const f=paletteFixture(tabs,'1',placement);
+  const gutter=f.by('split-gutter');
+  const emit=extra=>{
+    const packet=splitPacket(placement,extra);
+    if (packet.gutter) {
+      const g=packet.gutter;
+      gutter.getBoundingClientRect=()=>({left:g.x,right:g.x+g.width,top:g.y,bottom:g.y+g.height});
+    }
+    f.ui.splitLayout(packet);
+    return packet;
+  };
+  const start=()=>{
+    f.ui.togglePalette(); f.click('palette-mode-commands'); f.input('разделить окно'); f.key('Enter');
+  };
+  const end=()=>{
+    f.ui.togglePalette(); f.click('palette-mode-commands'); f.input('выйти из разделения'); f.key('Enter');
+  };
+  const pointer=(action,x,y,extra={})=>{
+    const e={clientX:x,clientY:y,pointerId:7,button:0,buttons:1,pointerType:'mouse',isPrimary:true,
+      preventDefault(){this.prevented=true;},...extra};
+    gutter[action==='lostpointercapture'?'onlostpointercapture':'onpointer'+action](e);return e;
+  };
+  const frame=()=>{
+    for(const [id,callback] of [...f.frames]){f.frames.delete(id);callback(16);}
+  };
+  const menu=(row)=>{row.getBoundingClientRect=()=>({left:35,bottom:52});row.oncontextmenu(actionKey());};
+  return {...f,tabs,gutter,emit,start,end,pointer,frame,menu};
+}
+test('Split picker selects only a second confirmed ordinary live tab and leaves native layout authoritative',()=>{
+  const a=liveTab('1'), b=liveTab('2'), c=liveTab('3',{canSplit:false}), d=liveTab('4',{private:true});
+  const stale=liveTab('5',{unloaded:true});
+  const {ui,show,by,search,results,start,key,messages,last,gutter}=splitFixture('top',[a,b,c,d,stale]);
+  start();
+  assert.equal(search.placeholder,'Вкладка справа');
+  assert.match(search.attrs.get('aria-label'),/слева: Tab 1/);
+  assert.deepEqual(results.children.map(x=>x.id),['palette-tab-2']);
+  key('Enter');
+  assert.deepEqual(last(),splitOp('open',{leftId:'1',rightId:'2'}));
+  assert.equal(gutter.hidden,true);
+  start();
+  const oldResult=results.children[0];
+  show([a,b,c,d,stale],'4',{activePrivate:true});
+  oldResult.click();
+  key('Enter');
+  assert.equal(messages.length,1);
+  ui.togglePalette();
+  assert.equal(by('pal-split-open').hidden,true);
+});
+test('Split tab menu binds the explicit current left tab; an old context cannot open a changed pair',()=>{
+  const f=splitFixture('top',[liveTab('1'),liveTab('2'),liveTab('3',{canSplit:false})]);
+  const {by,show,tabs,menu,click,messages,last}=f;
+  const [a,b,c]=tabsOf(by('tabstrip'));
+  menu(c);
+  assert.equal(by('tab-menu-split-open').hidden,true);
+  by('tab-menu-split-open').onclick();
+  assert.equal(messages.length,0);
+  menu(b);
+  assert.equal(by('tab-menu-split-open').hidden,false);
+  show(tabs,'2');
+  by('tab-menu-split-open').onclick();
+  assert.equal(messages.length,0);
+  show(tabs,'1');
+  menu(a);
+  assert.equal(by('tab-menu-split-open').hidden,true);
+  menu(b); click('tab-menu-split-open');
+  assert.deepEqual(last(),splitOp('open',{leftId:'1',rightId:'2'}));
+});
+test('Split uses the native Chrome and gutter in all four orientations; active side uses existing selectTab',()=>{
+  for (const placement of ['top','bottom','left','right']) {
+    const f=splitFixture(placement), {by,emit,gutter,show,tabs,last,messages,document,menu,click}=f;
+    const p=emit({receipt:'10'}), [left,right]=tabsOf(by('tabstrip'));
+    assert.equal(document.body.dataset.split,'visible');
+    assert.equal(gutter.hidden,false);
+    assert.match(gutter.attrs.get('style'),new RegExp('left:'+p.gutter.x+'px'));
+    assert.match(by('split-geometry-style').textContent,new RegExp('--split-y:'+p.chrome.y+'px'));
+    assert.equal(gutter.attrs.get('aria-valuenow'),'50');
+    assert.equal(left.dataset.splitPane,'left');
+    assert.equal(right.dataset.splitPane,'right');
+    assert.equal(left.children[0].children.at(-1).textContent,'Л');
+    assert.match(right.children[0].attrs.get('aria-label'),/правая область/);
+    right.children[0].click();
+    assert.deepEqual(last(),{v:1,action:'selectTab',id:'2'});
+    show(tabs,'2');
+    assert.equal(right.children[0].attrs.get('aria-pressed'),'true');
+    assert.equal(left.children[0].attrs.get('aria-pressed'),'false');
+    menu(right);
+    assert.equal(by('tab-menu-split-close').hidden,false);
+    click('tab-menu-split-close');
+    assert.deepEqual(last(),splitOp('close',{receipt:'10'}));
+    assert.equal(messages.length,2);
+  }
+});
+test('Split gutter drag sends coalesced ratios, retains capture across live updates and Escape restores only current pair',()=>{
+  const f=splitFixture(), {gutter,emit,pointer,frame,events,windowEvents,messages,last}=f;
+  let p=emit({receipt:'10'});
+  const x=p.gutter.x+5, y=p.gutter.y+20;
+  pointer('down',x-30,y);
+  assert.equal(gutter.hasPointerCapture(7),false);
+  pointer('down',x,y);
+  assert.equal(gutter.hasPointerCapture(7),true);
+  pointer('move',x+30,y);
+  pointer('move',x+45,y);
+  assert.equal(messages.length,0);
+  frame();
+  const expected=500+Math.round(45*1000/(p.left.width+p.right.width));
+  assert.deepEqual(last(),splitOp('resize',{receipt:'10',permille:expected}));
+  p=emit({receipt:'10',permille:expected});
+  assert.equal(gutter.hasPointerCapture(7),true); // its own reposition is not an external resize
+  pointer('move',x+1000,y); frame();
+  assert.deepEqual(last(),splitOp('resize',{receipt:'10',permille:650}));
+  events.get('keydown')(paletteEvent('Escape'));
+  assert.deepEqual(last(),splitOp('resize',{receipt:'10',permille:500}));
+  assert.equal(gutter.hasPointerCapture(7),false);
+  p=emit({receipt:'11'}); const at=p.gutter.x+4;
+  pointer('down',at,y); pointer('move',at-80,y); frame();
+  assert.equal(last().receipt,'11');
+  const count=messages.length;
+  emit({receipt:'12'});
+  assert.equal(gutter.hasPointerCapture(7),false);
+  pointer('up',1000,y); frame();
+  assert.equal(messages.length,count);
+  const fresh=emit({receipt:'13'}), pos=fresh.gutter.x+3;
+  pointer('down',pos,y); pointer('move',pos+100,y);
+  pointer('lostpointercapture',pos+100,y); frame();
+  assert.equal(messages.length,count);
+  pointer('down',pos,y); pointer('move',pos+100,y);
+  windowEvents.get('blur')(); frame();
+  assert.equal(messages.length,count);
+});
+test('Split keyboard uses current clamped range only with focus, and right sizing never sends a tab change',()=>{
+  const {gutter,emit,last,messages,by}=splitFixture();
+  emit({receipt:'42',permille:580,min:360,max:640});
+  by('address').focus();
+  gutter.onkeydown(paletteEvent('Home'));
+  assert.equal(messages.length,0);
+  gutter.focus();
+  gutter.onkeydown(paletteEvent('ArrowLeft'));
+  assert.deepEqual(last(),splitOp('resize',{receipt:'42',permille:570}));
+  gutter.onkeydown(paletteEvent('End'));
+  assert.deepEqual(last(),splitOp('resize',{receipt:'42',permille:640}));
+  gutter.onkeydown(paletteEvent('Home'));
+  assert.deepEqual(last(),splitOp('resize',{receipt:'42',permille:360}));
+  gutter.onkeydown(paletteEvent('ArrowRight',{metaKey:true}));
+  assert.equal(messages.length,3);
+});
+test('Split suspension preserves pane markers and collapsed-group identity, but no gutter or stale resize',()=>{
+  const group=record('11','Group',{collapsed:true});
+  const tabs=[liveTab('1',{groupId:'11'}),liveTab('2',{groupId:'11'})];
+  const {ui,emit,by,show,tabs:rows,gutter,end,messages,last}=splitFixture('left',tabs);
+  show(rows,'1',{tabGroups:[group]});
+  const [one,two]=tabsOf(by('tabstrip'));
+  assert.equal(two.hidden,true);
+  const p=emit({receipt:'7'});
+  assert.equal(two.hidden,false);
+  emit({receipt:'8',suspended:true,gutter:null,right:null,left:{...p.left,width:80}});
+  assert.equal(gutter.hidden,true);
+  assert.equal(one.dataset.splitPane,'left');
+  assert.equal(two.dataset.splitPane,'right');
+  assert.match(by('split-note').textContent,/приостановлено/);
+  end();
+  assert.deepEqual(last(),splitOp('close',{receipt:'8'}));
+  const count=messages.length;
+  ui.splitLayout(null);
+  assert.equal(one.dataset.splitPane,undefined);
+  assert.equal(two.hidden,true);
+  emit({receipt:'8'});
+  assert.equal(gutter.hidden,true);
+  assert.equal(messages.length,count);
+});
+
+test('Split rejects overlapping/foreign and stale geometry, and ordinary selection outside the pair clears it',()=>{
+  const tabs=[liveTab('1'),liveTab('2'),liveTab('3'),liveTab('4',{private:true})];
+  const {ui,emit,show,gutter,by,document,messages}=splitFixture('top',tabs);
+  emit({receipt:'1',gutter:{x:5,y:0,width:12,height:100}});
+  assert.equal(gutter.hidden,true);
+  emit({receipt:'2',rightId:'4'});
+  assert.equal(gutter.hidden,true);
+  emit({receipt:'3'});
+  assert.equal(gutter.hidden,false);
+  ui.appearance([[0,0,920,92],[582,92,338,488]]);
+  assert.equal(gutter.hidden,true);
+  ui.appearance(null);
+  assert.equal(gutter.hidden,false);
+  show(tabs,'3');
+  assert.equal(gutter.hidden,true);
+  assert.equal(document.body.dataset.split,undefined);
+  emit({receipt:'3'});
+  assert.equal(gutter.hidden,true);
+  show(tabs,'1');
+  emit({receipt:'4'});
+  show(tabs,'4',{activePrivate:true});
+  assert.equal(gutter.hidden,true);
+  assert.equal(by('split-note').textContent,'');
   assert.equal(messages.length,0);
 });
