@@ -813,6 +813,29 @@ impl BrowserStore {
         Self::with_connection(db)
     }
 
+    // The caller validates the uniquely marked, synthetic QA scope before
+    // using this method. Unlike ordinary startup it never creates or migrates.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_release_fixture_readonly(dir: &Path) -> crate::AppResult<Self> {
+        check_directory(dir, false)?;
+        let path = dir.join(DB_FILE);
+        check_file(&path)?;
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;")?;
+        let version = schema_version(&db)?;
+        if version != SCHEMA_VERSION {
+            return Err(StoreError::UnsupportedSchema(version).into());
+        }
+        let check: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        if check != "ok" {
+            return Err("Release fixture SQLite integrity check failed.".into());
+        }
+        Ok(Self { db })
+    }
+
     fn with_connection(mut db: Connection) -> StoreResult<Self> {
         db.busy_timeout(Duration::from_millis(350))?;
         db.execute_batch("PRAGMA trusted_schema = OFF;")?;

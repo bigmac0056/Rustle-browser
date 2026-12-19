@@ -23,6 +23,8 @@ mod memory_benchmark;
 mod native_ui;
 mod navigation_smoke;
 mod paths;
+#[cfg(target_os = "macos")]
+mod release_state_smoke;
 mod site_permissions;
 mod smoke;
 mod split_view;
@@ -161,6 +163,18 @@ fn run() -> AppResult<()> {
     if matches!(args.as_slice(),[a] if a=="--version"||a=="-V") {
         println!("Rustle {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|a| a == "--release-state-smoke") {
+        let [_, path, phase] = args.as_slice() else {
+            return Err(
+                "Use rustle --release-state-smoke ABSOLUTE-QA-UPGRADE-DIR seed|verify".into(),
+            );
+        };
+        return release_state_smoke::run(
+            std::path::Path::new(path),
+            phase.to_str().ok_or("Expected seed or verify.")?,
+        );
     }
     if args.first().is_some_and(|a| a == "--ai-key") {
         let values = args

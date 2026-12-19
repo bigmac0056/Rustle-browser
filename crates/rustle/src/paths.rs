@@ -50,8 +50,8 @@ pub(crate) fn state_dir() -> AppResult<PathBuf> {
     }
 }
 
-#[cfg(not(debug_assertions))]
-fn packaged_state_dir() -> AppResult<PathBuf> {
+#[cfg(any(target_os = "macos", not(debug_assertions)))]
+pub(crate) fn packaged_state_dir() -> AppResult<PathBuf> {
     let base = platform_support()?;
     if !base.is_absolute()
         || base.parent().is_none()
@@ -62,7 +62,7 @@ fn packaged_state_dir() -> AppResult<PathBuf> {
     Ok(base.join("Rustle"))
 }
 
-#[cfg(all(not(debug_assertions), target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn platform_support() -> AppResult<PathBuf> {
     use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask};
     let urls = NSFileManager::defaultManager().URLsForDirectory_inDomains(
