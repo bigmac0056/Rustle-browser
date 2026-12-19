@@ -22,7 +22,7 @@ test "$(git rev-parse FETCH_HEAD)" = "$head" && git switch --detach "$head"
 Не выполняй служебные команды на основном ПК без необходимости. В новой VM предварительно установи зависимости и отключи реальное звуковое устройство. Пример для **одноразовой Arch**:
 
 ```sh
-sudo pacman -Syu --needed base-devel git rustup gtk3 webkit2gtk-4.1 gstreamer gst-plugins-base gst-plugins-good dbus desktop-file-utils
+sudo pacman -Syu --needed base-devel git rustup gtk3 webkit2gtk-4.1 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav dbus desktop-file-utils
 # Только для тестов:
 sudo pacman -S --needed python nodejs weston sway wayland libxkbcommon ttf-dejavu grim
 pacman -Q gtk3 webkit2gtk-4.1 gstreamer
@@ -46,7 +46,7 @@ cd "$build/input"
 export SOURCE_DATE_EPOCH=$(cat SOURCE_DATE_EPOCH)
 makepkg --verifysource
 makepkg --cleanbuild --check
-"$root/packaging/linux/verify-package.sh" ./rustle-0.1.0-2-x86_64.pkg.tar.zst
+"$root/packaging/linux/verify-package.sh" ./rustle-0.1.0-3-x86_64.pkg.tar.zst
 ```
 
 В генерируемом `PKGBUILD` зафиксирован SHA-256 точного локального tar, а не `SKIP`. Сборка вызывает `cargo build --release --locked --offline -p rustle`: нужен прогретый кэш, отсутствующая зависимость останавливает процесс. Даты берутся из коммита. Побитовое равенство разных сборок не предполагается без одинакового toolchain, набора системных пакетов, makepkg.conf и окружения. Если зафиксированный Rust пока недоступен зеркалу, зарегистрируй ошибку и фактическую версию при отдельном повторе; другой Rust не объявляй исходной проверкой.
@@ -54,7 +54,7 @@ makepkg --cleanbuild --check
 Проверка до установки сверяет **полное содержимое** pacman-пакета, отсутствие install-скриптов/ссылок, .desktop, архитектуру ELF, GTK3/WebKitGTK API 4.1, динамические пути и зависимости. В одноразовой VM установи именно полученный пакет, проверь установленный экземпляр из пустого рабочего каталога и удаление:
 
 ```sh
-sudo pacman -U ./rustle-0.1.0-2-x86_64.pkg.tar.zst
+sudo pacman -U ./rustle-0.1.0-3-x86_64.pkg.tar.zst
 pacman -Qo /usr/bin/rustle
 qa_parent=$(mktemp -d /tmp/qa-arch-install-XXXXXXXX)
 RUSTLE_QA_PACKAGE_PARENT="$qa_parent" "$root/tests/linux/weston-smoke.sh" /usr/bin/rustle

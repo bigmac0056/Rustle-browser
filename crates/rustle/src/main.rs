@@ -30,7 +30,7 @@ mod release_state_smoke;
 mod site_permissions;
 mod smoke;
 mod split_view;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod sponsor;
 mod storage;
 mod tabs;

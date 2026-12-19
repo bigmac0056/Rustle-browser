@@ -1,14 +1,13 @@
 # Prepared by prepare.sh from an exact, reviewed commit; not an AUR recipe.
 pkgname=rustle
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Rustle desktop browser (experimental native Wayland port)'
 arch=('x86_64')
 url='https://github.com/bigmac0056/Rustle-browser'
 license=('MIT')
-depends=('glibc' 'glib2' 'gtk3' 'webkit2gtk-4.1' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'dbus' 'libx11')
-optdepends=('gst-libav: additional video codecs'
-            'xdg-desktop-portal: use desktop portals if configured')
+depends=('glibc' 'glib2' 'gtk3' 'webkit2gtk-4.1' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'dbus' 'libx11')
+optdepends=('xdg-desktop-portal: use desktop portals if configured')
 makedepends=('cargo' 'pkgconf')
 # GCC LTO bytecode from bundled sqlite/ring cannot be linked by rust-lld.
 # This disables makepkg's injected native LTO, not Rust release optimization.

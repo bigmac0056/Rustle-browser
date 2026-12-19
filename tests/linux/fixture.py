@@ -56,10 +56,16 @@ PAGES = {'/': ('text/html; charset=utf-8', PAGE), '/second': ('text/html; charse
 
 
 class Fixture(ThreadingHTTPServer):
-    def __init__(self):
+    def __init__(self, media=None):
         super().__init__(('127.0.0.1', 0), Handler)
         self.events = dict.fromkeys(('first', 'second', 'initial', 'unexpected', 'russian', 'typed', 'pasted'), 0)
         self.page_gets = dict.fromkeys(('/', '/second'), 0)
+        self.pages = PAGES.copy()
+        if media:
+            self.pages['/qa.mp4'] = ('video/mp4', media)
+            self.pages['/qa.js'] = ('application/javascript; charset=utf-8',
+                                    JS + b'\n' + Path(__file__).with_name('playback.js').read_bytes())
+            self.events.update(dict.fromkeys(('mse', 'avc', 'pcm', 'mediaError'), 0))
         self.lock = Lock()
 
 
@@ -91,16 +97,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path not in PAGES:
+        if self.path not in self.server.pages:
             self.send_error(404)
             return
-        kind, data = PAGES[self.path]
+        kind, data = self.server.pages[self.path]
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'")
         if self.path == '/fixture.txt':
             self.send_header('Content-Disposition', 'attachment; filename="fixture.txt"')
         self.end_headers()

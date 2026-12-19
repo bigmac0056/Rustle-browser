@@ -315,6 +315,28 @@ test('SponsorBlock sends only its own layer and hides for private or unsupported
   }
 });
 
+test('Linux Shield exposes the separate sponsor toggle only in normal tabs',()=>{
+  const {ui,by,document,last,messages}=setup();
+  document.body.dataset.rustlePlatform='linux';
+  const show = sponsor => ui.tabs(snapshot('1',[{id:'1',title:'Video'}],{
+    adblock:{state:'ready',platform:'preview',network:true,cosmetic:true,sponsor}
+  }));
+  for (const enabled of [true,false]) {
+    show(enabled);
+    assert.equal(by('shieldSponsor').hidden,false);
+    assert.equal(by('shieldSponsor').disabled,false);
+    assert.equal(by('shieldScriptlets').hidden,true);
+    assert.equal(by('shieldYoutube').hidden,true);
+    by('shield').value='sponsor'; by('shield').onchange();
+    assert.deepEqual(last(),{v:1,action:'adblockToggle',layer:'sponsor',enabled:!enabled});
+  }
+  show(null);
+  assert.equal(by('shieldSponsor').hidden,true);
+  const before=messages.length;
+  by('shield').value='sponsor'; by('shield').onchange();
+  assert.equal(messages.length,before);
+});
+
 test('Mac window gestures only start on empty background of an integrated tab bar',()=>{
   const {ui,by,messages,last}=setup();
   const show = fields => ui.tabs(snapshot('1',[{id:'1',title:'A'}],fields));

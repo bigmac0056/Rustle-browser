@@ -73,6 +73,18 @@ def exercise(executable):
         proc('dbus-daemon', '--session', '--nofork', '--nopidfile', '--address=unix:path=' + str(bus))
         until(bus.is_socket, 'session bus')
         env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + str(bus)
+        media = None
+        if os.environ.get('RUSTLE_QA_AV') == '1':
+            # A private audio server, with no hardware modules or desktop sink.
+            proc('pulseaudio', '-n', '--daemonize=no', '--exit-idle-time=-1',
+                 '-L', 'module-native-protocol-unix', '-L', 'module-null-sink')
+            until(lambda: (runtime / 'pulse/native').is_socket(), 'private test audio server')
+            media = sp.check_output([
+                'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=160x90:r=24',
+                '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '4',
+                '-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.0', '-g', '24',
+                '-c:a', 'aac', '-movflags', '+empty_moov+frag_keyframe+default_base_moof',
+                '-f', 'mp4', 'pipe:1'], env=env, timeout=20)
         config = base / 'sway-qa.conf'
         config.write_text('xwayland disable\noutput * resolution 1280x800\n')
         compositor = proc('sway', '-c', str(config))
@@ -114,7 +126,7 @@ def exercise(executable):
         def focused(app):
             return any(n.get('pid') == app.pid and n.get('shell') == 'xdg_shell' and n.get('focused')
                        for n in windows(json.loads(run('swaymsg', '-r', '-t', 'get_tree', output=True))))
-        codes = {'Tab': 15, 'Return': 28, 'F8': 66, ' ': 57, '/': 53, '.': 52, ',': 51,
+        codes = {'Tab': 15, 'Return': 28, 'F8': 66, 'F9': 67, ' ': 57, '/': 53, '.': 52, ',': 51,
                  ':': 39, '!': 2, **dict(zip('1234567890', range(2, 12))),
                  **dict(zip('qwertyuiop', range(16, 26))), **dict(zip('asdfghjkl', range(30, 39))),
                  **dict(zip('zxcvbnm', range(44, 51)))}
@@ -132,7 +144,7 @@ def exercise(executable):
                 key(char)
         def ctrl(k, shift=False):
             key(k, ctrl=True, shift=shift)
-        with Fixture() as server:
+        with Fixture(media) as server:
             th = threading.Thread(target=server.serve_forever, daemon=True)
             th.start()
             jobs.callback(server.shutdown)
@@ -224,6 +236,16 @@ def exercise(executable):
             until(lambda: count('pasted'), 'native copy/paste and DOM contents')
             print('PASS exact Cyrillic, mixed text and clipboard', flush=True)
             screenshot(app)
+            if media:
+                key('F9')
+                try:
+                    until(lambda: count('avc') and count('pcm') and count('mse'), 'MSE playback')
+                finally:
+                    for item in ('mse', 'avc', 'pcm', 'mediaError'):
+                        print(f'Wayland playback {item}={count(item)}', flush=True)
+                if count('mediaError'):
+                    raise RuntimeError('media playback error')
+                print('PASS installed MSE: H.264 pixels and AAC audio samples', flush=True)
             ctrl('t')
             time.sleep(.5)
             go(origin + 'second')

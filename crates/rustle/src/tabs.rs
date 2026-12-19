@@ -49,7 +49,7 @@ pub struct Tab {
     pub history_skip_load: bool,
     pub history_pending: Option<(u64, String)>,
     pub view: Option<WryView>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub sponsor_id: Option<String>,
     pub blocker_applied: bool,
     pub files: Rc<RefCell<FileGate>>,
@@ -80,7 +80,7 @@ impl Tab {
             history_skip_load: state.url.is_some(),
             history_pending: None,
             view: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             sponsor_id: None,
             blocker_applied: false,
             files: Default::default(),

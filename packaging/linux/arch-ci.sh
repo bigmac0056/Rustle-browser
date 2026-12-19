@@ -14,7 +14,7 @@ esac
 if pacman -Q rustle >/dev/null 2>&1 || [[ -e /usr/bin/rustle || -L /usr/bin/rustle ]]; then
   echo 'Refusing to replace a pre-existing Rustle installation' >&2; exit 1
 fi
-pacman -Syu --noconfirm --needed base-devel git rustup gtk3 webkit2gtk-4.1 gstreamer gst-plugins-base gst-plugins-good \
+pacman -Syu --noconfirm --needed base-devel git rustup gtk3 webkit2gtk-4.1 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav \
   dbus desktop-file-utils nodejs python
 pacman -Q gtk3 webkit2gtk-4.1 gstreamer
 pkg-config --modversion gtk+-3.0 webkit2gtk-4.1 gstreamer-1.0
@@ -88,7 +88,7 @@ if [[ $mode == package ]]; then
 elif (( cli_rc )); then
   echo 'BLOCKED native GUI: installed CLI check failed' >&2
   gui_rc=1
-elif ! pacman -S --noconfirm --needed weston ttf-dejavu sway wayland libxkbcommon grim; then
+elif ! pacman -S --noconfirm --needed weston ttf-dejavu sway wayland libxkbcommon grim pulseaudio ffmpeg; then
   echo 'BLOCKED native GUI: could not install disposable compositor test dependencies' >&2
   gui_rc=1
 elif ! "${builder[@]}" bwrap --unshare-user --unshare-pid --ro-bind / / -- /usr/bin/true >/dev/null 2>&1; then
@@ -107,7 +107,7 @@ printf '%s\n' "$profile" > browser.sha256
 WESTON
   "${qa_builder[@]}" bash -euo pipefail <<'SWAY' || daily_rc=$?
 cd /tmp/rustle-ci || exit 1
-RUSTLE_QA_SCREENSHOT="$RUSTLE_QA_PACKAGE_PARENT/fixture.png" python3 tests/linux/wayland-daily.py /usr/bin/rustle
+RUSTLE_QA_AV=1 RUSTLE_QA_SCREENSHOT="$RUSTLE_QA_PACKAGE_PARENT/fixture.png" python3 tests/linux/wayland-daily.py /usr/bin/rustle
 SWAY
   if (( weston_rc )); then echo "FAIL Weston native GUI (exit $weston_rc)" >&2; gui_rc=1; fi
   if (( daily_rc )); then echo "FAIL Sway native GUI (exit $daily_rc)" >&2; gui_rc=1; fi

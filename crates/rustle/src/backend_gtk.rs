@@ -121,6 +121,15 @@ pub(super) fn bind_context(
     {
         return Err(context_error());
     }
+    if callbacks.is_some() {
+        // Only site views have download callbacks. Configure the actual
+        // related view before navigation, without granting capture permissions.
+        use webkit2gtk::SettingsExt;
+        let settings = WebViewExt::settings(&web).ok_or_else(context_error)?;
+        settings.set_enable_media(true);
+        settings.set_enable_mediasource(true);
+        settings.set_enable_media_capabilities(true);
+    }
     // Wry 0.58.2 registers Wry callbacks on the context it built, not on
     // the one inherited via related_view. Use a single native handler on
     // the exact context above instead; no default destination is allowed.

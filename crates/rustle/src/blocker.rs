@@ -16,7 +16,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::{cell::RefCell, rc::Rc};
 use std::{collections::HashSet, path::Path, sync::Arc};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub const YOUTUBE_HOSTS: &[&str] = &[
     "www.youtube.com",
     "youtube.com",

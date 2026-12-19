@@ -54,8 +54,8 @@ mkdir /verified
 BOOT
 rc=0
 guest 'sudo env RUSTLE_DISPOSABLE_ARCH=vm bash /source/packaging/linux/arch-ci.sh gui' || rc=$?
-if guest 'test -s /verified/rustle-0.1.0-2-x86_64.pkg.tar.zst'; then
-  file=rustle-0.1.0-2-x86_64.pkg.tar.zst
+if guest 'test -s /verified/rustle-0.1.0-3-x86_64.pkg.tar.zst'; then
+  file=rustle-0.1.0-3-x86_64.pkg.tar.zst
   guest "cat /verified/$file" > "$work/$file"
   guest "cd /verified && sha256sum $file" | sha256sum -c -
   mv "$work/$file" "$RUNNER_TEMP/verified/"

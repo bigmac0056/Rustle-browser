@@ -8,9 +8,9 @@
 2. Если пакет приложен, выполни **из папки с ним** (проверь фактическое имя файла):
 
    ```sh
-   pacman -Qip ./rustle-0.1.0-2-x86_64.pkg.tar.zst
-   pacman -Qlp ./rustle-0.1.0-2-x86_64.pkg.tar.zst
-   sudo pacman -U ./rustle-0.1.0-2-x86_64.pkg.tar.zst
+   pacman -Qip ./rustle-0.1.0-3-x86_64.pkg.tar.zst
+   pacman -Qlp ./rustle-0.1.0-3-x86_64.pkg.tar.zst
+   sudo pacman -U ./rustle-0.1.0-3-x86_64.pkg.tar.zst
    ```
 
 3. Обычный запуск: **Rustle** в меню приложений или `rustle` в терминале; рабочий каталог неважен. Браузер по умолчанию не меняется. Пакет не ставит сочетания клавиш и не меняет Hyprland/Waybar. Для первой проверки используй **тестовый профиль** ниже, а не обычные данные.

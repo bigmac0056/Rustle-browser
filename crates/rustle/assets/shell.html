@@ -3019,6 +3019,10 @@ el('keepLoaded').onclick = () => {
   send('siteSettings', {host: site.host, keepLoaded: !site.keepLoaded});
 };
 
+function supportsSponsor(state) {
+  return (state.platform === 'macos' || document.body?.dataset.rustlePlatform === 'linux')
+    && typeof state.sponsor === 'boolean';
+}
 el('shield').onchange = () => {
   const select = el('shield');
   const value = select.value;
@@ -3028,7 +3032,8 @@ el('shield').onchange = () => {
   else if (value === 'site' && blocker.host) {
     send('adblockSite', {host: blocker.host, disabled: !blocker.siteDisabled});
   } else if (['network', 'cosmetic', 'scriptlets'].includes(value) ||
-             (['youtube','sponsor'].includes(value) && blocker.platform === 'macos' && typeof blocker[value] === 'boolean')) {
+             (value === 'sponsor' && supportsSponsor(blocker) && blocker.state !== 'off') ||
+             (value === 'youtube' && blocker.platform === 'macos' && typeof blocker.youtube === 'boolean')) {
     send('adblockToggle', {layer: value, enabled: !blocker[value]});
   }
 };
@@ -3047,7 +3052,7 @@ function renderBlocker(state) {
   el('shieldYoutube').hidden = !hasYoutube;
   el('shieldYoutube').disabled = !hasYoutube;
   if (hasYoutube) switches.push(['youtube','shieldYoutube','Видеореклама YouTube']);
-  const hasSponsor = state.platform === 'macos' && typeof state.sponsor === 'boolean';
+  const hasSponsor = supportsSponsor(state);
   el('shieldSponsor').hidden = !hasSponsor;
   el('shieldSponsor').disabled = !hasSponsor;
   if (hasSponsor) switches.push(['sponsor','shieldSponsor','SponsorBlock · пропуск интеграций']);
@@ -3077,7 +3082,7 @@ function renderBlocker(state) {
   el('shield-wrap').dataset.shieldDisabled = String(state.siteDisabled === true || layersDisabled || state.state === 'off');
   el('shield-wrap').dataset.state = state.state;
   el('shield').title = bypass || (layersDisabled && state.state !== 'off'
-    ? 'Сетевые и косметические фильтры выключены.' : message + estimate + preview);
+    ? 'Сетевые и косметические фильтры выключены.' + (hasSponsor && state.sponsor ? ' SponsorBlock включён.' : '') : message + estimate + preview);
   el('shield').setAttribute('aria-label', 'Блокировщик. ' + el('shield').title);
   el('shieldStatus').textContent = short;
 }

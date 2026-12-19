@@ -112,7 +112,7 @@ impl Probe {
                         || !a.config.adblock_network
                         || !a.config.adblock_cosmetic
                         || (cfg!(target_os = "macos") && !a.config.adblock_scriptlets)
-                        || (cfg!(target_os = "macos")
+                        || (cfg!(any(target_os = "macos", target_os = "linux"))
                             && (a.config.adblock_sponsor || !a.config.adblock_youtube))
                     {
                         return Err(
@@ -225,6 +225,18 @@ impl Probe {
         };
         match self.step {
             1 => {
+                if !a.config.adblock_sponsor {
+                    return Err("Expected SponsorBlock on in a fresh GTK profile".into());
+                }
+                layer(a, "sponsor", false)?;
+                if a.config.adblock_sponsor
+                    || !a.config.adblock_network
+                    || !a.config.adblock_cosmetic
+                    || a.pending_blocker_reload.is_some()
+                {
+                    return Err("GTK SponsorBlock toggle must not reload or change filters".into());
+                }
+                println!("PASS GTK independent SponsorBlock toggle");
                 a.blocker.borrow_mut().refresh();
                 self.advance("GTK: two resources blocked, positive control ran, selector hidden, no scriptlet");
             }
