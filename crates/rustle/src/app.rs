@@ -51,6 +51,8 @@ pub(crate) mod reviewed_smoke;
 #[derive(Default)]
 pub(crate) struct ProfileRuntime {
     blocker: OnceCell<Rc<RefCell<Blocker>>>,
+    #[cfg(target_os = "macos")]
+    normal_webstore: OnceCell<backend::NormalWebStore>,
     changed: std::cell::Cell<[u64; 5]>,
 }
 
@@ -448,6 +450,10 @@ impl App {
             && replay.is_none()
             && ad_fixture.is_none()
             && library_fixture.is_none();
+        #[cfg(target_os = "macos")]
+        if normal && profile.normal_webstore.get().is_none() {
+            let _ = profile.normal_webstore.set(backend::NormalWebStore::new()?);
+        }
         let allow = store
             .as_ref()
             .map(BrowserStore::adblock_allowlist)
@@ -490,6 +496,8 @@ impl App {
             start_html: None,
             private: false,
             memory_url: None,
+            #[cfg(target_os = "macos")]
+            normal_webstore: None,
             #[cfg(target_os = "windows")]
             state_dir: &dir,
         }
@@ -1281,6 +1289,8 @@ impl App {
                 .then(|| start_html(&self.start_html, &self.config, &self.dir, t.private)),
             private: t.private,
             memory_url: if self.memory { url.clone() } else { None },
+            #[cfg(target_os = "macos")]
+            normal_webstore: self.profile.normal_webstore.get(),
             #[cfg(target_os = "windows")]
             state_dir: &self.dir,
         }

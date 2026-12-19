@@ -24,6 +24,8 @@ impl App {
                     initial: None,
                     private: false,
                     memory_url: None,
+                    #[cfg(target_os = "macos")]
+                    normal_webstore: None,
                     #[cfg(target_os = "windows")]
                     state_dir: &self.dir,
                 }

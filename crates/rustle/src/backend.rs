@@ -94,6 +94,44 @@ impl FileGate {
     }
 }
 
+/// One session-only site store per ordinary profile. A fresh WebKit
+/// configuration per content child keeps script controllers/IPC separate.
+#[cfg(target_os = "macos")]
+pub(crate) struct NormalWebStore(objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>);
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+impl NormalWebStore {
+    pub fn new() -> wry::Result<Self> {
+        let mtm = objc2_foundation::MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
+        // SAFETY: only this main-thread, nonpersistent WebKit store is shared;
+        // callers never supply native pointers or use it off the main thread.
+        Ok(Self(unsafe {
+            objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm)
+        }))
+    }
+
+    fn configuration(
+        &self,
+    ) -> wry::Result<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
+        let mtm = objc2_foundation::MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
+        // SAFETY: the new configuration has its own user-content controller
+        // and receives only this live, main-thread website data store.
+        unsafe {
+            let config = objc2_web_kit::WKWebViewConfiguration::new(mtm);
+            config.setWebsiteDataStore(&self.0);
+            Ok(config)
+        }
+    }
+
+    fn applies_to(&self, web: &WebView) -> bool {
+        use wry::WebViewExtMacOS;
+        // SAFETY: synchronous WK configuration read on the owning thread.
+        let actual = unsafe { web.webview().configuration().websiteDataStore() };
+        objc2::rc::Retained::as_ptr(&actual) == objc2::rc::Retained::as_ptr(&self.0)
+    }
+}
+
 pub struct WryEngine<'a> {
     pub parent: &'a Window,
     pub start_html: Option<&'a str>,
@@ -103,6 +141,8 @@ pub struct WryEngine<'a> {
     pub initial: Option<ViewKey>,
     pub private: bool,
     pub memory_url: Option<String>,
+    #[cfg(target_os = "macos")]
+    pub normal_webstore: Option<&'a NormalWebStore>,
     #[cfg(target_os = "windows")]
     pub state_dir: &'a std::path::Path,
 }
@@ -190,6 +230,17 @@ impl BrowserEngine for WryEngine<'_> {
             .with_focused(false)
             .with_visible(false)
             .with_permission_handler(|_| PermissionResponse::Deny);
+        #[cfg(target_os = "macos")]
+        let builder = if surface == Surface::Content
+            && !self.private
+            && self.memory_url.is_none()
+            && let Some(store) = self.normal_webstore
+        {
+            use wry::WebViewBuilderExtMacos;
+            builder.with_webview_configuration(store.configuration()?)
+        } else {
+            builder
+        };
         let owner = self.initial.map(|key| {
             Rc::new(ViewOwner {
                 key: Cell::new(key),
@@ -360,6 +411,15 @@ impl BrowserEngine for WryEngine<'_> {
         let webview = builder.build_as_child(self.parent)?;
         // Wry creates only our embedded blank HTML here; verify native policy
         // before App can load any external or local user document.
+        #[cfg(target_os = "macos")]
+        if let Some(store) = self.normal_webstore
+            && store.applies_to(&webview)
+                != (surface == Surface::Content && !self.private && self.memory_url.is_none())
+        {
+            return Err(wry::Error::Io(std::io::Error::other(
+                "Некорректная изоляция хранилища страницы.",
+            )));
+        }
         if self.private && !private_store(&webview) {
             return Err(wry::Error::Io(std::io::Error::other(
                 "Приватное хранилище недоступно; вкладка не была открыта.",
