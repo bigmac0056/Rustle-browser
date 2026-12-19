@@ -1,6 +1,11 @@
 //! Native capability boundary: ONLY the embedded shell registers a command channel.
 use crate::WindowProxy;
-use crate::{Message, downloads::Downloads, tabs::ViewKey};
+use crate::{
+    Message,
+    downloads::Downloads,
+    site_permissions::{self, CaptureKind, Reading},
+    tabs::ViewKey,
+};
 use rustle_core::{Bounds, BrowserEngine, Surface, TabView};
 use std::{
     cell::{Cell, RefCell},
@@ -224,9 +229,19 @@ struct ViewOwner {
     key: Cell<ViewKey>,
     shareable: Cell<bool>,
     local_start: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    capture_epoch: Cell<u64>,
+    #[cfg(target_os = "macos")]
+    capture_process_alive: Cell<bool>,
 }
 
 impl ViewOwner {
+    fn capture_document_changed(&self) {
+        #[cfg(target_os = "macos")]
+        self.capture_epoch
+            .set(self.capture_epoch.get().saturating_add(1));
+    }
+
     fn pin(&self) -> ViewKey {
         self.shareable.set(false);
         self.key.get()
@@ -299,6 +314,10 @@ impl BrowserEngine for WryEngine<'_> {
             Rc::new(ViewOwner {
                 key: Cell::new(key),
                 local_start: Cell::new(self.start_html.is_some() && self.memory_url.is_none()),
+                #[cfg(target_os = "macos")]
+                capture_epoch: Cell::new(0),
+                #[cfg(target_os = "macos")]
+                capture_process_alive: Cell::new(true),
                 shareable: Cell::new(
                     cfg!(target_os = "macos")
                         && self.start_html.is_some()
@@ -375,7 +394,16 @@ impl BrowserEngine for WryEngine<'_> {
                     builder
                 };
                 #[cfg(target_os = "macos")]
-                let builder = builder.with_back_forward_navigation_gestures(!memory);
+                let builder = {
+                    use wry::WebViewBuilderExtDarwin;
+                    let terminate = owner.clone();
+                    builder
+                        .with_back_forward_navigation_gestures(!memory)
+                        .with_on_web_content_process_terminate_handler(move || {
+                            terminate.capture_process_alive.set(false);
+                            terminate.capture_document_changed();
+                        })
+                };
                 let builder = builder.with_devtools(cfg!(debug_assertions) && !private && !memory);
                 let builder = if private || memory {
                     builder
@@ -412,6 +440,11 @@ impl BrowserEngine for WryEngine<'_> {
                         None => {
                             let allow =
                                 nav_guard.borrow().allows(&url) && gate.borrow_mut().accept(&url);
+                            if allow && !memory {
+                                // Wry does not expose the navigation frame at this boundary.
+                                // Even a subframe decision may retire a viewing receipt.
+                                nav_owner.capture_document_changed();
+                            }
                             if allow && url != "about:blank" {
                                 nav_owner.local_start.set(false);
                                 nav_owner.pin();
@@ -420,6 +453,14 @@ impl BrowserEngine for WryEngine<'_> {
                         }
                     })
                     .with_on_page_load_handler(move |event, url| {
+                        let started = matches!(event, wry::PageLoadEvent::Started);
+                        #[cfg(target_os = "macos")]
+                        if started && !memory {
+                            // WK's Wry "Started" is didCommitNavigation. Retire old
+                            // authority here before the queued App event, even on reload.
+                            page_owner.capture_process_alive.set(true);
+                            page_owner.capture_document_changed();
+                        }
                         if url.len() <= 16384 {
                             let _ = pn.send_event(Message::Page(
                                 if url == "about:blank" {
@@ -428,7 +469,7 @@ impl BrowserEngine for WryEngine<'_> {
                                     page_owner.local_start.set(false);
                                     page_owner.pin()
                                 },
-                                matches!(event, wry::PageLoadEvent::Started),
+                                started,
                                 url,
                             ));
                         }
@@ -565,6 +606,139 @@ impl TabView for WryView {
     }
 }
 impl WryView {
+    fn capture_document_changed(&self) {
+        if let Some(owner) = &self.owner {
+            owner.capture_document_changed();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub(crate) fn capture_document(&self) -> Option<(ViewKey, u64, String)> {
+        use wry::WebViewExtMacOS;
+        let owner = self.owner.as_ref()?;
+        objc2::MainThreadMarker::new()?;
+        let epoch = owner.capture_epoch.get();
+        // SAFETY: this view and getter are live on the main thread; isLoading
+        // is public on all supported Mac versions.
+        if !owner.capture_process_alive.get()
+            || epoch == u64::MAX
+            || unsafe { self.web.webview().isLoading() }
+        {
+            return None;
+        }
+        Some((owner.key.get(), epoch, self.web.url().ok()?))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn capture_document(&self) -> Option<(ViewKey, u64, String)> {
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub(crate) fn capture_state(&self, kind: CaptureKind) -> Reading {
+        use crate::site_permissions::Capture;
+        use objc2::{runtime::NSObjectProtocol, sel};
+        use objc2_foundation::NSProcessInfo;
+        use objc2_web_kit::WKMediaCaptureState;
+        use wry::WebViewExtMacOS;
+
+        if self.owner.is_none()
+            || objc2::MainThreadMarker::new().is_none()
+            || NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion
+                < 12
+        {
+            return Reading::UNKNOWN;
+        }
+        let web = self.web.webview();
+        // SAFETY: documented WKWebView getters on the main thread, guarded by
+        // OS and exact selector availability. No request for either device.
+        let (state, stop_available) = match kind {
+            CaptureKind::Camera if web.respondsToSelector(sel!(cameraCaptureState)) => (
+                unsafe { web.cameraCaptureState() },
+                web.respondsToSelector(sel!(setCameraCaptureState:completionHandler:)),
+            ),
+            CaptureKind::Microphone if web.respondsToSelector(sel!(microphoneCaptureState)) => (
+                unsafe { web.microphoneCaptureState() },
+                web.respondsToSelector(sel!(setMicrophoneCaptureState:completionHandler:)),
+            ),
+            _ => return Reading::UNKNOWN,
+        };
+        Reading {
+            capture: match state {
+                WKMediaCaptureState::None => Capture::None,
+                WKMediaCaptureState::Active => Capture::Active,
+                WKMediaCaptureState::Muted => Capture::Muted,
+                _ => Capture::Unknown,
+            },
+            stop_available,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn capture_state(&self, _kind: CaptureKind) -> Reading {
+        Reading::UNKNOWN
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub(crate) fn stop_existing_capture(
+        &self,
+        kind: CaptureKind,
+        target: &site_permissions::Target,
+        receipt: u64,
+        proxy: WindowProxy,
+    ) -> bool {
+        use block2::RcBlock;
+        use objc2_web_kit::WKMediaCaptureState;
+        use wry::WebViewExtMacOS;
+        if proxy.instance() != target.window
+            || !self.capture_state(kind).can_stop()
+            || self.capture_document().is_none_or(|(key, epoch, address)| {
+                key != target.key
+                    || epoch != target.epoch
+                    || site_permissions::canonical_origin(&address).as_deref()
+                        != Some(target.origin.as_str())
+            })
+        {
+            return false;
+        }
+        let done = RcBlock::new(move || {
+            let _ = proxy.send_event(Message::CaptureStopped(receipt));
+        });
+        let web = self.web.webview();
+        // SAFETY: verified public selector, actual existing capture, exact
+        // selected view and main thread checked by caller and getter above.
+        // Neither the block nor the outcome payload retains the WKWebView.
+        unsafe {
+            match kind {
+                CaptureKind::Camera => web.setCameraCaptureState_completionHandler(
+                    WKMediaCaptureState::None,
+                    Some(&done),
+                ),
+                CaptureKind::Microphone => web.setMicrophoneCaptureState_completionHandler(
+                    WKMediaCaptureState::None,
+                    Some(&done),
+                ),
+            }
+        }
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn stop_existing_capture(
+        &self,
+        _kind: CaptureKind,
+        _target: &site_permissions::Target,
+        _receipt: u64,
+        _proxy: WindowProxy,
+    ) -> bool {
+        false
+    }
+
     pub fn can_transfer_start(&self) -> bool {
         self.owner.as_ref().is_some_and(|o| o.shareable.get())
             && !self.boundary.borrow().active
@@ -599,6 +773,7 @@ impl WryView {
     #[allow(unsafe_code)]
     pub fn reload_from_origin(&self) -> bool {
         use wry::WebViewExtMacOS;
+        self.capture_document_changed();
         // SAFETY: called for the active HTTP(S) document on the main thread.
         unsafe { self.web.webview().reloadFromOrigin().is_some() }
     }
@@ -698,13 +873,16 @@ impl crate::view::NavigationView for WryView {
         self.web.url()
     }
     fn load_url(&self, u: &str) -> wry::Result<()> {
+        self.capture_document_changed();
         self.pin();
         self.web.load_url(u)
     }
     fn go_back(&self) -> wry::Result<()> {
+        self.capture_document_changed();
         self.web.go_back()
     }
     fn go_forward(&self) -> wry::Result<()> {
+        self.capture_document_changed();
         self.web.go_forward()
     }
     fn can_go_back(&self) -> wry::Result<bool> {
@@ -714,6 +892,7 @@ impl crate::view::NavigationView for WryView {
         self.web.can_go_forward()
     }
     fn reload(&self) -> wry::Result<()> {
+        self.capture_document_changed();
         self.pin();
         self.web.reload()
     }

@@ -9,6 +9,7 @@ use crate::{
     browser_profile::{Catalog, ProfileId, ProfileRequest},
     downloads::Downloads,
     native_ui::{Action, NativeUi, palette_window_active},
+    site_permissions::{self, CaptureKind, StopRequest, Target as PermissionTarget},
     storage::{
         self, BrowserStore, Config, NormalGroups, Session, SessionTab, SitePrefs, Skin,
         WindowSpaces,
@@ -230,6 +231,8 @@ pub struct App {
     find_revision: u64,
     palette_serial: u64,
     palette_focus: Option<PaletteFocus>,
+    permission_authority: RefCell<site_permissions::Authority>,
+    published_permissions: RefCell<Option<site_permissions::Snapshot>>,
     poll_stamp: u64,
     pub shell_ready: bool,
     last_page: Option<PageUi>,
@@ -618,6 +621,8 @@ impl App {
             find_revision: 0,
             palette_serial: 0,
             palette_focus: None,
+            permission_authority: Default::default(),
+            published_permissions: Default::default(),
             poll_stamp: 0,
             shell_ready: false,
             last_page: None,
@@ -989,6 +994,141 @@ impl App {
         self.last_page = Some(snapshot);
         Ok(())
     }
+    fn site_permission_target(&self) -> Option<PermissionTarget> {
+        if self.memory {
+            return None;
+        }
+        let tab = &self.tabs[self.current()];
+        let (key, epoch, address) = tab.view.as_ref()?.capture_document()?;
+        if key != tab.key()
+            || !self.tab_visible(tab)
+            || tab.url() != address
+            || self.shell_ready && self.last_page.as_ref().is_none_or(|p| p.url != address)
+        {
+            return None;
+        }
+        Some(PermissionTarget {
+            window: self.proxy.instance(),
+            key,
+            private: tab.private,
+            epoch,
+            origin: site_permissions::canonical_origin(&address)?,
+        })
+    }
+
+    fn permission_snapshot_for(
+        &self,
+        target: Option<&PermissionTarget>,
+        now: Instant,
+    ) -> Option<site_permissions::Snapshot> {
+        let readings = if target.is_some() {
+            [
+                self.content().capture_state(CaptureKind::Camera),
+                self.content().capture_state(CaptureKind::Microphone),
+            ]
+        } else {
+            [site_permissions::Reading::UNKNOWN; 2]
+        };
+        self.permission_authority.borrow_mut().snapshot(
+            target,
+            readings,
+            readings.iter().any(|r| r.can_stop())
+                && self.accept_focus
+                && palette_window_active(&self.window),
+            now,
+        )
+    }
+
+    pub(crate) fn site_permissions_snapshot(&self) -> Option<site_permissions::Snapshot> {
+        self.permission_snapshot_for(self.site_permission_target().as_ref(), Instant::now())
+    }
+
+    fn stop_site_capture(&self, request: StopRequest) -> AppResult<()> {
+        if self.memory || !self.accept_focus || !palette_window_active(&self.window) {
+            return Ok(());
+        }
+        let Some(target) = self.site_permission_target() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if !self
+            .permission_authority
+            .borrow()
+            .authorizes(&request, &target, now)
+        {
+            return Ok(());
+        }
+        let reading = self.content().capture_state(request.kind);
+        if !self
+            .permission_authority
+            .borrow_mut()
+            .begin(&request, &target, reading, now)
+        {
+            return Ok(());
+        }
+        if !self.content().stop_existing_capture(
+            request.kind,
+            &target,
+            request.receipt,
+            self.proxy.clone(),
+        ) {
+            self.permission_authority.borrow_mut().clear();
+            self.status(&format!(
+                "Не удалось подтвердить остановку захвата {}.",
+                request.kind.noun()
+            ))?;
+        }
+        self.tabs_ui()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn site_capture_completed(&self, receipt: u64) -> AppResult<()> {
+        let target = if palette_window_active(&self.window) {
+            self.site_permission_target()
+        } else {
+            None
+        };
+        let Some((kind, timely)) = self.permission_authority.borrow_mut().complete(
+            receipt,
+            target.as_ref(),
+            Instant::now(),
+        ) else {
+            return Ok(());
+        };
+        let stopped = timely && site_permissions::confirms_stop(self.content().capture_state(kind));
+        self.tabs_ui()?;
+        self.status(&if stopped {
+            format!("Захват {} в этой вкладке остановлен.", kind.noun())
+        } else {
+            format!("Не удалось подтвердить остановку захвата {}.", kind.noun())
+        })
+    }
+
+    fn refresh_site_permissions(&self) -> AppResult<()> {
+        if !self.shell_ready || self.memory {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let target = self.site_permission_target();
+        let expired = self
+            .permission_authority
+            .borrow_mut()
+            .expire(target.as_ref(), now);
+        if let Some(kind) = expired
+            && palette_window_active(&self.window)
+        {
+            self.status(&format!(
+                "Не удалось подтвердить остановку захвата {}.",
+                kind.noun()
+            ))?;
+        }
+        let observed = self.permission_snapshot_for(target.as_ref(), now);
+        if *self.published_permissions.borrow() != observed {
+            self.tabs_ui()?;
+        }
+        Ok(())
+    }
+
     fn tabs_ui(&self) -> AppResult<()> {
         let current = &self.tabs[self.current()];
         let site=current.prefs_host.as_ref().filter(|_|!current.private).map(|domain|json!({"host":domain,"zoom":f64::from(current.prefs.zoom_percent)/100.,"keepLoaded":current.prefs.keep_loaded}));
@@ -1066,7 +1206,15 @@ impl App {
                 msg["browserProfiles"] = catalog.borrow().snapshot(self.browser_profile);
             }
         }
-        self.shell_js(&format!("window.rustleUi?.tabs({msg})"))
+        let permissions = self.site_permissions_snapshot();
+        if let Some(snapshot) = &permissions {
+            msg["sitePermissions"] = json!(snapshot);
+        }
+        self.shell_js(&format!("window.rustleUi?.tabs({msg})"))?;
+        if self.shell_ready {
+            *self.published_permissions.borrow_mut() = permissions;
+        }
+        Ok(())
     }
     pub(crate) fn refresh_profile_catalog(&self) -> AppResult<()> {
         if self.catalog.is_some() && !self.in_private() {
@@ -1530,6 +1678,7 @@ impl App {
             self.load(id)?;
         }
         if self.active != id {
+            self.permission_authority.borrow_mut().clear();
             self.cancel_palette_focus();
             self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
             let old = self.current();
@@ -1830,6 +1979,7 @@ impl App {
 
     pub fn palette_window_lost_focus(&mut self) {
         if !palette_window_active(&self.window) {
+            self.permission_authority.borrow_mut().clear();
             self.cancel_palette_focus();
         }
     }
@@ -2072,6 +2222,11 @@ impl App {
             "back" => self.native(Action::Back)?,
             "forward" => self.native(Action::Forward)?,
             "downloads" => self.native(Action::Downloads)?,
+            "stopSiteCapture" => {
+                if let Some(request) = StopRequest::decode(body) {
+                    self.stop_site_capture(request)?;
+                }
+            }
             "focusContent" => {
                 self.cancel_palette_focus();
                 self.focus_content()?;
@@ -2691,9 +2846,11 @@ impl App {
             if !self.review_landing(self.tabs[current].key(), self.tabs[current].url()) {
                 self.ai_invalidate("Адрес документа изменился. Сформируйте предпросмотр заново.");
             }
+            self.page()?;
             self.tabs_ui()?;
         }
         self.page()?;
+        self.refresh_site_permissions()?;
         self.request_metadata(current, false)?;
         #[cfg(target_os = "macos")]
         self.sample_blocker()?;
@@ -2818,6 +2975,8 @@ impl App {
             // The native callbacks already applied one owning window's journal
             // rules. A background/completed renderer need not still be active.
             Message::DownloadChanged if !self.in_private() => self.tabs_ui()?,
+            #[cfg(target_os = "macos")]
+            Message::CaptureStopped(receipt) => self.site_capture_completed(*receipt)?,
             Message::FindResult(k, n, s)
                 if k.id == self.active
                     && self.key_index(*k).is_some()

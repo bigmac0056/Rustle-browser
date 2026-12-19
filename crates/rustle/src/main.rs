@@ -21,6 +21,7 @@ mod memory_benchmark;
 mod native_ui;
 mod navigation_smoke;
 mod paths;
+mod site_permissions;
 mod smoke;
 mod storage;
 mod tabs;
@@ -79,6 +80,8 @@ enum Message {
     StartChecked(Instant, bool),
     Title(ViewKey),
     DownloadChanged,
+    #[cfg(target_os = "macos")]
+    CaptureStopped(u64),
     FindResult(ViewKey, u64, String),
     Metadata(ViewKey, u64, String),
     Tick,

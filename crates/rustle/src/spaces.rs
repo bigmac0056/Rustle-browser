@@ -353,6 +353,7 @@ impl App {
             self.resize()?;
         }
         if new_active {
+            self.permission_authority.borrow_mut().clear();
             if let Some(i) = self.idx(before.active) {
                 self.tabs[i].inactive_since = Instant::now();
             }
