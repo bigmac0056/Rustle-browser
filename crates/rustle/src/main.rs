@@ -437,6 +437,8 @@ fn run() -> AppResult<()> {
                                 Err(e) => close_error(app, e.as_ref()),
                             }
                         }
+                        #[cfg(target_os = "macos")]
+                        WindowEvent::ThemeChanged(_) => app.system_theme_changed(),
                         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                             if let Err(e) = app.window_resized() {
                                 if testing {

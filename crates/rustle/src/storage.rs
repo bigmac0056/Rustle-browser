@@ -239,8 +239,8 @@ pub struct StartPageConfig {
 impl Default for StartPageConfig {
     fn default() -> Self {
         Self {
-            eva: true,
-            skin: Skin::Classic,
+            eva: false,
+            skin: Skin::Porcelain,
             wallpapers: Skin::ALL.map(Skin::default_wallpaper),
             clock_visible: true,
             clock_style: "glass".into(),
@@ -352,6 +352,9 @@ impl StartPageConfig {
     // Inactive slots and the old Sakuga format are disk-only.
     fn restore(&mut self, sp: &Value) {
         if sp.get("skin").is_none() {
+            // Profiles from before skin IDs used the classic wallpaper slot.
+            self.skin = Skin::Classic;
+            self.eva = true;
             let old = sp["sakuga"] == true;
             let inactive = if old { Skin::Classic } else { Skin::Porcelain };
             if let Some(w) = inactive.wallpaper(&sp["other_wallpaper"]) {

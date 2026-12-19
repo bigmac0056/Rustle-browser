@@ -73,6 +73,18 @@ impl App {
             } else {
                 ""
             };
+            let adaptive;
+            let css = if self.config.start_page.skin == Skin::Porcelain {
+                let media = match palette(&self.config) {
+                    "light" => "all",
+                    "dark" => "not all",
+                    _ => "(prefers-color-scheme: light)",
+                };
+                adaptive = format!("@media {media} {{ {css} }}");
+                &adaptive
+            } else {
+                css
+            };
             self.ai_event((
                 "skin",
                 json!({"name": self.config.start_page.skin.name(), "css":css}),

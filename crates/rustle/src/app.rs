@@ -180,7 +180,7 @@ fn set_tab_titlebar(window: &Window, integrated: bool) {
 
 #[cfg(target_os = "macos")]
 fn frame_color(window: &Window, config: &Config) {
-    let theme = config.toolbar.as_ref().and_then(|v| v["theme"].as_str());
+    let theme = palette(config);
     let color = if config.start_page.eva {
         (17, 14, 15, 255)
     } else if config.start_page.skin.neon() {
@@ -189,11 +189,9 @@ fn frame_color(window: &Window, config: &Config) {
         } else {
             (14, 15, 15, 255)
         }
-    } else if config.start_page.skin != Skin::Classic {
+    } else if config.start_page.skin == Skin::Tokyo {
         (248, 248, 250, 255)
-    } else if theme == Some("dark")
-        || (theme != Some("light") && window.theme() == tao::window::Theme::Dark)
-    {
+    } else if theme == "dark" || (theme != "light" && window.theme() == tao::window::Theme::Dark) {
         (24, 28, 30, 255)
     } else {
         (241, 244, 244, 255)
@@ -333,6 +331,22 @@ fn palette_host(t: &Tab, active_private: bool) -> Option<String> {
     (!domain.is_empty() && domain.len() <= 253 && safe).then(|| domain.to_owned())
 }
 
+fn palette(config: &Config) -> &str {
+    config
+        .toolbar
+        .as_ref()
+        .and_then(|v| v["theme"].as_str())
+        .unwrap_or("system")
+}
+
+fn start_settings(config: &Config) -> Value {
+    let mut settings = config.start_page.to_json();
+    if config.start_page.skin == Skin::Porcelain {
+        settings["theme"] = json!(palette(config));
+    }
+    settings
+}
+
 fn start_html<'a>(
     cache: &'a OnceCell<String>,
     config: &Config,
@@ -357,15 +371,22 @@ fn start_html<'a>(
         };
         // A quoted HTML attribute is data, never executable source. Escape
         // ampersands first so literal entities in tile titles survive parsing.
-        let settings = config
-            .start_page
-            .to_json()
+        let settings = start_settings(config)
             .to_string()
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('\'', "&#39;");
         let mut html = backend::new_tab_html(wallpaper, bytes.as_deref());
-        if config.start_page.skin != Skin::Classic {
+        if config.start_page.skin == Skin::Porcelain {
+            // The media conditions change in place, keeping the draft and focus.
+            let daylight = include_str!("../assets/day-start.css");
+            let mut styles = format!(r#"<style id="day-palette" media="(prefers-color-scheme: light)">{daylight}</style>"#);
+            if wallpaper == "porcelain" {
+                let peak = STANDARD.encode(include_bytes!("../assets/mountains.jpg"));
+                styles.push_str(&format!(r#"<style id="night-peak" media="(prefers-color-scheme: dark)">#wallpaper {{ background-image:url(data:image/jpeg;base64,{peak}); }}</style>"#));
+            }
+            html.insert_str(html.find("</head>").expect("start head"), &styles);
+        } else if config.start_page.skin != Skin::Classic {
             let css = if config.start_page.skin.neon() {
                 include_str!("../assets/neon-start.css")
             } else {
@@ -791,6 +812,10 @@ impl App {
         cfg!(target_os = "macos")
             && self.config.placement == TabPlacement::Top
             && self.window.fullscreen().is_none()
+    }
+    #[cfg(target_os = "macos")]
+    pub fn system_theme_changed(&self) {
+        frame_color(&self.window, &self.config);
     }
     pub fn window_resized(&mut self) -> AppResult<()> {
         self.resize()?;
@@ -1446,6 +1471,8 @@ impl App {
                     .dir
                     .join(crate::wallpaper::file(self.config.start_page.skin))
                     .is_file();
+        }
+        if skin_changed || palette(&self.config) != palette(&previous) {
             self.ai_skin()?;
         }
         if previous.start_page.eva != self.config.start_page.eva
@@ -1460,7 +1487,11 @@ impl App {
         {
             frame_color(&self.window, &self.config);
         }
-        if changed || self.config.start_page != previous.start_page {
+        if changed
+            || self.config.start_page != previous.start_page
+            || (self.config.start_page.skin == Skin::Porcelain
+                && previous.toolbar != self.config.toolbar)
+        {
             self.start_html.take();
             self.push_start_page_to_blank_tabs(changed)?;
         }
@@ -1517,7 +1548,7 @@ impl App {
         self.status("Фон сохранён")
     }
     fn push_start_page_to_blank_tabs(&self, reload: bool) -> AppResult<()> {
-        let payload = self.config.start_page.to_json();
+        let payload = start_settings(&self.config);
         let script = format!("window.rustleStartPage?.apply?.({payload})");
         for t in &self.tabs {
             if t.url() == ABOUT
@@ -3004,7 +3035,11 @@ impl App {
             since: Instant::now(),
         });
         if backdrop.is_none() {
+            let mode = palette(&self.config);
+            let dark = mode == "dark"
+                || (mode == "system" && self.window.theme() == tao::window::Theme::Dark);
             let tone = if !t.private
+                && !(dark && self.config.start_page.wallpaper() == "porcelain")
                 && matches!(
                     self.config.start_page.wallpaper(),
                     "white" | "porcelain" | "tokyo"
@@ -3066,7 +3101,7 @@ impl App {
             t.history_pending = None;
         } else if event_url == ABOUT {
             if t.url() == ABOUT {
-                let mut payload = self.config.start_page.to_json();
+                let mut payload = start_settings(&self.config);
                 if let Some(engine) = t.private_search {
                     payload["search_engine"] = json!(engine.name());
                 }
@@ -3615,6 +3650,11 @@ mod tests {
         };
         let alpine = STANDARD.encode(include_bytes!("../assets/porcelain.jpg"));
         let city = STANDARD.encode(include_bytes!("../assets/tokyo.jpg"));
+        assert_eq!(start_settings(&config)["theme"], "system");
+        let peak = STANDARD.encode(include_bytes!("../assets/mountains.jpg"));
+        assert!(render(&config, false).contains(&peak));
+        assert!(!render(&config, true).contains(&peak));
+        config.start_page.merge_from_json(&json!({"eva":true}));
         let eva = render(&config, false);
         assert!(!eva.contains(css) && !eva.contains(&alpine) && !eva.contains(&city));
         let night = include_str!("../assets/night.svg");
@@ -3640,7 +3680,7 @@ mod tests {
                 .start_page
                 .merge_from_json(&json!({"wallpaper":"minimal"}));
             let plain = render(&config, false);
-            assert!(plain.contains(css) && !plain.contains(selected));
+            assert!(plain.contains(css) && !plain.contains(selected) && !plain.contains(&peak));
         }
     }
 
@@ -3662,7 +3702,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(data).unwrap(),
-            config.start_page.to_json()
+            start_settings(&config)
         );
         assert!(!html.contains("</body><b>test"));
     }

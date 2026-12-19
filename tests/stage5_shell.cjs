@@ -227,6 +227,7 @@ test('EVA, tab symbols and a path-free native wallpaper request', () => {
   click('theme-dark');
   assert.equal(last().eva,false);
   assert.equal(last().toolbar.theme,'dark');
+  assert.equal(last().skin,'porcelain');
   click('theme-eva');
   assert.deepEqual(last(),{v:1,action:'startPageSettings',eva:true});
   click('sp-photo');
@@ -383,7 +384,7 @@ test('Themes restore native wallpaper and respect private mode',() => {
     assert.equal(by('sp-wall-'+skin).hidden,false);
     for (const name of ['theme-'+skin,'sp-wall-'+skin]) assert.equal(by(name).attrs.get('aria-pressed'),'true');
     for (const name of ['theme-eva','theme-system','theme-dark','theme-light']) {
-      assert.equal(by(name).attrs.get('aria-pressed'),'false');
+      assert.equal(by(name).attrs.get('aria-pressed'), String(name === 'theme-system' && skin === 'porcelain'));
     }
     click('sp-wall-'+skin);
     assert.deepEqual(last(),{v:1,action:'startPageSettings',wallpaper:skin});
