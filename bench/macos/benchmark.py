@@ -75,6 +75,7 @@ const trace = stage => fetch('/trace/'+fixturePage, {
        retained:window.__rustleBenchRetained.length})
   }).catch(() => {});
   report();
+  Object.defineProperty(window, "__rustleBenchReport", {value:report});
   setInterval(report, 1000);
   document.addEventListener('visibilitychange', report);
 })().catch(() => trace('failure_'+phase));

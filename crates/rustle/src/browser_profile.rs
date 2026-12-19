@@ -2,10 +2,12 @@
 use crate::{AppResult, storage, tabs::groups::group_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(any(target_os = "macos", test))]
+use std::fs;
 use std::{
     collections::HashSet,
     fmt::{self, Write},
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     path::PathBuf,
 };
@@ -250,12 +252,14 @@ impl Catalog {
         }
         storage::check_directory(&self.root.join("profiles"), true)?;
         let path = self.named_path(id);
-        let mut directory = fs::DirBuilder::new();
+        let directory = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let directory = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut directory = directory;
             directory.mode(0o700);
-        }
+            directory
+        };
         // Do not adopt an unregistered or symlinked pre-existing directory.
         directory.create(&path)?;
         let mut items = self

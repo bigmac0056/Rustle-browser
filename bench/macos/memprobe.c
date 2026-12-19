@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -48,7 +49,7 @@ struct scan {
 struct sample {
     struct pidrec process;
     bool valid;
-    uint64_t footprint, rss;
+    uint64_t footprint, rss, cpu_ticks, birth;
 };
 enum warning {
     W_SCAN = 1u << 0,
@@ -170,6 +171,14 @@ static bool platform_assistant(const char *path)
         return is_exact_platform_file(
             "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/"
             "SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService", path);
+    if (strcmp(n, "com.apple.SafariPlatformSupport.Helper") == 0)
+        return is_exact_platform_file(
+            "/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/"
+            "com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper", path);
+    if (strcmp(n, "MTLCompilerService") == 0)
+        return is_exact_platform_file(
+            "/System/Library/Frameworks/Metal.framework/Versions/A/XPCServices/"
+            "MTLCompilerService.xpc/Contents/MacOS/MTLCompilerService", path);
     if (strcmp(n, "com.apple.audio.SandboxHelper") == 0)
         return is_exact_platform_file(
             "/System/Library/Frameworks/AudioToolbox.framework/XPCServices/"
@@ -398,6 +407,8 @@ static bool measure(struct sample *v)
         return false;
     v->footprint = info.ri_phys_footprint;
     v->rss = info.ri_resident_size;
+    v->cpu_ticks = info.ri_user_time + info.ri_system_time;
+    v->birth = info.ri_proc_start_abstime;
     return true;
 }
 
@@ -419,7 +430,8 @@ static void output(pid_t root, const char *kind, unsigned problems, const struct
         "root", "descendant", "resource_coalition", "responsibility", "resource_coalition_and_responsibility"
     };
     bool complete = n > 0 && (problems & ~(unsigned)W_GPU_ABSENT) == 0;
-    printf("{\"root_pid\":%d,\"kind\":", root); json_string(kind);
+    printf("{\"mach_ticks\":%" PRIu64 ",", mach_absolute_time());
+    printf("\"root_pid\":%d,\"kind\":", root); json_string(kind);
     printf(",\"complete\":%s,\"processes\":[", complete ? "true" : "false");
     for (size_t i = 0; i < n; ++i) {
         const struct sample *item = &v[i];
@@ -427,6 +439,9 @@ static void output(pid_t root, const char *kind, unsigned problems, const struct
         printf("{\"pid\":%d,\"name\":", item->process.pid);
         json_string(item->process.name);
         fputs(",\"attribution\":", stdout); json_string(why[item->process.how]);
+        if (item->valid)
+            printf(",\"cpu_ticks\":%" PRIu64 ",\"birth\":%" PRIu64,
+                   item->cpu_ticks, item->birth);
         if (item->valid)
             printf(",\"physical_footprint_bytes\":%" PRIu64 ",\"rss_bytes\":%" PRIu64 "}",
                    item->footprint, item->rss);

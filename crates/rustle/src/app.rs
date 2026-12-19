@@ -408,6 +408,19 @@ fn icon_png(value: &str) -> Option<String> {
 }
 impl App {
     pub fn new(window: Window, proxy: WindowProxy, opts: Launch<'_>) -> AppResult<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            // Drain temporary Cocoa references from startup before the event loop.
+            // The returned App still owns its window and web views.
+            objc2::rc::autoreleasepool(|_| Self::new_unscoped(window, proxy, opts))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::new_unscoped(window, proxy, opts)
+        }
+    }
+
+    fn new_unscoped(window: Window, proxy: WindowProxy, opts: Launch<'_>) -> AppResult<Self> {
         let Launch {
             ephemeral: testing,
             profile,
@@ -983,6 +996,25 @@ impl App {
     }
 
     pub fn save(&mut self) -> AppResult<()> {
+        self.save_changes(false)
+    }
+
+    fn save_changes(&mut self, selection_only: bool) -> AppResult<()> {
+        if self.dirty
+            && selection_only
+            && let Some(db) = &mut self.store
+        {
+            let space = self.spaces.active;
+            if let Some(index) = self
+                .tabs
+                .iter()
+                .filter(|t| !t.private && t.space == space)
+                .position(|t| t.id == self.active_normal)
+                && db.save_selection(self.session_id, space, index)?
+            {
+                self.dirty = false;
+            }
+        }
         if self.dirty && self.store.is_some() {
             let spaces = self.window_spaces();
             if let Some(db) = &mut self.store {
@@ -1750,6 +1782,9 @@ impl App {
         if self.select_split_pane(id, focus_address)? {
             return Ok(());
         }
+        // Creation, reopen, restore and pending scroll/title changes still
+        // require the full snapshot. Selecting a live tab only changes active.
+        let selection_only = !self.dirty && self.active != id && self.tabs[index].view.is_some();
         let needs_start_frame =
             self.tabs[index].view.is_none() && (focus_address || self.tabs[index].generation > 0);
         let reused = if let Some(i) = source {
@@ -1768,6 +1803,11 @@ impl App {
             let old = self.current();
             let pending = &mut self.tabs[old];
             pending.inactive_since = Instant::now();
+            // A scroll may have started between idle samples. Let the normal
+            // background queue take one final snapshot without delaying focus.
+            if pending.idle_poll.take().is_some() {
+                pending.repaint = true;
+            }
             self.active = id;
             let i = self.current();
             // Only change compositing order. Wry appends the new child last,
@@ -1841,7 +1881,7 @@ impl App {
         if self.in_private() {
             Ok(())
         } else {
-            self.save()
+            self.save_changes(selection_only)
         }
     }
     // The pinned prefix is kept in display order. Moving a Tab preserves
@@ -2794,6 +2834,7 @@ impl App {
             offload,
         });
         t.repaint = false;
+        t.idle_poll = None;
         v.evaluate_script_with_callback(include_str!("../assets/metadata.js"), move |data| {
             let _ = p.send_event(Message::Metadata(
                 key,
@@ -2863,6 +2904,19 @@ impl App {
                             if !t.private {
                                 self.dirty = true;
                             }
+                        } else if cfg!(target_os = "macos")
+                            && key.id == self.active
+                            && !update
+                            && !t.busy
+                            && !t.repaint
+                            && t.url() != ABOUT
+                            && !t.url().starts_with("file:")
+                            && t.loading_since.elapsed() >= Duration::from_secs(3)
+                            && data["ready"].as_bool() == Some(true)
+                        {
+                            // Keep native URL/history and title notifications at
+                            // full speed. Only unchanged page JS backs off.
+                            t.idle_poll = Some(p.started + Duration::from_secs(1));
                         }
                     }
                 }
@@ -2955,7 +3009,9 @@ impl App {
         }
         self.page()?;
         self.refresh_site_permissions()?;
-        self.request_metadata(current, false)?;
+        if self.tabs[current].metadata_due(Instant::now()) {
+            self.request_metadata(current, false)?;
+        }
         #[cfg(target_os = "macos")]
         self.sample_blocker()?;
         if let Some(i) = self.tabs.iter().position(|t| {

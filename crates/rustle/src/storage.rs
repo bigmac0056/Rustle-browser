@@ -790,6 +790,7 @@ impl From<rusqlite::Error> for StoreError {
 
 pub struct BrowserStore {
     db: Connection,
+    session_version: Option<(i64, u64, i64)>,
 }
 
 impl BrowserStore {
@@ -833,7 +834,10 @@ impl BrowserStore {
         if check != "ok" {
             return Err("Release fixture SQLite integrity check failed.".into());
         }
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            session_version: None,
+        })
     }
 
     fn with_connection(mut db: Connection) -> StoreResult<Self> {
@@ -880,7 +884,10 @@ impl BrowserStore {
             }
             unknown => return Err(StoreError::UnsupportedSchema(unknown)),
         }
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            session_version: None,
+        })
     }
 
     /// Exact top-level host exception, independent of HTTP scheme, path or port.
@@ -1338,6 +1345,28 @@ impl BrowserStore {
         })
     }
 
+    // Only valid after a complete snapshot on this connection. A second
+    // instance can replace both buckets, so check under the write lock.
+    pub fn save_selection(&mut self, window: i64, space: u64, active: usize) -> StoreResult<bool> {
+        let Some((saved_window, saved_space, version)) = self.session_version else {
+            return Ok(false);
+        };
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: i64 = tx.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        if current != version || saved_window != window || saved_space != space {
+            return Ok(false);
+        }
+        let updated = tx.execute(
+            "UPDATE space_meta SET active = ?1 WHERE window_id = ?2 AND space_id = ?3
+                AND EXISTS (SELECT 1 FROM session_tabs WHERE window_id = ?2 AND space_id = ?3 AND bucket = 0 AND ordinal = ?1)",
+            params![active as i64,window,space as i64],
+        )?;
+        tx.commit()?;
+        Ok(updated == 1)
+    }
+
     #[cfg(test)]
     pub fn save_session(&mut self, session: &Session) -> StoreResult<()> {
         self.save_window_session(FIRST_SESSION_WINDOW, session, None)
@@ -1380,6 +1409,7 @@ impl BrowserStore {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = tx.query_row("PRAGMA data_version", [], |row| row.get(0))?;
         tx.execute("DELETE FROM session_tabs WHERE window_id=?1", [window])?;
         tx.execute("DELETE FROM tab_groups WHERE window_id=?1", [window])?;
         tx.execute("DELETE FROM space_meta WHERE window_id=?1", [window])?;
@@ -1443,6 +1473,7 @@ impl BrowserStore {
             }
         }
         tx.commit()?;
+        self.session_version = Some((window, spaces.active_id, version));
         Ok(())
     }
 }
@@ -2466,6 +2497,71 @@ mod tests {
                 placement: TabPlacement::Left,
                 ..Config::default()
             }
+        );
+    }
+
+    #[test]
+    fn selection_is_local_to_the_last_saved_window_and_space() {
+        let mut db = memory();
+        let mut model = WindowSpaces::default();
+        model.rows[0].session.tabs = vec![tab(1), tab(2)];
+        model.rows[0].session.active = Some(0);
+        model.rows.push(SavedSpace {
+            id: 2,
+            name: "Work".into(),
+            session: model.rows[0].session.clone(),
+        });
+        model.next_id = 3;
+        model.active_id = 2;
+        db.save_window_spaces(1, &model, None).unwrap();
+        db.save_window_spaces(2, &model, None).unwrap();
+        assert!(!db.save_selection(1, 2, 1).unwrap());
+        assert!(!db.save_selection(2, 1, 1).unwrap());
+        assert!(!db.save_selection(2, 2, 2).unwrap());
+        assert!(db.save_selection(2, 2, 1).unwrap());
+        assert_eq!(db.load_window_spaces(1).unwrap(), model);
+        model.rows[1].session.active = Some(1);
+        assert_eq!(db.load_window_spaces(2).unwrap(), model);
+    }
+
+    #[test]
+    fn selection_only_updates_metadata_until_another_connection_writes() {
+        let profile = TestProfile::new();
+        let mut store = BrowserStore::open(&profile.0).unwrap();
+        assert!(
+            !store
+                .save_selection(FIRST_SESSION_WINDOW, DEFAULT_SPACE, 0)
+                .unwrap()
+        );
+        let mut state = Session {
+            tabs: vec![tab(1), tab(2)],
+            active: Some(0),
+            closed: vec![tab(3)],
+            ..Default::default()
+        };
+        store.save_session(&state).unwrap();
+        let before = store.db.total_changes();
+        assert!(
+            store
+                .save_selection(FIRST_SESSION_WINDOW, DEFAULT_SPACE, 1)
+                .unwrap()
+        );
+        assert_eq!(store.db.total_changes() - before, 1);
+        state.active = Some(1);
+        assert_eq!(store.load_session().unwrap(), state);
+        let mut other = BrowserStore::open(&profile.0).unwrap();
+        other.save_session(&Session::default()).unwrap();
+        assert!(
+            !store
+                .save_selection(FIRST_SESSION_WINDOW, DEFAULT_SPACE, 0)
+                .unwrap()
+        );
+        assert_eq!(store.load_session().unwrap(), Session::default());
+        store.save_session(&state).unwrap();
+        assert!(
+            store
+                .save_selection(FIRST_SESSION_WINDOW, DEFAULT_SPACE, 0)
+                .unwrap()
         );
     }
 
