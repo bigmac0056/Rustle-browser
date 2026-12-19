@@ -10,7 +10,9 @@ depends=('glibc' 'glib2' 'gtk3' 'webkit2gtk-4.1' 'gstreamer' 'gst-plugins-base' 
 optdepends=('gst-libav: additional video codecs'
             'xdg-desktop-portal: use desktop portals if configured')
 makedepends=('cargo' 'pkgconf')
-options=('!debug')
+# GCC LTO bytecode from bundled sqlite/ring cannot be linked by rust-lld.
+# This disables makepkg's injected native LTO, not Rust release optimization.
+options=('!debug' '!lto')
 source=('rustle-source.tar')
 sha256sums=('@SOURCE_SHA256@')
 
