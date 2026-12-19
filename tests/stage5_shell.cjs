@@ -1733,8 +1733,8 @@ test('Long tab context menu scrolls in its own view and no unsupported mute acti
 
 const permOrigin = 'https://media.test';
 const permRow = (kind,capture='none',canStop=false) => ({kind,capture,canStop});
-const makePermission = (receipt='1',origin=permOrigin,rows=[permRow('camera'),permRow('microphone','unknown')]) =>
-  ({origin,receipt,rows});
+const makePermission = (receipt='1',origin=permOrigin,rows=[permRow('camera'),permRow('microphone','unknown')],document='101') =>
+  ({origin,receipt,rows,document});
 function permissionFixture(placement='top',url=permOrigin+'/room') {
   const pub=paletteTab('1','Public','media.test'), pvt=paletteTab('2','Private','private.test',{private:true});
   const f=paletteFixture([pub,pvt],'1',placement);
@@ -1892,5 +1892,51 @@ test('Site permission receipts retire on navigation, scope loss or a same-addres
   ui.page('file:///tmp/example.html',false,false);
   assert.equal(pane.hidden,true);
   assert.equal(captureStops(by).length,0);
+  assert.equal(messages.length,0);
+});
+
+test('Same-URL reload retires the open Site permissions view, while same-document refresh stays live',()=>{
+  const {by,showPerm,viaSite,messages}=permissionFixture();
+  const pane=by('site-permissions-panel');
+  const ongoing=[permRow('camera','active',true),permRow('microphone')];
+  showPerm(makePermission('20',permOrigin,ongoing,'91')); viaSite();
+  assert.equal(pane.hidden,false);
+  const [stale]=captureStops(by);
+  // TTL refresh and capture readback are not reloads.
+  const refreshed=[permRow('camera','muted',true),permRow('microphone')];
+  showPerm(makePermission('21',permOrigin,refreshed,'91'));
+  assert.equal(pane.hidden,false);
+  assert.equal(by('site-permissions-rows').children[0].dataset.capture,'muted');
+  stale.onclick();
+  assert.equal(messages.length,0);
+  const [oldDocument]=captureStops(by);
+  // Native reload emits a new document marker, even with no .page() callback.
+  showPerm(makePermission('22',permOrigin,[permRow('camera'),permRow('microphone')],'92'));
+  assert.equal(pane.hidden,true);
+  assert.equal(by('site-permissions-rows').children.length,0);
+  assert.equal(by('site-permissions-origin').textContent,'');
+  oldDocument.onclick();
+  assert.equal(messages.length,0);
+  viaSite();
+  assert.equal(pane.hidden,false);
+  assert.equal(captureStops(by).length,0);
+  // A wire receipt cannot be rebound to a new document.
+  showPerm(makePermission('22',permOrigin,ongoing,'93'));
+  assert.equal(pane.hidden,true);
+  assert.equal(by('site-permissions-choice').disabled,true);
+});
+test('Legacy Site permission snapshots are read-only without a valid document marker',()=>{
+  const {showPerm,by,viaSite,messages}=permissionFixture();
+  const pane=by('site-permissions-panel');
+  const old=makePermission('30',permOrigin,[permRow('camera','active',true),permRow('microphone','muted',true)]);
+  delete old.document;
+  showPerm(old); viaSite();
+  assert.equal(pane.hidden,false);
+  assert.equal(by('site-permissions-rows').children[0].dataset.capture,'active');
+  assert.equal(captureStops(by).length,0);
+  showPerm({...old,receipt:'31'});
+  assert.equal(pane.hidden,true);
+  showPerm({...old,receipt:'32',document:'0'}); viaSite();
+  assert.equal(pane.hidden,true);
   assert.equal(messages.length,0);
 });

@@ -2989,14 +2989,19 @@ function parseSitePermissions(raw,activeRow) {
       activeRow.unloaded === true || !groupId(activeId) || !groupId(raw.receipt) ||
       typeof raw.origin !== 'string' || !raw.origin || raw.origin !== networkOrigin(raw.origin) ||
       !Array.isArray(raw.rows) || raw.rows.length !== 2) return null;
+  // Legacy native snapshots can report status but cannot authorize a stop
+  // without an identity that outlives receipt refreshes on the same document.
+  const hasDocument = Object.prototype.hasOwnProperty.call(raw,'document');
+  const documentKey = hasDocument ? raw.document : null;
+  if (hasDocument && !groupId(documentKey)) return null;
   const rows = new Map();
   for (const row of raw.rows) {
     if (!row || (row.kind !== 'camera' && row.kind !== 'microphone') ||
         rows.has(row.kind) || !captureLabels.has(row.capture) || typeof row.canStop !== 'boolean' ||
         (row.canStop && row.capture !== 'active' && row.capture !== 'muted')) return null;
-    rows.set(row.kind,{kind:row.kind,capture:row.capture,canStop:row.canStop});
+    rows.set(row.kind,{kind:row.kind,capture:row.capture,canStop:documentKey !== null && row.canStop});
   }
-  return {id:activeId,private:activePrivate,origin:raw.origin,receipt:raw.receipt,
+  return {id:activeId,private:activePrivate,origin:raw.origin,document:documentKey,receipt:raw.receipt,
     rows:[rows.get('camera'),rows.get('microphone')]};
 }
 function retirePermissionModel() {
@@ -3015,11 +3020,12 @@ function updateSitePermissions(raw,activeRow,reoriented) {
     if (permissionModel?.id !== activeId || permissionModel?.private !== activePrivate) retirePermissionModel();
     return refreshPermissionEntries();
   }
-  // A receipt is valid for exactly one active owner and origin, even if a later
-  // snapshot reports changed capture state for the same owner.
+  // A receipt is valid for exactly one active owner, origin and document,
+  // even when a later snapshot reports changed capture state for that owner.
   const old = permissionModel;
   if (old && token === observedPermissionReceipt &&
-      (next.id !== old.id || next.private !== old.private || next.origin !== old.origin)) {
+      (next.id !== old.id || next.private !== old.private || next.origin !== old.origin ||
+        next.document !== old.document)) {
     retirePermissionModel();
     return refreshPermissionEntries();
   }
@@ -3028,7 +3034,8 @@ function updateSitePermissions(raw,activeRow,reoriented) {
   const usable = usableSitePermissions();
   if (permissionPanelOpen) {
     if (!usable || reoriented || old?.id !== next.id || old?.private !== next.private ||
-        old?.origin !== next.origin) closeSitePermissions();
+        old?.origin !== next.origin || old?.document !== next.document ||
+        (next.document === null && old?.receipt !== next.receipt)) closeSitePermissions();
     else if (JSON.stringify(old) !== JSON.stringify(next)) drawSitePermissions(usable);
   }
   return refreshPermissionEntries();
@@ -3094,8 +3101,8 @@ function drawSitePermissions(model) {
 }
 function stopSiteCapture(presented,row,control) {
   const live = usableSitePermissions();
-  if (!permissionPanelOpen || !live || live.id !== presented.id || live.private !== presented.private ||
-      live.origin !== presented.origin || live.receipt !== presented.receipt ||
+  if (!permissionPanelOpen || !live?.document || live.id !== presented.id || live.private !== presented.private ||
+      live.origin !== presented.origin || live.document !== presented.document || live.receipt !== presented.receipt ||
       !permissionRows.contains(control) || control.disabled || BigInt(live.receipt) <= requestedStopReceipt) return;
   const capture = live.rows.find(r => r.kind === row.kind);
   if (!capture?.canStop || (capture.capture !== 'active' && capture.capture !== 'muted')) return;
