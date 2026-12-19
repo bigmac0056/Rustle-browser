@@ -563,6 +563,15 @@ mod tests {
     struct TestDir(PathBuf);
     impl TestDir {
         fn new() -> Self {
+            Self::new_at(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+            )
+        }
+
+        fn new_at(now: u128) -> Self {
             // Keep all test artifacts in the checkout, independent of workstation TMPDIR.
             let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .ancestors()
@@ -570,11 +579,10 @@ mod tests {
                 .unwrap();
             let parent = workspace.join("target/rustle-bookmarks-tests");
             fs::create_dir_all(&parent).unwrap();
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let dir = parent.join(format!("test-{}-{now:x}", std::process::id()));
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            // Parallel tests may receive the same system clock reading.
+            let dir = parent.join(format!("test-{}-{now:x}-{id:x}", std::process::id()));
             fs::create_dir(&dir).unwrap();
             Self(dir)
         }
@@ -583,6 +591,16 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn fixtures_created_at_the_same_time_have_distinct_directories() {
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..8).map(|_| scope.spawn(|| TestDir::new_at(0))).collect();
+            let dirs: Vec<_> = jobs.into_iter().map(|job| job.join().unwrap()).collect();
+            let names: std::collections::HashSet<_> = dirs.iter().map(|dir| &dir.0).collect();
+            assert_eq!(names.len(), dirs.len());
+        });
     }
 
     #[test]
