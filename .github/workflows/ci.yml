@@ -64,3 +64,9 @@ jobs:
           } finally {
             if (!$fixture.HasExited) { $fixture.Kill() }
           }
+
+      - name: Verify Windows caption and native system commands
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./tests/windows-caption.ps1
