@@ -15,6 +15,7 @@ use crate::{
 use rustle_core::{Bounds, BrowserEngine, Surface, TabView};
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -346,20 +347,29 @@ impl BrowserEngine for WryEngine<'_> {
             })
         });
         let boundary = Rc::new(RefCell::new(ActionBoundary::default()));
+        let html = match surface {
+            Surface::Shell => Some(std::borrow::Cow::Owned(shell_html())),
+            Surface::Ai => Some(std::borrow::Cow::Owned(crate::ai_profiles::panel_html())),
+            Surface::Content => self.start_html.map(std::borrow::Cow::Borrowed),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let builder = if let Some(html) = html {
+            builder.with_html(html)
+        } else {
+            builder
+        };
+        #[cfg(target_os = "linux")]
+        let mut gtk_downloads = None;
         let builder = match surface {
             Surface::Shell | Surface::Ai => {
                 let p = self.proxy.clone();
                 let ai = surface == Surface::Ai;
+                #[cfg(not(target_os = "linux"))]
+                let builder = builder.with_download_started_handler(|_, _| false);
                 builder
-                    .with_html(if ai {
-                        crate::ai_profiles::panel_html()
-                    } else {
-                        shell_html()
-                    })
                     .with_navigation_handler(|u| u == "about:blank")
                     .with_devtools(false)
                     .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-                    .with_download_started_handler(|_, _| false)
                     .with_ipc_handler(move |r| {
                         let body = r.body();
                         if body.len() <= 16384 {
@@ -407,11 +417,6 @@ impl BrowserEngine for WryEngine<'_> {
                 let pm = self.proxy.clone();
                 let pd = self.proxy.clone();
                 let pe = self.proxy.clone();
-                let builder = if let Some(html) = self.start_html {
-                    builder.with_html(html)
-                } else {
-                    builder
-                };
                 #[cfg(target_os = "macos")]
                 let builder = {
                     use wry::WebViewBuilderExtDarwin;
@@ -432,7 +437,7 @@ impl BrowserEngine for WryEngine<'_> {
                         true,
                     )
                 };
-                builder
+                let builder = builder
                     .with_navigation_handler(move |url| match &memory_url {
                         Some(pinned) => &url == pinned || url == "about:blank",
                         None if url.starts_with("rustle:search/") => {
@@ -502,55 +507,71 @@ impl BrowserEngine for WryEngine<'_> {
                             let _ = pp.send_event(Message::Popup(popup_owner.pin(), url));
                         }
                         NewWindowResponse::Deny
-                    })
-                    .with_download_started_handler(move |url, path| {
-                        if private || memory || download_guard.borrow().active {
-                            return false;
-                        }
-                        let key = start_owner.pin();
-                        let (ok, changed) = {
-                            let mut downloads = start.borrow_mut();
-                            let before = downloads.summary();
-                            let allowed = downloads.start(key, &url, path);
-                            (allowed, downloads.summary() != before)
-                        };
-                        if changed {
-                            let _ = pd.send_event(Message::DownloadChanged);
-                        }
-                        ok
-                    })
-                    .with_download_completed_handler(move |url, path, ok| {
-                        if private || memory {
-                            return;
-                        }
-                        let key = end_owner.pin();
-                        let changed = {
-                            let mut downloads = end.borrow_mut();
-                            let before = downloads.summary();
-                            downloads.finish(key, &url, path.as_deref(), ok);
-                            downloads.summary() != before
-                        };
-                        if changed {
-                            let _ = pe.send_event(Message::DownloadChanged);
-                        }
-                    })
+                    });
+                let start_download = move |url: String, path: &mut PathBuf| {
+                    if private || memory || download_guard.borrow().active {
+                        return false;
+                    }
+                    let key = start_owner.pin();
+                    let (ok, changed) = {
+                        let mut downloads = start.borrow_mut();
+                        let before = downloads.summary();
+                        let allowed = downloads.start(key, &url, path);
+                        (allowed, downloads.summary() != before)
+                    };
+                    if changed {
+                        let _ = pd.send_event(Message::DownloadChanged);
+                    }
+                    ok
+                };
+                let finish_download = move |url: String, path: Option<PathBuf>, ok: bool| {
+                    if private || memory {
+                        return;
+                    }
+                    let key = end_owner.pin();
+                    let changed = {
+                        let mut downloads = end.borrow_mut();
+                        let before = downloads.summary();
+                        downloads.finish(key, &url, path.as_deref(), ok);
+                        downloads.summary() != before
+                    };
+                    if changed {
+                        let _ = pe.send_event(Message::DownloadChanged);
+                    }
+                };
+                #[cfg(target_os = "linux")]
+                {
+                    gtk_downloads = Some(gtk_host::Downloads::new(start_download, finish_download));
+                    builder
+                }
+                #[cfg(not(target_os = "linux"))]
+                builder
+                    .with_download_started_handler(start_download)
+                    .with_download_completed_handler(finish_download)
             }
         };
         #[cfg(target_os = "linux")]
         let webview = {
             use wry::WebViewBuilderExtUnix;
-            builder.build_gtk(&self.gtk_host.fixed)?
+            // The native sandbox must be enabled before constructing even
+            // an unloaded WebView. Wry has no public custom-context constructor
+            // for GTK, but related_view inherits an already configured context.
+            let context = gtk_host::sandboxed_context()?;
+            let anchor = gtk_host::context_anchor(&context);
+            let webview = builder
+                .with_related_view(anchor)
+                .build_gtk(&self.gtk_host.fixed)?;
+            gtk_host::bind_context(&context, &webview, gtk_downloads)?;
+            // No file or network is accepted by these panels. Load only the
+            // same embedded HTML as with_html after checks and hook wiring.
+            if let Some(html) = html {
+                webview.load_html(&html)?;
+            }
+            webview
         };
         #[cfg(not(target_os = "linux"))]
         let webview = builder.build_as_child(self.parent)?;
-        // Wry creates only our embedded blank HTML here; verify native policy
-        // before App can load any external or local user document.
-        #[cfg(target_os = "linux")]
-        if !gtk_host::sandboxed(&webview) {
-            return Err(wry::Error::Io(std::io::Error::other(
-                "Изоляция процессов WebKitGTK отключена или недоступна.",
-            )));
-        }
+        // Verify native policy before App can load a site or a user document.
         #[cfg(target_os = "macos")]
         if let Some(store) = self.normal_webstore
             && store.applies_to(&webview)

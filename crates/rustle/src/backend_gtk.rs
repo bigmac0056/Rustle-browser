@@ -2,7 +2,11 @@
 //! Tao owns the top-level; the native menu occupies its own row above this host.
 use crate::{Message, WindowProxy};
 use gtk::prelude::*;
-use std::cell::Cell;
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
 use tao::{platform::unix::WindowExtUnix, window::Window};
 use wry::{WebView, WebViewExtUnix};
 
@@ -57,11 +61,133 @@ impl GtkHost {
     }
 }
 
-pub(super) fn sandboxed(web: &WebView) -> bool {
-    use webkit2gtk::{WebContextExt, WebViewExt};
-    web.webview()
-        .context()
-        .is_some_and(|context| context.is_sandbox_enabled())
+fn context_error() -> wry::Error {
+    wry::Error::Io(std::io::Error::other(
+        "Безопасное временное хранилище и песочница WebKitGTK недоступны.",
+    ))
+}
+
+pub(super) fn sandboxed_context() -> wry::Result<webkit2gtk::WebContext> {
+    use webkit2gtk::{WebContextExt, WebsiteDataManagerExt};
+    let context = webkit2gtk::WebContext::new_ephemeral();
+    context.set_sandbox_enabled(true);
+    if !context.is_sandbox_enabled()
+        || !context.is_ephemeral()
+        || !context
+            .website_data_manager()
+            .is_some_and(|data| data.is_ephemeral())
+    {
+        return Err(context_error());
+    }
+    Ok(context)
+}
+
+pub(super) fn context_anchor(context: &webkit2gtk::WebContext) -> webkit2gtk::WebView {
+    // This seed exists only for Wry to inherit the exact native context
+    // through its public related_view hook. It is never added to a GTK
+    // container, shown, focused, loaded or given IPC; the actual Wry view
+    // creates its own UserContentManager. No setting is toggled after seed.
+    webkit2gtk::WebView::builder().web_context(context).build()
+}
+
+type Start = Rc<dyn Fn(String, &mut PathBuf) -> bool>;
+type Finish = Rc<dyn Fn(String, Option<PathBuf>, bool)>;
+
+pub(super) struct Downloads {
+    start: Start,
+    finish: Finish,
+}
+
+impl Downloads {
+    pub(super) fn new(
+        start: impl Fn(String, &mut PathBuf) -> bool + 'static,
+        finish: impl Fn(String, Option<PathBuf>, bool) + 'static,
+    ) -> Self {
+        Self {
+            start: Rc::new(start),
+            finish: Rc::new(finish),
+        }
+    }
+}
+
+pub(super) fn bind_context(
+    context: &webkit2gtk::WebContext,
+    view: &WebView,
+    callbacks: Option<Downloads>,
+) -> wry::Result<()> {
+    use webkit2gtk::{DownloadExt, URIRequestExt, WebContextExt, WebViewExt};
+    let web = view.webview();
+    if web.context().as_ref() != Some(context) || !context.is_sandbox_enabled() || !ephemeral(view)
+    {
+        return Err(context_error());
+    }
+    // Wry 0.58.2 registers Wry callbacks on the context it built, not on
+    // the one inherited via related_view. Use a single native handler on
+    // the exact context above instead; no default destination is allowed.
+    let owner = web.downgrade();
+    context.connect_download_started(move |_, request| {
+        let (Some(callbacks), Some(owner), Some(source)) =
+            (&callbacks, owner.upgrade(), request.web_view())
+        else {
+            request.cancel();
+            return;
+        };
+        if owner != source {
+            request.cancel();
+            return;
+        }
+        let owner = owner.downgrade();
+        let start = callbacks.start.clone();
+        let finish = callbacks.finish.clone();
+        let ticket = Rc::new(RefCell::new(None));
+        let failure = Rc::new(Cell::new(false));
+        let failed = failure.clone();
+        request.connect_failed(move |_, _| failed.set(true));
+        let pending = ticket.clone();
+        request.connect_finished(move |_| {
+            if let Some((url, path)) = pending.borrow_mut().take() {
+                finish(url, Some(path), !failure.get());
+            }
+        });
+        let decided = Cell::new(false);
+        request.connect_decide_destination(move |request, _suggested| {
+            if decided.replace(true)
+                || owner
+                    .upgrade()
+                    .is_none_or(|expected| request.web_view().as_ref() != Some(&expected))
+            {
+                request.cancel();
+                return true;
+            }
+            let Some(url) = request
+                .request()
+                .and_then(|r| r.uri())
+                .map(|u| u.to_string())
+            else {
+                request.cancel();
+                return true;
+            };
+            let mut path = PathBuf::new();
+            if !start(url.clone(), &mut path) {
+                request.cancel();
+                return true;
+            }
+            // Convert only the path reserved by the app journal, never use
+            // the suggested filename or a path read from external metadata.
+            let destination = url::Url::from_file_path(&path);
+            ticket.replace(Some((url, path)));
+            if let Ok(destination) = destination {
+                request.set_allow_overwrite(false);
+                request.set_destination(destination.as_str());
+            } else {
+                // Cancellation signals finish with the exact reserved path,
+                // never an ambiguous same-URL sibling.
+                request.cancel();
+            }
+            true
+        });
+    });
+    Ok(())
 }
 
 pub(super) fn ephemeral(web: &WebView) -> bool {

@@ -5,15 +5,17 @@ use super::*;
 use crate::{
     Routed,
     backend::{WryEngine, WryView},
-    downloads::Downloads,
+    downloads::{DownloadSummary, Downloads},
     tabs::ViewKey,
     view::NavigationView,
 };
 use rustle_core::{Bounds, BrowserEngine, SplitBounds, Surface, TabLayout, TabPlacement, TabView};
 use std::{
     cell::RefCell,
+    fs,
     io::{Read, Write},
     net::TcpListener,
+    path::PathBuf,
     rc::Rc,
     sync::mpsc,
     thread,
@@ -23,7 +25,7 @@ use tao::{
     dpi::LogicalSize, event_loop::EventLoopBuilder, platform::unix::EventLoopBuilderExtUnix,
     window::WindowBuilder,
 };
-use webkit2gtk::WebViewExt;
+use webkit2gtk::{DownloadExt, WebContextExt, WebViewExt};
 
 fn wait_for(label: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(25);
@@ -55,6 +57,36 @@ fn truth(v: &WryView, script: &str) {
     );
 }
 
+const PAYLOAD: &str = "Rustle GTK download QA\n";
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let dir = root.join(format!(
+            "rustle-gtk-fixture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn journal(&self) -> Rc<RefCell<Downloads>> {
+        Rc::new(RefCell::new(Downloads::new(self.0.clone())))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 // A loopback-only, stateless fixture. Short requests, no credentials or logs;
 // dropping the sole guard stops the thread, including when an assertion fails.
 fn fixture() -> (String, mpsc::Sender<()>) {
@@ -71,7 +103,15 @@ fn fixture() -> (String, mpsc::Sender<()>) {
             };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-            if stream.read(&mut [0u8; 4096]).unwrap_or(0) > 0 {
+            let mut request = [0u8; 4096];
+            let n = stream.read(&mut request).unwrap_or(0);
+            if request[..n].starts_with(b"GET /download.txt ") {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=ignored.txt\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAYLOAD}",
+                    PAYLOAD.len()
+                );
+            } else if n > 0 {
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -106,13 +146,16 @@ fn gtk_split_children_stay_live() {
         .unwrap();
     let proxy = WindowProxy::profile(events.create_proxy()).for_window(1);
     let host = GtkHost::new(&window).unwrap();
-    let make = |id: u64, private: bool| {
+    let scratch = Scratch::new();
+    let left_downloads = scratch.journal();
+    let right_downloads = scratch.journal();
+    let blocked_downloads = scratch.journal();
+    let make = |id: u64, private: bool, downloads: Rc<RefCell<Downloads>>| {
         let engine = WryEngine {
             gtk_host: &host,
             proxy: proxy.clone(),
             files: Default::default(),
-            // The synthetic pages have no downloads.
-            downloads: Rc::new(RefCell::new(Downloads::new(std::env::temp_dir()))),
+            downloads,
             initial: (id > 0).then_some(ViewKey { id, generation: 1 }),
             private,
             start_html: None,
@@ -134,9 +177,13 @@ fn gtk_split_children_stay_live() {
             )
             .unwrap()
     };
-    let shell = make(0, false);
-    let left = make(1, false);
-    let right = make(2, false);
+    let shell = make(0, false, blocked_downloads.clone());
+    let left = make(1, false, left_downloads.clone());
+    let right = make(2, false, right_downloads.clone());
+    let left_context = left.web.webview().context().unwrap();
+    let right_context = right.web.webview().context().unwrap();
+    assert!(left_context.is_sandbox_enabled() && right_context.is_sandbox_enabled());
+    assert_ne!(left_context, right_context);
     for v in [&shell, &left, &right] {
         v.set_visible(true).unwrap();
     }
@@ -194,6 +241,37 @@ fn gtk_split_children_stay_live() {
     wait_for("hidden page restored", || right.web.webview().is_mapped());
     truth(&left, "document.querySelector('#d').value === 'левая'");
     truth(&right, "document.querySelector('#d').value === 'правая'");
+    let download = url.replace("/fixture", "/download.txt");
+    let a = left.web.webview().download_uri(&download).unwrap();
+    let b = right.web.webview().download_uri(&download).unwrap();
+    let done = |journal: &Rc<RefCell<Downloads>>| {
+        let journal = journal.borrow();
+        journal.summary()
+            == DownloadSummary {
+                done: 1,
+                ..Default::default()
+            }
+            && journal.matches_file(&download, PAYLOAD.as_bytes())
+    };
+    wait_for("two same-URL downloads in distinct journals", || {
+        done(&left_downloads) && done(&right_downloads)
+    });
+    assert_ne!(a.destination(), b.destination());
+    let path_a = url::Url::parse(a.destination().as_ref().unwrap())
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    let path_b = url::Url::parse(b.destination().as_ref().unwrap())
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    assert!(
+        path_a.starts_with(scratch.0.join("downloads"))
+            && path_b.starts_with(scratch.0.join("downloads"))
+    );
+    assert_eq!(path_a.file_name(), path_b.file_name());
+    assert_eq!(path_a.file_name().unwrap(), "download.txt");
+
     let before = host.fixed.children().len();
     drop(right);
     wait_for("closed child removed from GTK", || {
@@ -214,7 +292,7 @@ fn gtk_split_children_stay_live() {
         &left,
         "(localStorage.setItem('normal','yes'), document.cookie='normal=yes; Path=/', document.cookie.includes('normal=yes'))",
     );
-    let private = make(3, true);
+    let private = make(3, true, blocked_downloads.clone());
     assert!(ephemeral(&private.web));
     navigate(&private, &url);
     truth(
@@ -229,8 +307,21 @@ fn gtk_split_children_stay_live() {
         &left,
         "localStorage.getItem('normal') === 'yes' && !localStorage.getItem('private') && !document.cookie.includes('private=yes')",
     );
+    let rejected = private.web.webview().download_uri(&download).unwrap();
+    let cancelled = Rc::new(Cell::new(false));
+    let completed = cancelled.clone();
+    rejected.connect_failed(move |_, _| completed.set(true));
+    wait_for("private native download cancelled", || cancelled.get());
+    assert!(rejected.destination().is_none());
+    assert_eq!(
+        blocked_downloads.borrow().summary(),
+        DownloadSummary::default()
+    );
+    println!(
+        "PASS GTK sandboxed native downloads: duplicate URL, separate journals, no overwrite, private cancelled"
+    );
     drop(private);
-    let reopened = make(4, true);
+    let reopened = make(4, true, blocked_downloads.clone());
     navigate(&reopened, &url);
     truth(
         &reopened,
