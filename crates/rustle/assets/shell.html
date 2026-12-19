@@ -1319,27 +1319,27 @@ body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin
 
 /* Right-hand editor. Only present while its space is reserved by TabLayout. */
 #customize-panel {
-  position:absolute; display:flex; flex-direction:column; min-height:0; padding:14px; gap:12px; container-type:inline-size;
+  position:absolute; display:flex; flex-direction:column; min-height:0; padding:12px; gap:8px; container-type:inline-size;
   background:var(--bg-chrome); color:var(--text-primary); border-left:1px solid var(--border-strong);
   overflow:hidden; font-size:13px;
 }
 #customize-panel .overlay-title { display:block; margin:0; font-size:18px; letter-spacing:-.03em; }
 #customize-panel .overlay-head { justify-content:space-between; }
-#customize-close { width:26px; height:26px; border-radius:6px; }
+#customize-close { width:28px; height:28px; border-radius:var(--radius-sm); }
 #customize-close::before, #customize-close::after { width:13px; }
-#customize-panel .overlay-tabs { flex:none; display:grid; grid-template-columns:1fr 1fr 1.65fr 1fr; overflow:visible; }
-#customize-panel .overlay-tabs button { height:30px; min-width:0; font-size:12px; padding-inline:2px; }
+#customize-panel .overlay-tabs { flex:none; display:grid; grid-template-columns:1fr 1fr 1.65fr 1fr; gap:4px; overflow:visible; }
+#customize-panel .overlay-tabs button { height:32px; min-width:0; font-size:12px; padding-inline:4px; }
 #customize-panel .cust-groups {
   display:flex; flex-direction:column; gap:16px; align-items:stretch; overflow:auto; min-height:0;
-  padding:3px 3px 15px; margin-inline:-3px; scrollbar-width:thin;
+  padding:4px 4px 16px; margin-inline:-4px; scrollbar-width:thin; overscroll-behavior:contain;
 }
 #customize-panel .cust-group {
-  display:flex; flex-flow:row wrap; align-items:center; gap:7px; justify-content:flex-start;
+  display:flex; flex-flow:row wrap; align-items:center; gap:8px; justify-content:flex-start;
 }
 #customize-panel .cust-label { font-size:12px; font-weight:600; }
 #customize-panel span.cust-label:not(:has(+ input[type=range])) { flex:0 0 100%; }
 #customize-panel .seg { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); width:100%; }
-#customize-panel .seg button { min-width:0; padding-inline:2px; }
+#customize-panel .seg button { min-width:0; padding-inline:4px; }
 #customize-panel .seg:has(.swatch) { display:flex; justify-content:space-around; }
 #customize-panel .cust-group:has(.sp-range) { display:grid; grid-template-columns:84px minmax(0,1fr) 43px; }
 #customize-panel .cust-group .sp-range { width:100%; min-width:0; margin:0; }
@@ -1371,7 +1371,7 @@ body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin
   #customize-panel .cust-group:has(.sp-range) { grid-template-columns:minmax(0,1fr) 42px; }
   #customize-panel .cust-group:has(.sp-range) > span { grid-column:1/-1; }
 }
-#customize-panel .seg button { height:30px; flex:auto; border-radius:var(--radius-xs); font-size:12px; }
+#customize-panel .seg button { height:32px; flex:auto; border-radius:var(--radius-xs); font-size:12px; }
 #customize-panel .seg button.swatch { flex:none; margin:6px; }
 #customize-panel .tool-chip { height:32px; flex:auto; font-size:12px; }
 #customize-panel .sp-range { width:auto; flex:1 1 60px; accent-color:var(--accent); }
@@ -1380,7 +1380,7 @@ body:is([data-eva="true"],[data-skin="porcelain"],[data-skin="tokyo"],[data-skin
 #customize-panel #sp-tile-title { flex-basis:100%; }
 #customize-panel .order-step { width:32px; height:32px; }
 #appearance-status:empty { display:none; }
-#appearance-status { font-size:12px; color:var(--text-secondary); }
+#appearance-status { font-size:12px; color:var(--text-secondary); max-height:4em; overflow:auto; overflow-wrap:anywhere; }
 #sp-photo { flex:none; min-height:36px; border:1px solid var(--accent-ring); background:var(--accent-soft); color:var(--accent); }
 .wall-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
 .wall-options button {
@@ -1506,16 +1506,49 @@ body:is([data-placement="left"],[data-placement="right"]) .tab[data-group-color]
   box-shadow:0 3px 14px #0003;
 }
 #tab-menu button {
-  display:flex; align-items:center; gap:9px; padding:0 10px;
-  width:100%; height:30px; font-size:13px; color:inherit;
+  display:flex; align-items:center; gap:8px; padding:0 8px;
+  width:100%; height:32px; font-size:13px; color:inherit;
   border:0; background:transparent; border-radius:var(--radius-sm);
 }
 #tab-menu button:is(:hover,:focus-visible) { background:var(--accent-soft); }
+#tab-menu button:focus-visible, #customize-panel :is(button,input,select):focus-visible, #downloads:focus-visible {
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
+#customize-panel .overlay-tabs button[aria-pressed="true"] {
+  font-weight:700; text-decoration:underline; text-underline-offset:3px;
+}
+#downloads { position:relative; }
+#download-badge {
+  position:absolute; inset:1px 0 auto auto; z-index:1;
+  min-width:12px; height:12px; padding:0 2px; display:grid; place-items:center;
+  border-radius:var(--radius-pill); font-size:9px; line-height:1; font-weight:700;
+  border:1px solid var(--border-strong); color:var(--text-primary); background:var(--bg-elevated);
+  pointer-events:none;
+}
+#download-badge[data-state="active"] { color:var(--on-accent); background:var(--accent); }
+#pal-downloads[data-summary="true"] {
+  display:grid; align-content:center; gap:2px; text-align:left;
+  width:min(224px,100%); padding-inline:8px;
+}
+.download-palette-label { font-weight:650; }
+.download-palette-counts {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1px 8px;
+  font-size:10px; line-height:1.1; color:var(--text-secondary);
+}
+body:is([data-placement="left"],[data-placement="right"]) #pal-downloads[data-summary="true"] {
+  width:100%; height:44px; min-height:44px;
+}
+@media (forced-colors: active) {
+  #tab-menu button:focus-visible, #customize-panel :is(button,input,select):focus-visible, #downloads:focus-visible {
+    outline-color:Highlight;
+  }
+  #download-badge, #download-badge[data-state="active"] { color:ButtonText; background:ButtonFace; border-color:ButtonText; }
+}
 #tab-menu .ico { width:15px; height:15px; }
 #tab-menu-pin .ico { color:var(--accent); }
 #tab-menu button:disabled { opacity:.48; }
 #tab-menu button span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; unicode-bidi:plaintext; }
-#tab-group-options:not(:empty) { border-top:1px solid var(--border-subtle); padding-top:2px; }
+#tab-group-options:not(:empty) { border-top:1px solid var(--border-subtle); padding-top:4px; }
 #group-editor {
   position:fixed; z-index:101; inset:4px 4px auto auto;
   display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:4px;
@@ -1617,7 +1650,7 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
 @media (forced-colors: active) {
   .space-choice[aria-current="true"] { border-color:Highlight; }
 }
-#tab-move-status, #group-error, #space-error, #browser-profile-error {
+#tab-move-status, #group-error, #space-error, #browser-profile-error, #download-status {
   position:absolute; width:1px; height:1px; overflow:hidden;
   clip-path:inset(50%); white-space:nowrap;
 }
@@ -1688,8 +1721,9 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
         </button>
       </div>
       <div id="slot-downloads" class="tool-slot" data-order="2">
-        <button id="downloads" class="tool-btn tool-icon-only" aria-label="Загрузки" title="Загрузки">
+        <button id="downloads" class="tool-btn tool-icon-only" aria-label="Загрузки" title="Загрузки" aria-haspopup="menu">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8m0 0-3-3m3 3 3-3M3 13.5h10"/></svg>
+          <span id="download-badge" aria-hidden="true" hidden></span>
         </button>
       </div>
       <div id="slot-ai" class="tool-slot" data-order="3">
@@ -1760,11 +1794,11 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
     <h2 class="overlay-title">Оформление</h2>
     <button type="button" id="customize-close" class="overlay-close" aria-label="Закрыть оформление" title="Закрыть (Esc)"></button>
   </div>
-  <div class="overlay-tabs" role="group" aria-label="Разделы оформления">
-    <button type="button" id="cust-tab-start" aria-pressed="true">Фон</button>
-    <button type="button" id="cust-tab-clock" aria-pressed="false">Часы</button>
-    <button type="button" id="cust-tab-ui" aria-pressed="false">Интерфейс</button>
-    <button type="button" id="cust-tab-tools" aria-pressed="false">Ещё</button>
+  <div id="customize-tabs" class="overlay-tabs" role="group" aria-label="Разделы оформления">
+    <button type="button" id="cust-tab-start" aria-pressed="true" aria-controls="cust-pane-start">Фон</button>
+    <button type="button" id="cust-tab-clock" aria-pressed="false" aria-controls="cust-pane-clock">Часы</button>
+    <button type="button" id="cust-tab-ui" aria-pressed="false" aria-controls="cust-pane-ui">Интерфейс</button>
+    <button type="button" id="cust-tab-tools" aria-pressed="false" aria-controls="cust-pane-tools">Ещё</button>
   </div>
   <div id="appearance-status" role="status"></div>
   <div id="cust-pane-ui" class="cust-groups" hidden>
@@ -1962,6 +1996,7 @@ body:is([data-placement="left"],[data-placement="right"]) #space-panel-title { f
 
 <span id="tab-drop-marker" aria-hidden="true" hidden></span>
 <span id="tab-move-status" role="status" aria-live="polite"></span>
+<span id="download-status" role="status" aria-live="polite" aria-atomic="true"></span>
 <div id="tab-menu" role="menu" aria-label="Действия с вкладкой" hidden>
   <button id="tab-menu-pin" role="menuitem" type="button">
     <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="m11 2 7 7m-6-6L7 8l-3 .5 7.5 7.5.5-3 5-5M8 12l-6 6"/></svg>
@@ -2176,8 +2211,56 @@ function updateStartPage(patch) {
 
 applyPrefs();
 
-for (const action of ['back', 'forward', 'reload', 'downloads', 'newTab', 'newPrivateTab', 'reopenTab']) {
+for (const action of ['back', 'forward', 'reload', 'newTab', 'newPrivateTab', 'reopenTab']) {
   el(action).onclick = () => send(action);
+}
+const downloadsButton = el('downloads');
+const showDownloads = () => { if (!activePrivate && !downloadsButton.disabled) send('downloads'); };
+downloadsButton.onclick = showDownloads;
+
+const downloadStates = [
+  ['active','В процессе'], ['done','Готово'], ['failed','Ошибки'],
+  ['unclear','Результат не подтверждён']
+];
+let downloadKey = '';
+function updateDownloads(raw) {
+  const badge = el('download-badge'), status = el('download-status'), command = el('pal-downloads');
+  const counts = activePrivate || !raw ? null : downloadStates.map(([key]) => raw[key]);
+  const valid = counts?.every(n => Number.isInteger(n) && n >= 0 && n <= 100) &&
+    counts.reduce((sum,n) => sum+n,0) <= 100;
+  const key = activePrivate ? 'private' : valid ? counts.join(',') : 'legacy';
+  downloadsButton.disabled = activePrivate;
+  if (key === downloadKey) return false;
+  downloadKey = key;
+  const hasRows = valid && counts.some(n => n > 0);
+  const details = hasRows ? downloadStates.map(([,label],i) => label+': '+counts[i]).join(' · ') : '';
+  const label = activePrivate ? 'Загрузки недоступны в приватной вкладке'
+    : details ? 'Загрузки: '+details : valid ? 'Загрузки: пока нет' : 'Загрузки';
+  downloadsButton.title = label;
+  downloadsButton.setAttribute('aria-label',label);
+  command.title = activePrivate ? '' : label;
+  command.setAttribute('aria-label',activePrivate ? 'Загрузки' : label);
+  if (hasRows) {
+    command.dataset.summary = 'true';
+    const grid = make('span','download-palette-counts');
+    const names = ['В процессе','Готово','Ошибки','Неясно'];
+    grid.append(...names.map((name,i) => make('span','',name+': '+counts[i])));
+    command.replaceChildren(make('span','download-palette-label','Загрузки'),grid);
+  } else {
+    delete command.dataset.summary;
+    command.textContent = 'Загрузки';
+  }
+  status.textContent = hasRows ? label : '';
+  badge.hidden = !hasRows;
+  if (hasRows) {
+    const [active,done,failed,unclear] = counts;
+    badge.dataset.state = active ? 'active' : failed ? 'failed' : unclear ? 'unclear' : 'done';
+    badge.textContent = active ? active > 9 ? '9+' : String(active) : failed ? '!' : unclear ? '?' : '✓';
+  } else {
+    delete badge.dataset.state;
+    badge.textContent = '';
+  }
+  return true;
 }
 el('ai-open').onclick = () => send('aiToggle');
 el('nav').onsubmit = e => {
@@ -2236,7 +2319,7 @@ let paletteVisible = false, paletteMode = 'tabs', paletteOrigin = null, paletteC
 let paletteTabs = [], paletteChoices = [], paletteHighlight = null;
 const paletteSearch = el('palette-search');
 const privateUnavailableCommands = new Set(['pal-ai','pal-library','pal-downloads','pal-customize']);
-const custTabs = ['ui', 'start', 'clock', 'tools'];
+const custTabs = ['start', 'clock', 'ui', 'tools'];
 function setCustomizeTab(name) {
   for (const t of custTabs) {
     el('cust-tab-' + t)?.setAttribute('aria-pressed', String(t === name));
@@ -2246,6 +2329,23 @@ function setCustomizeTab(name) {
 for (const t of custTabs) {
   if (el('cust-tab-' + t)) el('cust-tab-' + t).onclick = () => setCustomizeTab(t);
 }
+const customizeTabsNode = el('customize-tabs');
+customizeTabsNode.onkeydown = e => {
+  if (!customizeVisible || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const index = custTabs.findIndex(name => el('cust-tab-' + name) === document.activeElement);
+  if (index < 0) return;
+  const columns = window.getComputedStyle(customizeTabsNode).gridTemplateColumns?.split(' ').length || custTabs.length;
+  const offsets = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns};
+  const delta = offsets[e.key];
+  if ((delta === undefined && e.key !== 'Home' && e.key !== 'End') || Math.abs(delta) === custTabs.length) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  const last = custTabs.length-1;
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? last : clamp(index+delta,0,last);
+  const name = custTabs[next];
+  setCustomizeTab(name);
+  el('cust-tab-'+name).focus({preventScroll:true});
+};
 function closeOverlays(restoreFocus = false) {
   if (customizeVisible) send('closeAppearance', {focus:restoreFocus});
   if (paletteVisible) closePalette(restoreFocus);
@@ -2271,8 +2371,9 @@ function appearance(areas) {
   place(panel,areas[1]);
   panel.hidden = false;
   if (!customizeVisible) {
+    closePalette(false);
     el('appearance-status').textContent = '';
-    el('customize-close').focus();
+    el('customize-close').focus({preventScroll:true});
   }
   customizeVisible = true;
 }
@@ -2397,7 +2498,8 @@ function renderPalette(reset = false) {
         (node.id === 'pal-private-tab' && el('newPrivateTab').disabled) ||
         (node.id === 'pal-spaces' && !spaceModel) ||
         (node.id === 'pal-browser-profiles' && !browserProfiles);
-      node.hidden = unavailable || !terms.every(term => paletteFold(node.textContent).includes(term));
+      const searchable = node.id === 'pal-downloads' ? node.textContent+' '+node.title : node.textContent;
+      node.hidden = unavailable || !terms.every(term => paletteFold(searchable).includes(term));
       node.setAttribute('aria-selected','false');
       if (!node.hidden) paletteChoices.push({key:node.id,node});
     }
@@ -2604,7 +2706,7 @@ paletteCommand('pal-browser-profiles',origin => openBrowserProfiles(origin));
 paletteCommand('pal-private-tab',() => send('newPrivateTab'));
 paletteCommand('pal-ai',() => { if (!activePrivate) send('aiToggle'); });
 paletteCommand('pal-library',() => { if (!activePrivate) openLibrary(); });
-paletteCommand('pal-downloads',() => { if (!activePrivate) send('downloads'); });
+paletteCommand('pal-downloads',showDownloads);
 paletteCommand('pal-customize',() => { if (!activePrivate) send('openAppearance'); });
 for (const placement of placements) {
   paletteCommand('pal-place-'+placement,() => sendValue('placement',placement));
@@ -2625,6 +2727,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape' && customizeVisible) {
+    if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     closeOverlays(true);
     return;
@@ -3299,6 +3402,15 @@ function dismissTabMenu(restore = false) {
   menuChoices = [];
   if (restore) restoreGroupFocus(origin);
 }
+function focusTabMenuItem(item) {
+  if (!item) return;
+  item.focus({preventScroll:true});
+  const box = item.getBoundingClientRect?.(), area = tabMenu.getBoundingClientRect?.();
+  if (!box || !area || !tabMenu.clientHeight) return;
+  const top = area.top + (tabMenu.clientTop || 0), bottom = top + tabMenu.clientHeight;
+  if (box.top < top) tabMenu.scrollTop += box.top-top;
+  else if (box.bottom > bottom) tabMenu.scrollTop += box.bottom-bottom;
+}
 function presentTabMenu(target, rect, event, choices) {
   menuTarget = target;
   menuChoices = choices.filter(b => !b.hidden && !b.disabled);
@@ -3312,7 +3424,7 @@ function presentTabMenu(target, rect, event, choices) {
   const top = Math.max(4, Math.min(y, window.innerHeight - tabMenu.offsetHeight - 4));
   tabMenu.setAttribute('style','left:'+left+'px;top:'+top+'px');
   tabMenu.scrollTop = 0;
-  menuChoices[0]?.focus();
+  focusTabMenuItem(menuChoices[0]);
 }
 function showTabMenu(id, event) {
   event.preventDefault();
@@ -3476,7 +3588,7 @@ tabMenu.onkeydown = e => {
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? menuChoices.length-1 :
       i < 0 ? (e.key === 'ArrowUp' ? menuChoices.length-1 : 0) :
       (i + (e.key === 'ArrowUp' ? -1 : 1) + menuChoices.length) % menuChoices.length;
-    menuChoices[next]?.focus();
+    focusTabMenuItem(menuChoices[next]);
   } else if (e.key === 'Escape' || e.key === 'Tab') {
     e.preventDefault();
     e.stopPropagation();
@@ -4173,8 +4285,7 @@ function renderTabs(state) {
     ? 'Изолированные приватные вкладки недоступны на этой платформе' : 'Новая приватная вкладка (⌘⇧N)';
   el('ai-open').disabled = activePrivate;
   el('ai-open').title = activePrivate ? 'ИИ недоступен в приватной вкладке' : 'Боковая панель ИИ';
-  el('downloads').disabled = activePrivate;
-  el('downloads').title = activePrivate ? 'Загрузки недоступны в приватной вкладке' : 'Загрузки';
+  const downloadsChanged = updateDownloads(state.downloadSummary);
   el('library-open').disabled = activePrivate;
   el('library-open').title = activePrivate ? 'Библиотека недоступна в приватной вкладке' : 'Закладки и история';
   const inherited = activePrivate ? 'Новая приватная вкладка' : 'Новая вкладка';
@@ -4195,7 +4306,7 @@ function renderTabs(state) {
   if (oldActive !== activeId) resetBookmarkImport();
   if (paletteVisible && oldActive !== activeId && !document.hasFocus()) closePalette(false);
   updatePaletteTabs(visible,previousPrivate !== activePrivate,
-    reoriented || spacesChanged || profilesChanged || oldPrivateUnavailable !== el('newPrivateTab').disabled);
+    reoriented || spacesChanged || profilesChanged || downloadsChanged || oldPrivateUnavailable !== el('newPrivateTab').disabled);
 }
 
 window.rustleUi = {

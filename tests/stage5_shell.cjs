@@ -80,7 +80,7 @@ function setup() {
   let frame=0;
   const window={ipc:{postMessage:raw=>messages.push(JSON.parse(raw))},innerWidth:680,innerHeight:480,
     addEventListener:(evt,fn)=>windowEvents.set(evt,fn),
-    getComputedStyle(){ return {visibility:'visible'}; },
+    getComputedStyle(n){ return {visibility:'visible',gridTemplateColumns:n?.testGridColumns}; },
     requestAnimationFrame(fn) { frames.set(++frame,fn); return frame; },
     cancelAnimationFrame(id) { frames.delete(id); }
   };
@@ -1593,4 +1593,132 @@ test('Bookmark preview rejects invalid display data and does not survive tab, na
     assert.equal(messages.length,before);
   }
   assert.ok(messages.every(m=>m.action!=='bookmarkImportApply'));
+});
+
+const counts=(active=0,done=0,failed=0,unclear=0)=>({active,done,failed,unclear});
+test('Download summary distinguishes pending, done, failed and unclear without moving focus',()=>{
+  const {ui,by,document,click,messages,last}=setup();
+  const tabs=[paletteTab('1','Public','public.test')];
+  const show=summary=>ui.tabs(snapshot('1',tabs,{downloadSummary:summary}));
+  const btn=by('downloads'), badge=by('download-badge'), status=by('download-status'), address=by('address');
+  address.focus(); address.value='editing';
+  show(counts(3,2,1,4));
+  assert.match(btn.attrs.get('aria-label'),/В процессе: 3.*Готово: 2.*Ошибки: 1.*Результат не подтверждён: 4/);
+  assert.equal(btn.attrs.get('aria-label'),btn.title);
+  assert.equal(badge.dataset.state,'active');
+  assert.equal(badge.textContent,'3');
+  const initial=status.textContent;
+  show(counts(3,2,1,4));
+  assert.equal(status.textContent,initial);
+  for (const [summary,state,glyph] of [[counts(0,2,1,4),'failed','!'],
+    [counts(0,2,0,4),'unclear','?'],[counts(0,2),'done','✓'],[counts(12,2),'active','9+']]) {
+    show(summary);
+    assert.equal(badge.dataset.state,state);
+    assert.equal(badge.textContent,glyph);
+  }
+  assert.equal(document.activeElement,address);
+  assert.equal(address.value,'editing');
+  assert.equal(messages.length,0);
+  click('downloads');
+  assert.deepEqual(last(),{v:1,action:'downloads'});
+});
+test('Download palette summary stays keyboard searchable, clears in private and has one native activation',()=>{
+  const pub=paletteTab('1','Public','public.test'), pvt=paletteTab('2','Private','private.test',{private:true});
+  const {ui,by,click,show,input,key,search,selected,document,messages,last}=paletteFixture([pub,pvt]);
+  show([pub,pvt],'1',{downloadSummary:counts(1,2,0,1)});
+  ui.togglePalette(); click('palette-mode-commands'); input('не подтверждён');
+  assert.equal(selected(),'pal-downloads');
+  assert.match(by('pal-downloads').attrs.get('aria-label'),/Результат не подтверждён: 1/);
+  assert.match(by('pal-downloads').textContent,/Неясно: 1/);
+  show([pub,pvt],'1',{downloadSummary:counts(0,3,1,1)});
+  assert.equal(selected(),'pal-downloads');
+  assert.equal(document.activeElement,search);
+  assert.match(by('pal-downloads').textContent,/Ошибки: 1/);
+  key('Enter');
+  assert.deepEqual(last(),{v:1,action:'downloads'});
+  assert.equal(messages.length,1);
+  show([pub,pvt],'2',{downloadSummary:counts(1,2,3,4),activePrivate:true});
+  assert.equal(by('download-badge').hidden,true);
+  assert.equal(by('download-badge').textContent,'');
+  assert.equal(by('download-status').textContent,'');
+  assert.doesNotMatch(by('downloads').attrs.get('aria-label'),/\d/);
+  by('downloads').onclick(); // stale/forged controls do not open ordinary downloads
+  ui.togglePalette(); click('palette-mode-commands'); click('pal-downloads');
+  assert.equal(by('pal-downloads').hidden,true);
+  assert.equal(by('pal-downloads').textContent,'Загрузки');
+  assert.equal(messages.length,1);
+});
+test('Download summary degrades safely on legacy or malformed counters and does not leak unknown fields',()=>{
+  const {ui,by,click,messages,last}=setup(), rows=[paletteTab('1','Public','public.test')];
+  const run=downloadSummary=>ui.tabs(snapshot('1',rows,{downloadSummary}));
+  run({...counts(1,1),path:'/secret/file',url:'https://test.invalid/object'});
+  assert.doesNotMatch(by('download-status').textContent,/secret|https:/);
+  for (const raw of [undefined,{active:3},counts(-1),counts(3.5),counts('3'),counts(99,2),counts(101)]) {
+    run(raw);
+    assert.equal(by('downloads').attrs.get('aria-label'),'Загрузки');
+    assert.equal(by('download-badge').hidden,true);
+    assert.equal(by('download-status').textContent,'');
+  }
+  run(counts());
+  assert.equal(by('downloads').attrs.get('aria-label'),'Загрузки: пока нет');
+  assert.equal(by('download-badge').hidden,true);
+  run(undefined);
+  click('downloads');
+  assert.deepEqual(last(),{v:1,action:'downloads'});
+  assert.equal(messages.length,1);
+});
+test('Settings arrows follow the category grid, close palette on native open and preserve edits on resize',()=>{
+  const {ui,by,document,events,messages,last}=setup();
+  const areas=[[0,0,920,92],[582,92,338,488]];
+  assert.equal(ui.togglePalette(),true);
+  ui.appearance(areas);
+  assert.equal(by('palette-panel').hidden,true);
+  assert.equal(document.activeElement,by('customize-close'));
+  const categories=by('customize-tabs');
+  by('cust-tab-start').focus();
+  categories.onkeydown(paletteEvent('ArrowRight'));
+  assert.equal(document.activeElement,by('cust-tab-clock'));
+  assert.equal(by('cust-pane-clock').hidden,false);
+  categories.testGridColumns='112px 112px';
+  by('cust-tab-start').focus();
+  categories.onkeydown(paletteEvent('ArrowDown'));
+  assert.equal(document.activeElement,by('cust-tab-ui'));
+  assert.equal(by('cust-pane-ui').hidden,false);
+  categories.onkeydown(paletteEvent('End',{repeat:true}));
+  assert.equal(document.activeElement,by('cust-tab-ui'));
+  categories.onkeydown(paletteEvent('End'));
+  assert.equal(document.activeElement,by('cust-tab-tools'));
+  assert.equal(by('cust-pane-tools').hidden,false);
+  const input=by('sp-tile-title');
+  input.value='Not applied';
+  input.focus();
+  ui.appearance([[0,0,760,92],[496,92,264,440]]);
+  events.get('keydown')(paletteEvent('Escape',{isComposing:true}));
+  assert.equal(document.activeElement,input);
+  assert.equal(input.value,'Not applied');
+  assert.equal(messages.length,0);
+  events.get('keydown')(paletteEvent('Escape'));
+  assert.deepEqual(last(),{v:1,action:'closeAppearance',focus:true});
+});
+test('Long tab context menu scrolls in its own view and no unsupported mute action appears',()=>{
+  const {ui,by,document,messages}=setup();
+  const rows=[gt('1',undefined,{muted:false}),gt('2',undefined,{muted:true}),gt('3')];
+  ui.tabs(snapshot('1',rows,{tabGroups:[record('12'),record('13')]}));
+  const first=tabsOf(by('tabstrip'))[0], menu=by('tab-menu');
+  first.getBoundingClientRect=()=>({left:18,bottom:52});
+  menu.getBoundingClientRect=()=>({top:10,bottom:82});
+  menu.clientHeight=72;
+  const destinations=by('tab-group-options');
+  first.oncontextmenu(actionKey());
+  const target=destinations.children.at(-1);
+  target.getBoundingClientRect=()=>({top:134,bottom:166});
+  menu.onkeydown(paletteEvent('End'));
+  assert.equal(document.activeElement,target);
+  assert.equal(menu.scrollTop,84);
+  menu.onkeydown(paletteEvent('Escape'));
+  assert.equal(document.activeElement,first.children[0]);
+  assert.equal(menu.hidden,true);
+  assert.equal(messages.length,0);
+  assert.equal(by('tab-menu-mute'),undefined);
+  assert.doesNotMatch(html,/setTabMuted/);
 });
