@@ -72,13 +72,14 @@ pacman -U --noconfirm "${packages[0]}"
 installed=1
 cli_rc=0
 "${qa_builder[@]}" bash -euo pipefail <<'CLI' || cli_rc=$?
-cd "$RUSTLE_QA_PACKAGE_PARENT/empty"
+cd "$RUSTLE_QA_PACKAGE_PARENT/empty" || exit 1
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
 export HOME="$RUSTLE_QA_PACKAGE_PARENT/home" XDG_DATA_HOME="$RUSTLE_QA_PACKAGE_PARENT/data"
 export XDG_CONFIG_HOME="$RUSTLE_QA_PACKAGE_PARENT/config" XDG_STATE_HOME="$RUSTLE_QA_PACKAGE_PARENT/state"
 export XDG_CACHE_HOME="$RUSTLE_QA_PACKAGE_PARENT/cache"
-[[ $(pacman -Qoq /usr/bin/rustle) == rustle ]]
-[[ $(/usr/bin/rustle --version) == 'Rustle 0.1.0' ]]
+owner=$(pacman -Qoq /usr/bin/rustle) || exit 1
+version=$(/usr/bin/rustle --version) || exit 1
+[[ $owner == rustle && $version == 'Rustle 0.1.0' ]] || exit 1
 echo 'PASS installed CLI: exact pacman owner and version from empty cwd without a display'
 CLI
 gui_rc=0
@@ -96,13 +97,16 @@ elif ! "${builder[@]}" bwrap --unshare-user --unshare-pid --ro-bind / / -- /usr/
 else
   weston_rc=0 daily_rc=0
   "${qa_builder[@]}" bash -euo pipefail <<'WESTON' || weston_rc=$?
-cd /tmp/rustle-ci
-tests/linux/weston-smoke.sh /usr/bin/rustle target/debug/rustle "$(cat "$HOME/gtk-test-exe")"
-cd "$RUSTLE_QA_PACKAGE_PARENT"
-sha256sum qa-release-installed/browser.sqlite3 > browser.sha256
+cd /tmp/rustle-ci || exit 1
+gtk_test=$(cat "$HOME/gtk-test-exe") || exit 1
+tests/linux/weston-smoke.sh /usr/bin/rustle target/debug/rustle "$gtk_test" || exit $?
+cd "$RUSTLE_QA_PACKAGE_PARENT" || exit 1
+# Do not leave a hash file that purports to have checked an absent database.
+profile=$(sha256sum qa-release-installed/browser.sqlite3) || exit 1
+printf '%s\n' "$profile" > browser.sha256
 WESTON
   "${qa_builder[@]}" bash -euo pipefail <<'SWAY' || daily_rc=$?
-cd /tmp/rustle-ci
+cd /tmp/rustle-ci || exit 1
 RUSTLE_QA_SCREENSHOT="$RUSTLE_QA_PACKAGE_PARENT/fixture.png" python3 tests/linux/wayland-daily.py /usr/bin/rustle
 SWAY
   if (( weston_rc )); then echo "FAIL Weston native GUI (exit $weston_rc)" >&2; gui_rc=1; fi
