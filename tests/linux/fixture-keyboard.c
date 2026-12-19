@@ -42,8 +42,24 @@ int main(void) {
     struct zwp_virtual_keyboard_v1 *keyboard =
         zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(manager, seat);
     struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    struct xkb_rule_names names = {.layout = "us,ru"};
-    struct xkb_keymap *map = xkb_keymap_new_from_names(ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    // One deterministic layout for the mixed-script fixture. Headless Sway
+    // controls its own layout group. Reserve six unused physical keys on the
+    // US map to send actual Cyrillic keysyms without switching groups.
+    const char *layout =
+        "xkb_keymap {"
+        " xkb_keycodes { include \"evdev+aliases(qwerty)\" };"
+        " xkb_types { include \"complete\" };"
+        " xkb_compatibility { include \"complete\" };"
+        " xkb_symbols { include \"pc+us\""
+        " replace key <AD06> { [ Cyrillic_pe, Cyrillic_PE ] };"
+        " replace key <AD08> { [ Cyrillic_er, Cyrillic_ER ] };"
+        " replace key <AC07> { [ Cyrillic_i, Cyrillic_I ] };"
+        " replace key <AC08> { [ Cyrillic_ve, Cyrillic_VE ] };"
+        " replace key <AB07> { [ Cyrillic_ie, Cyrillic_IE ] };"
+        " replace key <AB05> { [ Cyrillic_te, Cyrillic_TE ] };"
+        " }; };";
+    struct xkb_keymap *map = xkb_keymap_new_from_string(ctx, layout, XKB_KEYMAP_FORMAT_TEXT_V1,
+                                                         XKB_KEYMAP_COMPILE_NO_FLAGS);
     if (!map) return 4;
     char *text = xkb_keymap_get_as_string(map, XKB_KEYMAP_FORMAT_TEXT_V1);
     int fd = memfd_create("rustle-qa", MFD_CLOEXEC);
@@ -55,15 +71,15 @@ int main(void) {
     if (wl_display_roundtrip(display) < 0) return 6;
     puts("ready");
     fflush(stdout);
-    unsigned code, mods, group;
-    while (scanf("%u %u %u", &code, &mods, &group) == 3) {
-        if (group > 1 || code > 127 || (mods & ~5u)) return 7;
-        zwp_virtual_keyboard_v1_modifiers(keyboard, mods, 0, 0, group);
+    unsigned code, mods;
+    while (scanf("%u %u", &code, &mods) == 2) {
+        if (code > 127 || (mods & ~5u)) return 7;
+        zwp_virtual_keyboard_v1_modifiers(keyboard, mods, 0, 0, 0);
         zwp_virtual_keyboard_v1_key(keyboard, now_ms(), code, WL_KEYBOARD_KEY_STATE_PRESSED);
         if (wl_display_roundtrip(display) < 0) return 8;
         usleep(20000);
         zwp_virtual_keyboard_v1_key(keyboard, now_ms(), code, WL_KEYBOARD_KEY_STATE_RELEASED);
-        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, group);
+        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
         if (wl_display_roundtrip(display) < 0) return 9;
         puts("ok");
         fflush(stdout);

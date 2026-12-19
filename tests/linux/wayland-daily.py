@@ -118,12 +118,12 @@ def exercise(executable):
                  ':': 39, '!': 2, **dict(zip('1234567890', range(2, 12))),
                  **dict(zip('qwertyuiop', range(16, 26))), **dict(zip('asdfghjkl', range(30, 39))),
                  **dict(zip('zxcvbnm', range(44, 51)))}
-        russian = dict(zip('привет', 'ghbdtn'))
+        russian = dict(zip('привет', 'yijkmb'))
         def key(k, ctrl=False, shift=False):
             char = k.lower() if len(k) == 1 else k
             code = codes[russian.get(char, char)]
             mods = (4 if ctrl else 0) | int(shift or k != char or k in (':', '!'))
-            keyboard.stdin.write(f'{code} {mods} {int(char in russian)}\n'.encode())
+            keyboard.stdin.write(f'{code} {mods}\n'.encode())
             keyboard.stdin.flush()
             ack(b'ok')
             time.sleep(.08 if ctrl or len(k) > 1 else .015)
@@ -212,13 +212,17 @@ def exercise(executable):
             print('PASS Sway Ctrl+L and document GET', flush=True)
             page('first')
             print('PASS Sway content focus', flush=True)
-            type_text('Привет, Rustle!')
+            type_text('Привет')
+            until(lambda: count('initial') or count('unexpected'), 'first trusted text input')
+            until(lambda: count('russian'), 'exact Cyrillic word')
+            type_text(', Rustle!')
             until(lambda: count('typed'), 'trusted Cyrillic entry')
             ctrl('a')
             ctrl('c')
             key('Tab')
             ctrl('v')
             until(lambda: count('pasted'), 'native copy/paste and DOM contents')
+            print('PASS exact Cyrillic, mixed text and clipboard', flush=True)
             screenshot(app)
             ctrl('t')
             time.sleep(.5)

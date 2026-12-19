@@ -41,7 +41,7 @@ run_gui() {
   grep '^PASS ' "$t/result" || :
   if (( rc )) || ! grep -Fq "$required" "$t/result"; then
     # The fixture has no real users, but raw GTK/DBus logs can still include paths.
-    grep -Ei 'smoke timeout|smoke timed out|sandbox|bwrap|unknown option|error.*display|timed out:|fixture assertion:|panicked at|GTK fixture child failed|adblock fixture timeout' "$t/result" | sed -E 's#/[^ ]{2,}#<path>#g' | head -12 >&2 || :
+    grep -Ei 'smoke timeout|smoke timed out|sandbox|bwrap|unknown option|error.*display|timed out:|fixture assertion:|panicked at|GTK fixture child failed|missing GTK debug binary|build the debug rustle|adblock fixture timeout' "$t/result" | sed -E 's#/[^ ]{2,}#<path>#g' | head -12 >&2 || :
     echo "FAIL $label (exit $rc, required marker: $required)" >&2; return 1
   fi
 }
@@ -57,14 +57,16 @@ for marker in 'PASS release state:' 'PASS round=0 ' 'PASS round=1 '; do grep -Fq
 [[ -f "$qa/browser.sqlite3" ]]
 echo 'PASS release outside checkout on a dedicated Wayland socket, no X11 display'
 [[ -n $debug ]] || exit 0
+failed=0
 if [[ -n $gtk_test ]]; then
-  run_gui 'GTK Split native' 90 '1 passed;' "$gtk_test" gtk_split_children_stay_live --ignored --test-threads=1 --nocapture
-  grep -Fq 'PASS GTK actual allocations:' "$t/result"
-  grep -Fq 'PASS GTK private native ephemeral readback' "$t/result"
+  export RUSTLE_GTK_TEST_BINARY="$debug"
+  run_gui 'GTK Split native' 90 '1 passed;' "$gtk_test" gtk_split_children_stay_live --ignored --test-threads=1 --nocapture || failed=1
+  grep -Fq 'PASS GTK actual allocations:' "$t/result" || failed=1
+  grep -Fq 'PASS GTK private native ephemeral readback' "$t/result" || failed=1
 fi
 export RUSTLE_STATE_KEY="qa-wayland-$$-$RANDOM"
 for place in top bottom left right; do
-  run_gui "debug $place" 100 'PASS reload restores the start page' "$debug" --smoke "$place"
+  run_gui "debug $place" 100 'PASS reload restores the start page' "$debug" --smoke "$place" || failed=1
 done
 fixture() {
   python3 -u "$root/tests/stage${1}_fixture.py" --port 0 > "$t/fixture" 2>&1 &
@@ -74,7 +76,7 @@ fixture() {
   [[ $origin =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
 }
 fixture 2
-run_gui 'debug navigation' 150 'PASS navigation smoke:' "$debug" --navigation-smoke "$origin"
+run_gui 'debug navigation' 150 'PASS navigation smoke:' "$debug" --navigation-smoke "$origin" || failed=1
 kill "$fixture_pid"; wait "$fixture_pid" || :; unset fixture_pid
 fixture 3
 # Replay validates its own QA prefix and an unused, short-timeout state.
@@ -85,7 +87,7 @@ mkdir -m 700 -- "$state"
 printf '%s\n' '{"inactivity_seconds":2,"placement":"top"}' > "$state/config.json"
 for phase in write restore; do
   case $phase in write) marker='persisted the normal-tab reorder and active choice';; restore) marker='reordered page loads when selected after restart';; esac
-  run_gui "debug session $phase" 180 "$marker" "$debug" --tabs-smoke "$origin" "$phase"
+  run_gui "debug session $phase" 180 "$marker" "$debug" --tabs-smoke "$origin" "$phase" || failed=1
 done
 kill "$fixture_pid"; wait "$fixture_pid" || :; unset fixture_pid
 fixture 35
@@ -95,5 +97,6 @@ for phase in write restore; do
     write) marker='GTK: redirect back to allowed host bypasses filtering';;
     restore) marker='GTK relaunch: localhost filters both resources and selector';;
   esac
-  run_gui "debug Shield $phase" 210 "$marker" "$debug" --adblock-smoke "$origin" "$phase"
+  run_gui "debug Shield $phase" 210 "$marker" "$debug" --adblock-smoke "$origin" "$phase" || failed=1
 done
+exit "$failed"

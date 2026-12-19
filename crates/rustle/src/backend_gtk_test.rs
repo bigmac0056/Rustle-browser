@@ -151,7 +151,15 @@ fn navigate(v: &WryView, url: &str) {
 #[ignore = "requires dedicated Linux display, WebKit sandbox and isolated HOME/XDG directories"]
 fn gtk_split_children_stay_live() {
     let exe = std::env::current_exe().unwrap();
-    let debug = exe.parent().unwrap().parent().unwrap().join("rustle");
+    // Cargo's build directory layout varies by toolchain. The Weston
+    // driver already resolved the matching binary before changing HOME.
+    let debug = std::env::var_os("RUSTLE_GTK_TEST_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| exe.parent().unwrap().parent().unwrap().join("rustle"));
+    assert!(
+        debug.is_absolute() && debug.is_file(),
+        "missing GTK debug binary"
+    );
     let status = std::process::Command::new(debug)
         .arg("--gtk-split-fixture")
         .env("RUSTLE_STATE_KEY", format!("qa-gtk-{}", std::process::id()))

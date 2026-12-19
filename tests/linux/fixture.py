@@ -25,11 +25,18 @@ function read() {
 }
 const report = label => fetch('/proof/' + label, {method:'POST',body:''}).catch(() => {});
 document.addEventListener('keydown', e => {
-  if (e.isTrusted && e.key === 'F8') report(location.pathname === '/second' ? 'second' : 'first');
+  if (!e.isTrusted || e.key !== 'F8') return;
+  const field = document.querySelector('#a');
+  if (field && document.activeElement !== field) field.focus();
+  if (!field || document.activeElement === field) report(location.pathname === '/second' ? 'second' : 'first');
 });
 const text = 'Привет, Rustle!';
 document.querySelector('#a')?.addEventListener('input', e => {
-  if(e.isTrusted && e.target.value === text) report('typed');
+  if (!e.isTrusted) return;
+  const value = e.target.value;
+  if (value.length === 1) report(value === text[0] ? 'initial' : 'unexpected');
+  if (value === 'Привет') report('russian');
+  if (value === text) report('typed');
 });
 let clipboardMatched = false;
 document.querySelector('#b')?.addEventListener('paste', e => {
@@ -44,14 +51,14 @@ if (document.querySelector('#store')) { document.querySelector('#store').onclick
 read(); }""".encode()
 VIDEO = Path(__file__).with_name('silent-vp8.webm').read_bytes()
 PAGES = {'/': ('text/html; charset=utf-8', PAGE), '/second': ('text/html; charset=utf-8', SECOND),
-         '/qa.js': ('application/javascript', JS), '/fixture.txt': ('text/plain', b'Rustle synthetic download\n'),
+         '/qa.js': ('application/javascript; charset=utf-8', JS), '/fixture.txt': ('text/plain', b'Rustle synthetic download\n'),
          '/silent.webm': ('video/webm', VIDEO)}
 
 
 class Fixture(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(('127.0.0.1', 0), Handler)
-        self.events = dict.fromkeys(('first', 'second', 'typed', 'pasted'), 0)
+        self.events = dict.fromkeys(('first', 'second', 'initial', 'unexpected', 'russian', 'typed', 'pasted'), 0)
         self.page_gets = dict.fromkeys(('/', '/second'), 0)
         self.lock = Lock()
 
