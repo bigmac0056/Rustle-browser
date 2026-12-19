@@ -1514,7 +1514,7 @@ impl App {
                     continue;
                 }
                 if reload && !t.busy && v.url().as_deref().is_ok_and(|url| url == ABOUT) {
-                    v.web.load_html(start_html(
+                    v.load_local_html(start_html(
                         &self.start_html,
                         &self.config,
                         &self.dir,
@@ -2329,7 +2329,7 @@ impl App {
                     self.tabs[self.current()].files.borrow_mut().grant(&u);
                 }
                 if current == ABOUT && self.tabs[i].url() == ABOUT {
-                    self.content().web.load_html(start_html(
+                    self.content().load_local_html(start_html(
                         &self.start_html,
                         &self.config,
                         &self.dir,

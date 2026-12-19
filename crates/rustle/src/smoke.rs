@@ -15,7 +15,6 @@ pub struct Smoke {
     round: u8,
     matches: [bool; 2],
     original: String,
-    probed: bool,
 }
 
 impl Smoke {
@@ -32,7 +31,6 @@ impl Smoke {
             round: 0,
             matches: [false; 2],
             original: String::new(),
-            probed: false,
         }
     }
 
@@ -40,12 +38,6 @@ impl Smoke {
         let l = app.layout();
         match message {
             Message::Tick => {
-                if !self.probed && !app.shell_ready && self.start.elapsed() > Duration::from_secs(4)
-                {
-                    self.probed = true;
-                    app.shell.evaluate_script_with_callback("[document.readyState,location.protocol,document.scripts.length,typeof window.ipc,typeof window.rustleUi,document.body?.childElementCount]", |s| eprintln!("Shell diagnostic {s}"))?;
-                    app.content().evaluate_script_with_callback("[document.readyState,location.protocol,document.scripts.length,document.body?.childElementCount]", |s| eprintln!("Start diagnostic {s}"))?;
-                }
                 if self.start.elapsed() > Duration::from_secs(20) {
                     return Err(format!(
                         "smoke timeout: round={}, shell ready={}, seen={:?}",

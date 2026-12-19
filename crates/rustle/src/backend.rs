@@ -248,7 +248,51 @@ impl ViewOwner {
     }
 }
 
+// WebView2 reports NavigateToString as a data URL in NavigationStarting,
+// then exposes about:blank to the page. Only accept our exact pending document.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default, Clone)]
+struct PendingHtml(Rc<RefCell<Option<String>>>);
+
+#[cfg(any(target_os = "windows", test))]
+impl PendingHtml {
+    fn expect(&self, html: &str) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        self.0.replace(Some(STANDARD.encode(html)));
+    }
+
+    fn accept(&self, url: &str) -> bool {
+        let Some(payload) = url.strip_prefix("data:text/html;charset=utf-8;base64,") else {
+            return false;
+        };
+        self.0.take().is_some_and(|expected| payload == expected)
+    }
+}
+
+#[test]
+fn embedded_document_is_exact_and_single_use() {
+    let gate = PendingHtml::default();
+    let url = "data:text/html;charset=utf-8;base64,YWJj";
+    assert!(!gate.accept(url));
+    gate.expect("abc");
+    assert!(!gate.accept("data:text/html;charset=utf-8;base64,YWJk"));
+    gate.expect("abc");
+    assert!(!gate.accept("data:text/html,YWJj"));
+    assert!(gate.accept(url));
+    assert!(!gate.accept(url));
+}
+
+impl WryView {
+    pub fn load_local_html(&self, html: &str) -> wry::Result<()> {
+        #[cfg(target_os = "windows")]
+        self.pending_html.expect(html);
+        self.web.load_html(html)
+    }
+}
+
 pub struct WryView {
+    #[cfg(target_os = "windows")]
+    pending_html: PendingHtml,
     owner: Option<Rc<ViewOwner>>,
     pub(crate) guard: crate::agent_guard::Guard,
     pub(crate) boundary: Rc<RefCell<ActionBoundary>>,
@@ -327,28 +371,27 @@ impl BrowserEngine for WryEngine<'_> {
             })
         });
         let boundary = Rc::new(RefCell::new(ActionBoundary::default()));
+        #[cfg(target_os = "windows")]
+        let pending_html = PendingHtml::default();
+        #[cfg(target_os = "windows")]
+        let navigation_html = pending_html.clone();
         let builder = match surface {
             Surface::Shell | Surface::Ai => {
                 let p = self.proxy.clone();
                 let ai = surface == Surface::Ai;
+                let html = if ai {
+                    include_str!("../assets/ai.html").to_owned()
+                } else {
+                    shell_html()
+                };
+                #[cfg(target_os = "windows")]
+                pending_html.expect(&html);
                 builder
-                    .with_html(if ai {
-                        include_str!("../assets/ai.html").to_owned()
-                    } else {
-                        shell_html()
-                    })
-                    .with_navigation_handler(|u| {
+                    .with_html(html)
+                    .with_navigation_handler(move |u| {
                         #[cfg(target_os = "windows")]
-                        if std::env::args_os().any(|arg| arg == "--release-smoke") {
-                            eprintln!(
-                                "Shell navigation len={} scheme={} blank={} mime={:?}",
-                                u.len(),
-                                u.split(':').next().unwrap_or_default().len(),
-                                u == "about:blank",
-                                u.strip_prefix("data:")
-                                    .and_then(|s| s.split_once(','))
-                                    .map(|(mime, _)| mime.chars().take(60).collect::<String>())
-                            );
+                        if navigation_html.accept(&u) {
+                            return true;
                         }
                         u == "about:blank"
                     })
@@ -403,6 +446,8 @@ impl BrowserEngine for WryEngine<'_> {
                 let pd = self.proxy.clone();
                 let pe = self.proxy.clone();
                 let builder = if let Some(html) = self.start_html {
+                    #[cfg(target_os = "windows")]
+                    pending_html.expect(html);
                     builder.with_html(html)
                 } else {
                     builder
@@ -430,6 +475,8 @@ impl BrowserEngine for WryEngine<'_> {
                 builder
                     .with_navigation_handler(move |url| match &memory_url {
                         Some(pinned) => &url == pinned || url == "about:blank",
+                        #[cfg(target_os = "windows")]
+                        None if navigation_html.accept(&url) => true,
                         None if url.starts_with("rustle:search/") => {
                             // No IPC or arbitrary payload. A child that has left the local
                             // document can never request a profile update via this route.
@@ -561,6 +608,8 @@ impl BrowserEngine for WryEngine<'_> {
             .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
         }
         Ok(WryView {
+            #[cfg(target_os = "windows")]
+            pending_html,
             owner,
             web: webview,
             boundary,
