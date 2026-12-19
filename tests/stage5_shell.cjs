@@ -2191,3 +2191,32 @@ test('recent queries use only recognized search visits and preserve opaque histo
   list.children[0].children[0].click();
   assert.deepEqual(messages.at(-2),{v:1,action:'libraryOpen',kind:'history',id:'1-2'});
 });
+
+test('first address click selects all, a second click and a drag keep the selection',()=>{
+  const {by,document}=setup(),target=by('address');
+  let selected=0;
+  target.select=()=>selected++;
+  for(const [active,x] of [[null,5],[target,5],[null,32]]) {
+    document.activeElement=active;
+    target.onmousedown({button:0,target,clientX:5});
+    document.activeElement=target;
+    target.onclick({target,clientX:x,detail:1});
+  }
+  assert.equal(selected,1);
+});
+test('manager and system popup keep toolbar, reject stale choice and use selected tab',()=>{
+  const {ui,by,click,last}=setup();
+  ui.tabs(snapshot('1',[{id:'1',title:'A',canPin:true},{id:'2',title:'B',canPin:true}],{nativePopup:true,managerEnabled:true}));
+  click('library-open');assert.deepEqual(last(),{v:1,action:'manager',value:'bookmarks'});
+  ui.library({...state('bookmarks',[]),managed:true,folders:['QA']});
+  assert.notEqual(by('chrome').hidden,true);
+  assert.equal(by('library').hidden,false);
+  click('toggle-bar');assert.equal(last().action,'toggleBar');
+  click('library-history');assert.deepEqual(last(),{v:1,action:'manager',value:'history'});
+  const tab=by('tabstrip').children[1];
+  tab.getBoundingClientRect=()=>({left:0,bottom:32});
+  tab.oncontextmenu({isTrusted:true,preventDefault(){}});
+  const popup=last();assert.equal(popup.action,'tabPopup');
+  ui.tabChoice(popup.serial-1,0);assert.equal(last(),popup);
+  ui.tabChoice(popup.serial,0);assert.deepEqual(last(),{v:1,action:'setTabPinned',id:'2',pinned:true});
+});

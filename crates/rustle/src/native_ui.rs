@@ -12,6 +12,7 @@ use tao::{event_loop::EventLoopBuilder, window::Window};
 pub enum Action {
     History,
     Bookmarks,
+    AddBookmark,
     Profiles,
     FocusAddress,
     TabPalette,
@@ -83,6 +84,72 @@ pub fn palette_window_active(window: &Window) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    static RECENT: std::cell::RefCell<Option<RecentMenu>> = const {std::cell::RefCell::new(None)};
+    static FULLSCREEN_ITEM: std::cell::RefCell<Option<PredefinedMenuItem>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(target_os = "macos")]
+pub fn refresh_fullscreen(window: &Window) {
+    if window.is_focused() {
+        FULLSCREEN_ITEM.with(|slot| {
+            if let Some(item) = slot.borrow().as_ref() {
+                item.set_text(if window.fullscreen().is_some() {
+                    "Выйти из полноэкранного режима"
+                } else {
+                    "Во весь экран"
+                });
+            }
+        });
+    }
+}
+#[cfg(target_os = "macos")]
+struct RecentMenu {
+    section: Submenu,
+    owner: Option<u64>,
+    rows: Vec<(String, String)>,
+}
+#[cfg(target_os = "macos")]
+pub fn recent_pages(owner: u64, visits: Vec<crate::storage::HistoryVisit>) {
+    if mac_menu_owner() != Some(owner) {
+        return;
+    }
+    RECENT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(menu) = slot.as_mut() else { return };
+        while !menu.rows.is_empty() {
+            menu.section.remove_at(0);
+            menu.rows.pop();
+        }
+        menu.owner = Some(owner);
+        for visit in visits {
+            if menu.rows.iter().any(|(_, url)| *url == visit.url) {
+                continue;
+            }
+            let caption = label(&visit.title);
+            let host = url::Url::parse(&visit.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            let text = if caption.trim().is_empty() || caption.starts_with("http") {
+                host
+            } else {
+                format!(
+                    "{}  ·  {host}",
+                    caption.chars().take(44).collect::<String>()
+                )
+            };
+            let item = MenuItem::new(text, true, None);
+            if menu.section.insert(&item, menu.rows.len()).is_ok() {
+                menu.rows.push((item.id().0.clone(), visit.url));
+            }
+            if menu.rows.len() == 8 {
+                break;
+            }
+        }
+    });
+}
+
 pub struct ProcessMenu {
     #[cfg(target_os = "macos")]
     _menu: Menu,
@@ -99,7 +166,13 @@ pub struct NativeUi {
 
 fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
     match action {
-        Action::History => ("history", "Показать историю", CMD_OR_CTRL, Code::KeyY),
+        Action::History => ("history", "Открыть всю историю", CMD_OR_CTRL, Code::KeyY),
+        Action::AddBookmark => (
+            "addBookmark",
+            "Добавить страницу в закладки",
+            CMD_OR_CTRL,
+            Code::KeyD,
+        ),
         Action::Bookmarks => (
             "bookmarks",
             "Показать закладки",
@@ -173,6 +246,7 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
 
 const ACTIONS: &[Action] = &[
     Action::History,
+    Action::AddBookmark,
     Action::Bookmarks,
     Action::Profiles,
     Action::NewWindow,
@@ -229,7 +303,7 @@ fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
             | Action::CloseTab
             | Action::Downloads => &file,
             Action::History | Action::ReopenTab | Action::Back | Action::Forward => &history,
-            Action::Bookmarks => &bookmarks,
+            Action::Bookmarks | Action::AddBookmark => &bookmarks,
             Action::Profiles => &profiles,
             Action::TabPalette | Action::FocusAddress => &tabs,
             Action::Find => &edit,
@@ -247,7 +321,17 @@ fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
     menu.append_items(&[&file, &edit, &view, &history, &bookmarks, &profiles, &tabs])?;
     #[cfg(target_os = "macos")]
     {
-        view.append(&PredefinedMenuItem::fullscreen(Some("Во весь экран")))?;
+        history.insert(&PredefinedMenuItem::separator(), 0)?;
+        RECENT.with(|slot| {
+            *slot.borrow_mut() = Some(RecentMenu {
+                section: history.clone(),
+                owner: None,
+                rows: vec![],
+            })
+        });
+        let item = PredefinedMenuItem::fullscreen(Some("Во весь экран"));
+        view.append(&item)?;
+        FULLSCREEN_ITEM.with(|slot| *slot.borrow_mut() = Some(item));
         let windows = Submenu::new("Окно", true);
         windows.append_items(&[
             &PredefinedMenuItem::minimize(Some("Свернуть")),
@@ -313,12 +397,31 @@ impl ProcessMenu {
         };
         MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             #[cfg(target_os = "macos")]
+            if let Some(n) = event.id.0.strip_prefix("tabChoice-") {
+                CHOICE.set(n.parse().ok());
+                return;
+            }
+            #[cfg(target_os = "macos")]
             if event.id.0 == "rustleQuit" {
                 proxy.quit();
                 return;
             }
             #[cfg(target_os = "macos")]
             let owner_and_action = mac_menu_owner().map(|owner| (owner, event.id.0.as_str()));
+            #[cfg(target_os = "macos")]
+            if let Some((owner, id)) = owner_and_action
+                && let Some(url) = RECENT.with(|slot| {
+                    let slot = slot.borrow();
+                    let menu = slot.as_ref().filter(|m| m.owner == Some(owner))?;
+                    menu.rows
+                        .iter()
+                        .find(|(key, _)| key == id)
+                        .map(|(_, url)| url.clone())
+                })
+            {
+                let _ = proxy.for_window(owner).send_event(Message::RecentPage(url));
+                return;
+            }
             #[cfg(not(target_os = "macos"))]
             let owner_and_action = event
                 .id
@@ -556,4 +659,28 @@ mod tests {
             assert!(shortcuts.insert((mods, key)));
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static CHOICE: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)};
+}
+#[cfg(target_os = "macos")]
+pub fn tab_popup(window: &Window, labels: &[serde_json::Value]) -> crate::AppResult<Option<usize>> {
+    use tao::platform::macos::WindowExtMacOS;
+    let popup = Menu::new();
+    for (index, text) in labels.iter().take(160).enumerate() {
+        popup.append(&MenuItem::with_id(
+            format!("tabChoice-{index}"),
+            label(text.as_str().unwrap_or("")),
+            true,
+            None,
+        ))?;
+    }
+    CHOICE.set(None);
+    // SAFETY: the event loop owns this live NSView throughout synchronous menu tracking.
+    unsafe {
+        popup.show_context_menu_for_nsview(window.ns_view().cast(), None);
+    }
+    Ok(CHOICE.take())
 }

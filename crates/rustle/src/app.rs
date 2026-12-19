@@ -65,7 +65,7 @@ pub(crate) struct ProfileRuntime {
     blocker: OnceCell<Rc<RefCell<Blocker>>>,
     #[cfg(target_os = "macos")]
     normal_webstore: OnceCell<backend::NormalWebStore>,
-    changed: std::cell::Cell<[u64; 5]>,
+    changed: std::cell::Cell<[u64; 6]>,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +75,7 @@ enum ProfileChange {
     Blocker = 2,
     Ai = 3,
     Wallpaper = 4,
+    Bookmarks = 5,
 }
 
 impl ProfileRuntime {
@@ -212,7 +213,7 @@ pub struct App {
     catalog: Option<Rc<RefCell<Catalog>>>,
     session_id: i64,
     profile: Rc<ProfileRuntime>,
-    profile_revision: [u64; 5],
+    profile_revision: [u64; 6],
     appearance: bool,
     menu: NativeUi,
     ai_view: Option<WryView>,
@@ -751,8 +752,14 @@ impl App {
             .window
             .inner_size()
             .to_logical::<f64>(self.window.scale_factor());
-        TabLayout::new(s.width, s.height, self.config.placement)
-            .with_library(self.config.placement, self.library.visible.is_some())
+        let mut l = TabLayout::new(s.width, s.height, self.config.placement);
+        if !self.library.bar.is_empty() && !self.in_private() {
+            l = l.with_bookmark_bar(self.config.placement);
+        }
+        l.with_library(
+            self.config.placement,
+            self.library.visible.is_some() && !self.library.managed,
+        )
     }
     fn set_appearance(&mut self, open: bool) -> AppResult<()> {
         if self.appearance == open || (open && self.in_private()) {
@@ -766,6 +773,9 @@ impl App {
             self.shell_js("window.rustleUi?.appearance(null)")?;
         }
         self.resize()?;
+        if !open && self.tabs[self.current()].manager.is_some() {
+            self.library_rows()?;
+        }
         if open && self.accept_focus {
             self.shell.focus()?;
         }
@@ -783,6 +793,7 @@ impl App {
             let fullscreen = self.window.fullscreen().is_some();
             if self.fullscreen != fullscreen {
                 self.fullscreen = fullscreen;
+                crate::native_ui::refresh_fullscreen(&self.window);
                 self.tabs_ui()?;
             }
         }
@@ -791,7 +802,17 @@ impl App {
     pub fn resize(&self) -> AppResult<()> {
         let l = self.layout();
         let (mut page, mut side) = l.with_sidebar(self.ai.open && !self.appearance);
+        let manager = self.tabs[self.current()].manager.is_some() && !self.appearance;
         let mut shell = l.shell;
+        if manager {
+            shell = l.appearance().0;
+            let rect = |b: rustle_core::Bounds| [b.x, b.y, b.width, b.height];
+            self.shell_js(&format!(
+                "window.rustleUi?.managerBounds?.({})",
+                json!([rect(l.shell), rect(l.content)])
+            ))?;
+            side.width = 0.;
+        }
         let split = self.split_layout_for(l);
         if self.appearance {
             let (expanded, content, drawer) = l.appearance();
@@ -853,7 +874,7 @@ impl App {
                         && (cfg!(target_os = "macos") || !waiting || behind.is_some());
                     (self.tab_visible(t) && (active || backdrop)).then_some(page)
                 };
-                let target = target.filter(|area| area.has_area());
+                let target = target.filter(|area| !manager && area.has_area());
                 if let Some(bounds) = target {
                     v.set_bounds(bounds)?;
                     #[cfg(target_os = "macos")]
@@ -924,6 +945,12 @@ impl App {
         let site = changed(ProfileChange::Site);
         let mut blocker = changed(ProfileChange::Blocker);
         let ai = changed(ProfileChange::Ai);
+        if changed(ProfileChange::Bookmarks) {
+            self.refresh_bar()?;
+            if self.library.managed {
+                self.library_rows()?;
+            }
+        }
         let mut update_tabs = false;
 
         if config || wallpaper {
@@ -1213,6 +1240,21 @@ impl App {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn refresh_history_menu(&self) {
+        if !self.window.is_focused() {
+            return;
+        }
+        let visits = if self.in_private() {
+            vec![]
+        } else {
+            self.store
+                .as_ref()
+                .and_then(|db| db.list_history(20).ok())
+                .unwrap_or_default()
+        };
+        crate::native_ui::recent_pages(self.proxy.instance(), visits);
+    }
     fn tabs_ui(&self) -> AppResult<()> {
         let current = &self.tabs[self.current()];
         let site=current.prefs_host.as_ref().filter(|_|!current.private).map(|domain|json!({"host":domain,"zoom":f64::from(current.prefs.zoom_percent)/100.,"keepLoaded":current.prefs.keep_loaded}));
@@ -1279,7 +1321,7 @@ impl App {
             "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
             "youtube":cfg!(target_os="macos") && self.config.adblock_youtube,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
-        let mut msg = json!({"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
+        let mut msg = json!({"managerEnabled":self.store.is_some(),"nativePopup":cfg!(target_os="macos"),"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
                        "windowControls":self.window_controls(),"canReopen":!current.private&&!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock,
                        "activePrivate":current.private,"privateAvailable":self.private_available,
                        "hasWallpaper":self.has_wallpaper && !current.private,
@@ -1317,7 +1359,9 @@ impl App {
     pub(crate) fn profile_focus_left(&mut self) -> AppResult<()> {
         self.compare_invalidate();
         // The import receipt is valid only in the originating visible library.
-        if self.library.visible.is_some() {
+        if self.library.managed {
+            self.cancel_import_on_blur();
+        } else if self.library.visible.is_some() {
             self.library_hide()?;
         }
         Ok(())
@@ -1488,6 +1532,7 @@ impl App {
         let dest = &self.tabs[target];
         if cfg!(target_os = "macos")
             && !self.memory
+            && dest.manager.is_none()
             && dest.view.is_none()
             && !dest.private
             && dest.url() == ABOUT
@@ -1499,6 +1544,7 @@ impl App {
             {
                 let t = &self.tabs[source];
                 if t.private
+                    || t.manager.is_some()
                     || !self.tab_visible(t)
                     || self.split_protects(t.key())
                     || t.busy
@@ -1809,6 +1855,24 @@ impl App {
             self.cancel_palette_focus();
             self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
             let old = self.current();
+            if self.tabs[old].private == self.tabs[index].private {
+                for (idx, action) in [(old, "leave"), (index, "return")] {
+                    let tab = &self.tabs[idx];
+                    if !tab.busy
+                        && backend::is_network(tab.url())
+                        && (tab.media.video
+                            || tab.media.pip
+                            || action == "return" && tab.media.playing)
+                        && let Some(view) = &tab.view
+                    {
+                        let _ = view.evaluate_script(&format!(
+                            "{}('{}');void 0",
+                            include_str!("../assets/media.js"),
+                            action
+                        ));
+                    }
+                }
+            }
             let pending = &mut self.tabs[old];
             pending.inactive_since = Instant::now();
             // A scroll may have started between idle samples. Let the normal
@@ -1817,6 +1881,16 @@ impl App {
                 pending.repaint = true;
             }
             self.active = id;
+            if self.library.managed {
+                self.library_hide()?;
+            }
+            if !self.library.bar.is_empty() {
+                self.publish_bar()?;
+            }
+            #[cfg(target_os = "macos")]
+            if self.tabs[old].private != self.tabs[index].private {
+                self.refresh_history_menu();
+            }
             let i = self.current();
             // Only change compositing order. Wry appends the new child last,
             // so AppKit still routes input to it while it paints behind the old one.
@@ -1863,7 +1937,10 @@ impl App {
         } else {
             ""
         })?;
-        if focus_address {
+        if self.tabs[self.current()].manager.is_some() {
+            self.resize()?;
+            self.shell.focus()?;
+        } else if focus_address {
             self.native(Action::FocusAddress)?;
         } else {
             self.focus_content()?;
@@ -2099,7 +2176,11 @@ impl App {
     }
     fn focus_content(&self) -> AppResult<()> {
         if self.accept_focus {
-            self.content().focus()?;
+            if self.tabs[self.current()].manager.is_some() {
+                self.shell.focus()?
+            } else {
+                self.content().focus()?
+            }
         }
         Ok(())
     }
@@ -2187,6 +2268,7 @@ impl App {
                     "window.rustleUi?.focus('address')"
                 })?;
             }
+            Action::AddBookmark => self.bookmark_current()?,
             Action::History | Action::Bookmarks | Action::Profiles => {
                 if self.in_private() {
                     return self.status("Недоступно в приватной вкладке.");
@@ -2227,6 +2309,9 @@ impl App {
                 self.focus_content()?;
             }
             Action::Reload => {
+                if self.tabs[self.current()].manager.is_some() {
+                    return self.library_rows();
+                }
                 self.ai_navigation();
                 let i = self.current();
                 self.tabs[i].history_skip_load = true;
@@ -2237,7 +2322,16 @@ impl App {
                 {
                     self.tabs[self.current()].files.borrow_mut().grant(&u);
                 }
-                self.content().reload()?;
+                if current == ABOUT && self.tabs[i].url() == ABOUT {
+                    self.content().web.load_html(start_html(
+                        &self.start_html,
+                        &self.config,
+                        &self.dir,
+                        self.tabs[i].private,
+                    ))?;
+                } else {
+                    self.content().reload()?;
+                }
             }
             #[cfg(debug_assertions)]
             Action::DevTools => {
@@ -2287,8 +2381,12 @@ impl App {
             Ok(u) => u,
             Err(e) => return self.status(&e.to_string()),
         };
-        self.ai_navigation();
         let i = self.current();
+        if self.tabs[i].manager.take().is_some() {
+            self.library_hide()?;
+            self.tabs_ui()?;
+        }
+        self.ai_navigation();
         self.tabs[i].history_skip_load = false;
         self.tabs[i].history_pending = None;
         self.tabs[i].files.borrow_mut().grant(&u);
@@ -2349,6 +2447,74 @@ impl App {
             .filter(|s| s.len() <= 20)
             .and_then(|s| s.parse::<u64>().ok());
         match action {
+            #[cfg(target_os = "macos")]
+            "quickHistory" if self.window.is_focused() && !self.in_private() => {
+                if let Some(db) = &self.store {
+                    let visits = db.list_history(10)?;
+                    let mut choices: Vec<Value> = visits
+                        .iter()
+                        .map(|r| {
+                            let host = storage::normalized_host(&r.url).unwrap_or_default();
+                            let name = if r.title.is_empty() || r.title.starts_with("http") {
+                                host
+                            } else {
+                                format!(
+                                    "{}  ·  {host}",
+                                    r.title.chars().take(44).collect::<String>()
+                                )
+                            };
+                            json!(name)
+                        })
+                        .collect();
+                    choices.push(json!("Открыть всю историю…"));
+                    if let Some(i) = crate::native_ui::tab_popup(&self.window, &choices)? {
+                        if let Some(row) = visits.get(i) {
+                            self.navigate(&row.url)?
+                        } else if i == visits.len() {
+                            self.manager(library::Kind::History)?
+                        }
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            "tabPopup" if self.window.is_focused() => {
+                if let (Some(options), Some(serial)) =
+                    (obj["labels"].as_array(), obj["serial"].as_u64())
+                {
+                    let choice = crate::native_ui::tab_popup(&self.window, options)?;
+                    self.shell_js(&format!(
+                        "window.rustleUi?.tabChoice?.({serial},{})",
+                        json!(choice)
+                    ))?;
+                }
+            }
+            "manager" => {
+                if let Some(k) = library::Kind::parse(value) {
+                    self.manager(k)?;
+                }
+            }
+            "toggleBar" if self.library.managed && !self.in_private() => {
+                if let Some(store) = &self.store {
+                    store.toggle_bar()?;
+                    self.notify_profile(ProfileChange::Bookmarks);
+                    self.refresh_bar()?;
+                    self.library_rows()?;
+                }
+            }
+            "libraryMore" if self.library.managed => {
+                self.library.limit = (self.library.limit + 200).min(storage::MAX_HISTORY);
+                self.library_rows()?;
+            }
+            "saveLink" | "newFolder" => self.edit_link(&obj)?,
+            "barOpen" if !self.in_private() => {
+                if let Some((url, _)) = obj["index"]
+                    .as_u64()
+                    .and_then(|n| self.library.bar.get(n as usize))
+                    .cloned()
+                {
+                    self.navigate(&url)?
+                }
+            }
             "tabMedia" => {
                 if obj.as_object().is_none_or(|fields| fields.len() != 5)
                     || obj["id"]
@@ -2394,6 +2560,9 @@ impl App {
                     if let Some(prefs) = &self.config.toolbar {
                         self.shell_js(&format!("window.rustleUi?.preferences?.({prefs})"))?;
                     }
+                    self.refresh_bar()?;
+                    #[cfg(target_os = "macos")]
+                    self.refresh_history_menu();
                     println!("Rustle: shell ready");
                 }
                 self.page()?;
@@ -2446,7 +2615,7 @@ impl App {
                     self.library_show(k)?;
                 }
             }
-            "libraryClose" => self.library_hide()?,
+            "libraryClose" if !self.library.managed => self.library_hide()?,
             "bookmarkCurrent" => self.bookmark_current()?,
             "bookmarkRemove" => self.bookmark_remove(obj["id"].as_str().unwrap_or_default())?,
             "libraryOpen" => {
@@ -3010,6 +3179,8 @@ impl App {
                     && let Some(db) = &mut self.store
                 {
                     db.record_visit(&url, &t.state.title)?;
+                    #[cfg(target_os = "macos")]
+                    self.refresh_history_menu();
                     update = true;
                 }
             }
@@ -3212,6 +3383,10 @@ impl App {
                     }
                     self.tabs_ui()?;
                 }
+            }
+            #[cfg(target_os = "macos")]
+            Message::RecentPage(url) if self.window.is_focused() && !self.in_private() => {
+                self.navigate(url)?
             }
             Message::Native(a) => self.native(*a)?,
             Message::PaletteOpened(serial, opening) => self.palette_opened(*serial, *opening)?,

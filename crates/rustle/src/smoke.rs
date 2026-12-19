@@ -75,6 +75,7 @@ impl Smoke {
                         7 => {
                             "document.getElementById('sp-search-duckduckgo')?.getAttribute('aria-pressed') === 'true'"
                         }
+                        8 => "!!document.getElementById('search-input') && !window.beforeReload",
                         _ => unreachable!(),
                     };
                     let view = if matches!(round, 5 | 7) {
@@ -218,6 +219,13 @@ impl Smoke {
                         println!(
                             "PASS Google carried to a new tab, DuckDuckGo restored in settings"
                         );
+                        app.content().evaluate_script("window.beforeReload=true")?;
+                        app.native(Action::Reload)?;
+                        self.round = 8;
+                        return Ok(false);
+                    }
+                    if self.round == 8 {
+                        println!("PASS reload restores the start page");
                         return Ok(true);
                     }
                     println!(

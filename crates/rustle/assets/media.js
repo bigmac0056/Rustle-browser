@@ -3,10 +3,18 @@
   const media = Array.from(document.querySelectorAll('video,audio')).slice(0,64);
   const playing = m => !m.paused && !m.ended && m.readyState >= 2;
   const pip = m => m.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === m;
-  if (op === 'pip') {
+  const state = window.__RUSTLE_DISPLAY_DATA_V3__;
+  if (['pip','leave','return'].includes(op)) {
     const video = media.find(pip) || media.filter(m => m.tagName === 'VIDEO' && playing(m) && m.videoWidth && !m.disablePictureInPicture)
       .sort((a,b) => b.clientWidth*b.clientHeight - a.clientWidth*a.clientHeight)[0];
-    if (!video) return;
+    if (!video || (op !== 'pip' && !state)) return;
+    if (op === 'leave') {
+      if (pip(video) || video.muted || !video.volume || video.clientWidth < 200 || video.clientHeight < 100) return;
+      state.autoPip = video;
+    } else {
+      if (op === 'return' && (state.autoPip !== video || !pip(video))) return;
+      if (state) state.autoPip = null;
+    }
     if (video.webkitSupportsPresentationMode?.('picture-in-picture') && video.webkitSetPresentationMode) {
       video.webkitSetPresentationMode(pip(video) ? 'inline' : 'picture-in-picture');
     } else if (document.pictureInPictureEnabled) {
@@ -15,7 +23,6 @@
     }
     return;
   }
-  const state = window.__RUSTLE_DISPLAY_DATA_V3__;
   if (!state) return;
   if (op === 'mute') {
     state.silenced = new WeakMap();

@@ -884,10 +884,88 @@ impl BrowserStore {
             }
             unknown => return Err(StoreError::UnsupportedSchema(unknown)),
         }
+        db.execute_batch("CREATE TABLE IF NOT EXISTS bookmark_settings(id INTEGER PRIMARY KEY, hidden INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS bookmark_folders(name TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS bookmark_places(url TEXT PRIMARY KEY, folder TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS bookmark_cleanup AFTER DELETE ON bookmarks BEGIN DELETE FROM bookmark_places WHERE url=old.url; END;")?;
         Ok(Self {
             db,
             session_version: None,
         })
+    }
+
+    pub fn bar_hidden(&self) -> StoreResult<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bookmark_settings WHERE id=1 AND hidden=1)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn toggle_bar(&self) -> StoreResult<()> {
+        self.db.execute("INSERT INTO bookmark_settings VALUES(1,1) ON CONFLICT(id) DO UPDATE SET hidden=1-hidden",[])?;
+        Ok(())
+    }
+    pub fn folders(&self) -> StoreResult<Vec<String>> {
+        Ok(self
+            .db
+            .prepare("SELECT name FROM bookmark_folders ORDER BY name")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+    pub fn add_folder(&self, name: &str) -> StoreResult<()> {
+        if !name.is_empty() && name.chars().count() <= 64 && self.folders()?.len() < 128 {
+            self.db
+                .execute("INSERT OR IGNORE INTO bookmark_folders VALUES(?1)", [name])?;
+        }
+        Ok(())
+    }
+    pub fn places(&self) -> StoreResult<std::collections::HashMap<String, String>> {
+        Ok(self
+            .db
+            .prepare("SELECT url,folder FROM bookmark_places")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+    pub fn save_link(
+        &mut self,
+        old: Option<&str>,
+        raw: &str,
+        title: &str,
+        folder: &str,
+    ) -> StoreResult<bool> {
+        let Some(url) = canonical_record_url(raw) else {
+            return Ok(false);
+        };
+        if !matches!(folder, "" | "Панель закладок") && !self.folders()?.iter().any(|f| f == folder)
+        {
+            return Ok(false);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(old) = old {
+            if tx.execute(
+                "UPDATE OR IGNORE bookmarks SET url=?1,title=?2 WHERE url=?3",
+                params![url, record_title(title), old],
+            )? != 1
+            {
+                return Ok(false);
+            }
+            tx.execute("DELETE FROM bookmark_places WHERE url=?1", [old])?;
+        } else if bookmark_count(&tx)? >= MAX_BOOKMARKS
+            || tx.execute(
+                "INSERT OR IGNORE INTO bookmarks(url,title,created_at_ms) VALUES(?1,?2,?3)",
+                params![url, record_title(title), now_ms()],
+            )? != 1
+        {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO bookmark_places VALUES(?1,?2)",
+            params![url, folder],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Exact top-level host exception, independent of HTTP scheme, path or port.
@@ -1829,6 +1907,22 @@ mod tests {
 
     fn memory() -> BrowserStore {
         BrowserStore::with_connection(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn bookmark_folders_and_atomic_edit() {
+        let mut db = memory();
+        db.add_folder("Reading").unwrap();
+        let a = "https://example.org/";
+        let b = "https://example.com/";
+        assert!(!db.save_link(None, "javascript:void(0)", "x", "").unwrap());
+        assert!(db.save_link(None, a, "One", "Reading").unwrap());
+        assert!(db.save_link(None, b, "Two", "").unwrap());
+        assert!(!db.save_link(Some(a), b, "Duplicate", "").unwrap());
+        assert_eq!(db.places().unwrap()[a], "Reading");
+        assert!(db.save_link(Some(a), a, "Edit", "Панель закладок").unwrap());
+        db.remove_bookmark(a).unwrap();
+        assert!(!db.places().unwrap().contains_key(a));
     }
 
     #[test]

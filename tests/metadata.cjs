@@ -74,7 +74,11 @@ test('media actions preserve player mutes, use WebKit PiP and never restore repl
   act('mute');assert.equal(read().muted,true);
   assert.equal(read().audible,false);
   act('restore');assert.equal(player.muted,false);assert.equal(silent.muted,true);
+  player.clientWidth=640;player.clientHeight=360;
+  act('leave');assert.equal(read().pip,true);
+  act('return');assert.equal(read().pip,false);
   act('pip');assert.equal(read().pip,true);
+  act('leave');act('return');assert.equal(read().pip,true);
   act('pip');assert.equal(read().pip,false);
   act('mute');player.currentSrc='two';act('restore');assert.equal(player.muted,true);
 });

@@ -92,6 +92,29 @@ impl Probe {
             }
             return Ok(());
         }
+        if self.restoring && self.step >= 2 {
+            let step = self.step;
+            let proxy = a.proxy.clone();
+            let script = match step {
+                2 => {
+                    "!el('library').hidden && !el('chrome').hidden && el('library').offsetHeight>250 && el('library-history').getAttribute('aria-pressed')==='true' && el('library-list').children.length>0"
+                }
+                3 => "!el('manage-tools').hidden && el('library-list').children.length===3",
+                4 => {
+                    "!el('bookmark-bar').hidden && el('bookmark-bar').children.length===1 && el('link-editor').hidden && el('library-list').children.length===4"
+                }
+                5..=8 => {
+                    "(() => { const a=el('chrome').getBoundingClientRect(), b=el('library').getBoundingClientRect(); return !el('library').hidden && b.width>200 && b.height>150 && (a.right<=b.left || b.right<=a.left || a.bottom<=b.top || b.bottom<=a.top) && el('bookmark-bar').offsetHeight>0 })()"
+                }
+                _ => {
+                    "el('library').hidden && el('bookmark-bar').children.length===1 && el('chrome').offsetHeight<150"
+                }
+            };
+            a.shell.evaluate_script_with_callback(script, move |v| {
+                let _ = proxy.send_event(Message::Probe(step, v));
+            })?;
+            return Ok(());
+        }
         if !self.restoring && self.step == 10 {
             let db = a.store.as_ref().ok_or("No QA SQLite")?;
             let n = db.list_bookmarks(8)?.len();
@@ -230,10 +253,22 @@ impl Probe {
         if *step != self.step || s != "true" {
             return Ok(false);
         }
+        if self.restoring && self.step >= 2 {
+            match self.step {
+                2=>a.shell_js("el('library-bookmarks').click()")?,
+                3=>a.shell_js("el('new-link').click();el('link-title').value='QA';el('link-url').value='https://example.test/qa';el('link-editor').requestSubmit()")?,
+                4..=7=>a.set_placement(["left","bottom","right","top"][self.step-4])?,
+                8=>a.native(Action::CloseTab)?,
+                _=>{if !a.content().url()?.ends_with("/normal/read"){return Err("Lost original tab".into())}self.advance("manager closed; original page retained");return Ok(true)}
+            }
+            self.advance("manager page and bookmark bar");
+            return Ok(false);
+        }
         if self.restoring {
             Self::persisted(a, 3)?;
             self.advance("restored only normal URL, normal renderer started clean per existing storage policy");
-            return Ok(true);
+            a.shell_js("openLibrary('history')")?;
+            return Ok(false);
         }
         match self.step {
             1 => {

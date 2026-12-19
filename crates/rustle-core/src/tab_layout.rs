@@ -114,6 +114,17 @@ impl TabLayout {
         }
     }
 
+    pub fn with_bookmark_bar(mut self, placement: TabPlacement) -> Self {
+        let delta = self.content.height.min(30.);
+        match placement {
+            TabPlacement::Top => self.content.y += delta,
+            TabPlacement::Bottom => self.shell.y -= delta,
+            _ => return self,
+        }
+        self.shell.height += delta;
+        self.content.height -= delta;
+        self
+    }
     /// While editing, the existing shell extends behind the content child.
     /// Keep the toolbar at its normal position and reserve a right-hand drawer.
     pub fn appearance(self) -> (Bounds, Bounds, Bounds) {

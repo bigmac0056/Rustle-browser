@@ -77,6 +77,8 @@ enum Message {
     BlockerCandidates(blocker::EstimateToken, String),
     #[cfg(target_os = "macos")]
     BlockerEstimate(blocker::EstimateToken, usize),
+    #[cfg(target_os = "macos")]
+    RecentPage(String),
     Native(Action),
     PaletteOpened(u64, bool),
     #[cfg(target_os = "windows")]
@@ -439,6 +441,11 @@ fn run() -> AppResult<()> {
                                 }
                                 log_app_error(app, e.as_ref());
                             }
+                        }
+                        #[cfg(target_os = "macos")]
+                        WindowEvent::Focused(true) => {
+                            native_ui::refresh_fullscreen(&app.window);
+                            app.refresh_history_menu()
                         }
                         WindowEvent::Focused(false) => app.palette_window_lost_focus(),
                         _ => {}

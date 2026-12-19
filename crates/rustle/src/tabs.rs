@@ -37,6 +37,7 @@ pub struct Media {
     pub pip: bool,
 }
 pub struct Tab {
+    pub manager: Option<&'static str>,
     pub media: Media,
     pub media_check: Instant,
     pub id: u64,
@@ -66,6 +67,7 @@ impl Tab {
     pub fn new(id: u64, state: SessionTab) -> Self {
         Self {
             id,
+            manager: None,
             media: Media::default(),
             media_check: Instant::now(),
             generation: 0,
@@ -104,6 +106,13 @@ impl Tab {
         !self.private && crate::backend::is_network(self.url())
     }
     pub fn title(&self) -> &str {
+        if let Some(kind) = self.manager {
+            return if kind == "history" {
+                "История"
+            } else {
+                "Закладки"
+            };
+        }
         if self.state.title.is_empty() {
             "Новая вкладка"
         } else {

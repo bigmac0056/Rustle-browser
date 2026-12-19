@@ -5,6 +5,7 @@ impl App {
     pub(super) fn can_split_with(&self, tab: &Tab) -> bool {
         !self.memory
             && !self.in_private()
+            && tab.manager.is_none()
             && !tab.private
             && tab.space == self.spaces.active
             && tab.view.as_ref().and_then(WryView::native_content_key) == Some(tab.key())

@@ -1086,6 +1086,7 @@ body:is([data-placement="left"], [data-placement="right"]) :is(.pal-result,.pal-
   min-height: 0;
   background: var(--bg-surface);
 }
+body[data-window-controls="true"] #library { padding-top:46px; }
 .library-top, .library-actions {
   display: flex;
   align-items: center;
@@ -1527,7 +1528,7 @@ body:is([data-placement="left"],[data-placement="right"]) .tab[data-group-color]
   inset:4px auto 4px -5px; width:2px; height:auto;
 }
 #tab-menu {
-  position:fixed; z-index:100; padding:4px; width:min(212px, calc(100vw - 8px));
+  position:fixed; z-index:100; padding:4px; width:min(280px, calc(100vw - 8px));
   max-height:calc(100vh - 8px); overflow:auto; overscroll-behavior:contain;
   background:var(--bg-elevated); color:var(--text-primary);
   border:1px solid var(--border-strong); border-radius:var(--radius-md);
@@ -1537,6 +1538,16 @@ body:is([data-placement="left"],[data-placement="right"]) .tab[data-group-color]
   display:flex; align-items:center; gap:8px; padding:0 8px;
   width:100%; height:32px; font-size:13px; color:inherit;
   border:0; background:transparent; border-radius:var(--radius-sm);
+}
+@media(max-height:125px) {
+  #tab-menu:not([hidden]) {
+    display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+    width:min(820px,calc(100vw - 8px)); padding:2px; gap:0 3px;
+  }
+  body[data-window-controls="true"] #tab-menu { width:min(820px,calc(100vw - 96px)); }
+  #tab-menu button { height:25px; padding:0 6px; font-size:12px; }
+  #tab-menu button:disabled { display:none }
+  #tab-group-options { display:contents; }
 }
 #tab-menu button:is(:hover,:focus-visible) { background:var(--accent-soft); }
 #tab-menu button:focus-visible, #customize-panel :is(button,input,select):focus-visible, #downloads:focus-visible {
@@ -1780,6 +1791,31 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
   #split-gutter:focus-visible { outline-color:Highlight; }
   .split-pane-mark { border-color:ButtonText; }
 }
+
+#bookmark-bar { display:flex; flex:0 0 26px; gap:4px; align-items:center; overflow:auto; scrollbar-width:none }
+#bookmark-bar button { font-size:12px; max-width:165px; flex:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:4px 9px; background:transparent }
+#bookmark-bar button:hover { background:var(--accent-soft) }
+body[data-placement=bottom] #bookmark-bar { order:-1 }
+#library[data-page=true] {
+  padding:clamp(12px,3vw,38px) max(16px,calc((100% - 1060px)/2)); gap:14px; overflow:auto;
+  container-type:inline-size; background:var(--bg-surface); z-index:2;
+}
+#library[data-page=true] h1 {font-size:22px; margin-right:18px}
+#library[data-page=true] .library-top {flex-wrap:wrap}
+#library[data-page=true] .librow {border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;background:transparent}
+#library[data-page=true] .librow:hover {background:var(--accent-soft)}
+#library[data-page=true] #library-list {min-height:100px; gap:0}
+#library[data-page=true] .lib-open {display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto;align-items:center;gap:14px;padding:12px}
+#library[data-page=true] .lib-title {font-weight:500}
+#manage-tools,#link-editor {display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#link-editor {padding:14px; background:var(--bg-elevated);border-radius:12px}
+#link-editor input,#library select {min-width:0;max-width:100%;color:var(--text-primary);background:var(--bg-elevated);padding:8px;border:1px solid var(--border-strong);border-radius:8px}
+#link-editor input {flex:1 1 155px}
+#library #new-link,#library button[type=submit] {background:var(--accent);color:var(--on-accent)}
+@container (max-width:610px) {
+ #library[data-page=true] .lib-open {display:flex;gap:3px;align-items:start}
+ #library[data-page=true] .library-top h1 {display:none}
+}
 </style>
 <style id="glass-style"></style>
 <style id="split-geometry-style"></style>
@@ -1837,6 +1873,9 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
         </div>
       </div>
       <div id="slot-library" class="tool-slot" data-order="1">
+        <button id="history-quick" hidden class="tool-btn tool-icon-only" aria-label="Недавняя история" title="Недавняя история (⌘Y — вся история)" aria-haspopup="menu">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6a6 6 0 1 1 .6 5M1.6 2.8V6H5M8 4.5V8l2.4 1.5"/></svg>
+        </button>
         <button id="library-open" class="tool-btn tool-icon-only" aria-label="Закладки и история" title="Закладки и история">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14l-3.5 1.84.67-3.9-2.84-2.76 3.92-.57z"/></svg>
         </button>
@@ -1878,6 +1917,7 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
     </div>
   </div>
 
+  <div id="bookmark-bar" hidden aria-label="Панель закладок"></div>
   <div id="tabsrow">
     <div id="pins" role="group" aria-label="Закреплённые вкладки" hidden></div>
     <div id="tabstrip" role="group" aria-label="Открытые вкладки"></div>
@@ -2105,7 +2145,18 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
       <button id="bookmark-export" title="Выбрать новый HTML-файл для экспорта закладок">Экспорт HTML</button>
     </div>
   </div>
+  <div id="manage-tools" hidden>
+    <select id="folder-filter" aria-label="Папка"></select>
+    <button id="new-link">＋ Закладка</button><button id="new-folder">＋ Папка</button><button id="toggle-bar"></button>
+  </div>
+  <form id="link-editor" hidden>
+    <input id="link-title" maxlength="140" placeholder="Название" aria-label="Название">
+    <input id="link-url" maxlength="4096" placeholder="https://…" aria-label="Адрес">
+    <select id="link-folder" aria-label="Сохранить в"></select>
+    <button type="submit">Сохранить</button><button type="button" id="link-cancel">Отмена</button>
+  </form>
   <div id="library-list" aria-label="Результаты"></div>
+  <button id="library-more" hidden>Показать ещё</button>
   <section id="bookmark-import-preview" aria-labelledby="bookmark-import-title" hidden>
     <h2 id="bookmark-import-title" tabindex="-1">Предпросмотр импорта закладок</h2>
     <p id="bookmark-import-summary" role="status" aria-live="polite"></p>
@@ -2410,6 +2461,14 @@ el('nav').onsubmit = e => {
   e.preventDefault();
   sendValue('navigate', el('address').value);
   el('address').blur();
+};
+let addressPress;
+el('address').onmousedown = e => {
+  addressPress = e.button === 0 && (document.activeElement !== e.target || !document.hasFocus()) ? e.clientX : null;
+};
+el('address').onclick = e => {
+  if (addressPress != null && Math.abs(e.clientX-addressPress)<4 && e.detail === 1) e.target.select();
+  addressPress = null;
 };
 el('address').onkeydown = e => {
   if (e.key === 'Escape') {
@@ -2927,7 +2986,8 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape' && libraryVisible) {
     e.preventDefault();
-    if (bookmarkReceipt) cancelBookmarkImport();
+    if(managed && !el("link-editor").hidden)el("link-editor").hidden=true;
+    else if (bookmarkReceipt) cancelBookmarkImport();
     else closeLibrary();
     return;
   }
@@ -3217,6 +3277,90 @@ el('site-permissions-close').onclick = () => closeSitePermissions(true);
 // only IDs from the current Rust snapshot, never a URL/title returned from the DOM.
 const libraryKinds = new Set(['bookmarks','history']);
 const libraryRowId = id => typeof id === 'string' && /^[A-Za-z0-9:_-]{1,80}(?![\s\S])/.test(id);
+let nativePopup=false, popupSerial=0, managerEnabled=false, managed=false, pendingKind=null;
+function tabChoice(serial,index) {
+  if (!menuTarget || serial!==popupSerial) return;
+  const choice=Number.isInteger(index) && menuChoices[index];
+  if (choice && !choice.disabled && !choice.hidden) choice.click();
+  else dismissTabMenu(true);
+}
+function bar(labels) {
+  const strip=el('bookmark-bar');
+  strip.replaceChildren();
+  labels.forEach((text,index)=>{
+    const b=make('button','',text); b.title=text;
+    b.onclick=()=>send('barOpen',{index});
+    b.oncontextmenu=e=>{e.preventDefault();openLibrary('bookmarks')};
+    strip.append(b);
+  });
+  strip.hidden=!labels.length;
+}
+function managerBounds(areas) {
+  ['chrome','library'].forEach((key,i)=>{
+    const [x,y,w,h]=areas[i];
+    el(key).setAttribute('style','position:absolute;inset:auto;left:'+x+'px;top:'+y+'px;width:'+w+'px;height:'+h+'px');
+  });
+}
+let editId='', folderMode=false;
+function editLink(row=null,folder=false){
+  folderMode=folder; editId=row?.id||'';
+  el('link-title').value=row?.title||'';
+  el('link-title').placeholder=folder?'Название папки':'Название страницы';
+  el('link-url').value=row?.url||'';
+  el('link-url').hidden=el('link-folder').hidden=folder;
+  el('link-folder').value=row?.folder??(el('folder-filter').value==='*'?'Панель закладок':el('folder-filter').value);
+  el('link-editor').hidden=false; el('link-title').focus();
+}
+el('new-link').onclick=()=>editLink();
+el('toggle-bar').onclick=()=>send('toggleBar');
+el('new-folder').onclick=()=>editLink(null,true);
+el('link-cancel').onclick=()=>el('link-editor').hidden=true;
+el('link-editor').onsubmit=e=>{
+  e.preventDefault();
+  const name=el('link-title').value.trim();
+  if(folderMode)send('newFolder',{folder:name});
+  else send('saveLink',{id:editId,title:name,url:el('link-url').value.trim(),folder:el('link-folder').value});
+};
+el('folder-filter').onchange=renderLibraryRows;
+let libraryOffset=0, loadingMore=false;
+el('library-more').onclick=()=>{
+  if(!loadingMore){ loadingMore=true;send('libraryMore'); }
+};
+function managerState(value){
+  const kind=pendingKind||value.kind;
+  if(!managed || pendingKind || libraryKind!==value.kind) {
+    resetBookmarkImport();libraryStatus('');
+    el('library-search').value='';el('link-editor').hidden=true;
+    queriesOnly=kind==='queries';
+  }
+  pendingKind=null;
+  managed=libraryVisible=true;
+  libraryKind=value.kind;
+  const books=libraryKind==='bookmarks';
+  el('library').dataset.page='true';el('library').hidden=false;
+  el('library-close').hidden=true;
+  el('library-bookmarks').setAttribute('aria-pressed',String(books));
+  el('library-history').setAttribute('aria-pressed',String(!books&&!queriesOnly));
+  el('library-queries').setAttribute('aria-pressed',String(queriesOnly));
+  el('book-tools').hidden=el('manage-tools').hidden=!books;
+  el('bookmark-add').hidden=true;
+  libraryHasMore=!!value.more;el('library-more').hidden=!libraryHasMore;
+  if(books){
+    el('toggle-bar').textContent=value.barHidden?'Показать панель':'Скрыть панель';
+    for(const key of ['folder-filter','link-folder']){
+      const select=el(key), old=select.value;
+      select.replaceChildren();
+      const entries=['Панель закладок','',...(value.folders||[])];
+      if(key==='folder-filter')entries.unshift('*');
+      for(const name of entries){
+        const option=make('option','',name==='*'?'Все закладки':name||'Другие закладки');
+        option.value=name; select.append(option);
+      }
+      if(entries.includes(old) && select.dataset.ready)select.value=old;
+      select.dataset.ready='1';
+    }
+  }
+}
 const libraryRowCap = 200;
 let libraryVisible = false, libraryKind = 'bookmarks', libraryRows = [];
 let libraryCanAdd = false, libraryCanOpen = false, libraryLoading = false;
@@ -3333,18 +3477,21 @@ function searchQuery(url) {
       (host === 'duckduckgo.com' && u.pathname === '/')) return title(u.searchParams.get('q') || '').trim();
   return '';
 }
-function renderLibraryRows() {
+function renderLibraryRows(offset=0) {
+  if(!Number.isInteger(offset))offset=0;
   const list = el('library-list');
   list.replaceChildren();
   const needle = el('library-search').value.trim().toLocaleLowerCase();
   const rows = libraryRows.filter(row => {
+    if (managed && libraryKind==='bookmarks' && el('folder-filter').value!=='*' && row.folder!==el('folder-filter').value) return false;
     if (queriesOnly && !row.query) return false;
     if (!needle || (row.title + ' ' + row.url).toLocaleLowerCase().includes(needle)) return true;
     try { return decodeURIComponent(row.url.replace(/\+/g,' ')).toLocaleLowerCase().includes(needle); }
     catch { return false; }
   });
   if (rows.length === 0) {
-    let message = libraryKind === 'bookmarks' ? 'Закладок пока нет. Добавьте текущую страницу или импортируйте HTML.' : 'История посещений пока пуста.';
+    libraryOffset=0;if(managed)el('library-more').hidden=!libraryHasMore;
+    let message = libraryKind === 'bookmarks' ? 'Здесь пока нет закладок. Нажмите ＋ Закладка или ⌘D на странице сайта.' : 'История посещений пока пуста.';
     if (queriesOnly) message = 'В недавней истории нет запросов Google или DuckDuckGo.';
     if (libraryLoading) message = 'Загрузка…';
     else if (needle) message = 'Ничего не найдено в загруженном списке.';
@@ -3353,7 +3500,13 @@ function renderLibraryRows() {
     return;
   }
   const fragment = document.createDocumentFragment();
-  for (const row of rows) {
+  libraryOffset=Math.min(offset,Math.floor((rows.length-1)/200)*200);
+  if(libraryOffset){
+    const prev=make('button','','Назад');
+    prev.onclick=()=>renderLibraryRows(libraryOffset-200);
+    fragment.append(prev);
+  }
+  for (const row of rows.slice(libraryOffset,libraryOffset+200)) {
     const item = make('div','librow');
     const open = make('button','lib-open');
     open.type = 'button';
@@ -3361,7 +3514,7 @@ function renderLibraryRows() {
     open.disabled = !libraryCanOpen;
     const label = queriesOnly ? row.query : row.title;
     open.setAttribute('aria-label', 'Открыть: ' + label + ' (' + row.url + ')');
-    open.append(make('span','lib-title',label), make('span','lib-url',queriesOnly ? new URL(row.url).hostname : row.url));
+    open.append(make('span','lib-title',label), make('span','lib-url',managed || queriesOnly ? new URL(row.url).hostname : row.url));
     if (row.time) open.append(make('span','lib-time',row.time));
     const kind = libraryKind;
     open.onclick = () => {
@@ -3379,20 +3532,34 @@ function renderLibraryRows() {
         remove.disabled = true;
         send('bookmarkRemove',{id:row.id});
       };
+      if(managed){
+        const edit=make('button','lib-edit','Изменить');
+        edit.onclick=()=>editLink(row);item.append(edit);
+      }
       item.append(remove);
     }
     fragment.append(item);
   }
+  list.scrollTop=0;
   list.append(fragment);
+  if(libraryOffset+200<rows.length){
+    el('library-more').hidden=true;
+    const more=make('button','','Показать ещё из списка');
+    more.onclick=()=>renderLibraryRows(libraryOffset+200);
+    list.append(more);
+  }
+  else if(managed)el('library-more').hidden=!libraryHasMore;
 }
+let libraryHasMore=false;
 function library(value) {
   if (!value || typeof value !== 'object') return;
+  if(value.managed && !activePrivate && value.visible && libraryKinds.has(value.kind)) managerState(value);
   if (value.visible === false) { closeLibrary(false,false); return; }
   if (activePrivate || !libraryKinds.has(value.kind) || value.kind !== libraryKind || !libraryVisible
       || !Array.isArray(value.rows)) return;
   const seen = new Set();
   libraryRows = [];
-  for (const row of value.rows.slice(0,libraryRowCap)) {
+  for (const row of value.rows.slice(0,managed?10000:libraryRowCap)) {
     if (!row || !libraryRowId(row.id) || seen.has(row.id)) continue;
     const url = cleanUrl(row.url);
     if (!url) continue;
@@ -3401,14 +3568,15 @@ function library(value) {
       ? new Date(timestamp * 1000).toLocaleString()
       : typeof timestamp === 'string' ? title(timestamp).slice(0,40) : '';
     seen.add(row.id);
-    libraryRows.push({id:row.id, query:libraryKind === 'history' ? searchQuery(url) : '', title:title(row.title) || url, url, time});
+    libraryRows.push({id:row.id,folder:row.folder||"", query:libraryKind === 'history' ? searchQuery(url) : '', title:title(row.title) || url, url, time});
   }
   libraryLoading = false;
   libraryCanAdd = value.canAdd === true;
   libraryCanOpen = value.canOpen !== false;
-  updateLibraryActions(); renderLibraryRows();
+  updateLibraryActions(); renderLibraryRows(loadingMore?libraryOffset+200:0); loadingMore=false;
 }
 function setLibraryKind(kind) {
+  if(managerEnabled)return openLibrary(kind);
   const queries = kind === 'queries';
   if (queries) kind = 'history';
   if (!libraryKinds.has(kind)) return;
@@ -3424,6 +3592,11 @@ function setLibraryKind(kind) {
 }
 function openLibrary(kind = 'bookmarks') {
   if (activePrivate) return;
+  if(managerEnabled){
+    closeSpacePanel();dismissTabMenu();closeBrowserProfiles();closeSitePermissions();closeOverlays(false);
+    pendingKind=kind;
+    sendValue('manager',kind==='queries'?'history':kind);return;
+  }
   if (libraryVisible) { setLibraryKind(kind); el('library-search').focus(); return; }
   closeSitePermissions();
   closeBrowserProfiles();
@@ -3438,7 +3611,14 @@ function openLibrary(kind = 'bookmarks') {
   setLibraryKind(kind); el('library-search').focus();
 }
 function closeLibrary(restoreFocus = true, notify = true) {
-  if (!libraryVisible) return;
+  if (!libraryVisible || (managed && notify)) return;
+  if(managed){
+    managed=false;
+    el('chrome').removeAttribute('style');el('library').removeAttribute('style');
+    el('link-editor').hidden=true;
+    el('link-title').value=el('link-url').value=el('library-search').value='';
+    el('folder-filter').replaceChildren();el('link-folder').replaceChildren();
+  }
   resetBookmarkImport();
   libraryVisible = false;
   drawSplit();
@@ -3448,6 +3628,7 @@ function closeLibrary(restoreFocus = true, notify = true) {
   if (notify) send('libraryClose');
   if (restoreFocus) el('library-open').focus();
 }
+el('history-quick').onclick=()=>send('quickHistory');
 el('library-open').onclick = () => openLibrary();
 el('library-close').onclick = () => closeLibrary();
 el('library-bookmarks').onclick = () => setLibraryKind('bookmarks');
@@ -3991,7 +4172,7 @@ function restoreGroupFocus(origin, fallback = false) {
 function dismissTabMenu(restore = false) {
   if (!menuTarget) return;
   const {origin,trigger = origin} = menuTarget;
-  menuTarget = null;
+  menuTarget = null; popupSerial++;
   tabMenu.hidden = true;
   trigger.setAttribute('aria-expanded','false');
   groupOptions.replaceChildren();
@@ -4012,6 +4193,10 @@ function presentTabMenu(target, rect, event, choices) {
   menuChoices = choices.filter(b => !b.hidden && !b.disabled);
   (target.trigger || target.origin).setAttribute('aria-expanded','true');
   tabMenu.setAttribute('aria-label',target.kind === 'group' ? 'Действия с группой' : 'Действия с вкладкой');
+  if(nativePopup && event.isTrusted && menuChoices.length && menuChoices.length<=100){
+    const labels=menuChoices.map(b=>b.textContent.trim().slice(0,80));
+    send('tabPopup',{serial:++popupSerial,labels}); return;
+  }
   tabMenu.hidden = false;
   const x = event.clientX || rect.left;
   const y = event.clientY || rect.bottom;
@@ -4842,6 +5027,7 @@ function renderTabs(state) {
   groups = nextGroups; groupStructure = newGroupStructure;
   const hadSplit = Boolean(usableSplit());
   activeId = nextActive; activePrivate = nextPrivate;
+  nativePopup=state.nativePopup===true;managerEnabled=state.managerEnabled===true;
   if (splitModel && !usableSplit()) retireSplit();
   else if (reoriented) endSplitDrag(false);
   document.body.dataset.placement = state.placement;
@@ -4949,6 +5135,7 @@ function renderTabs(state) {
   el('ai-open').disabled = activePrivate;
   el('ai-open').title = activePrivate ? 'ИИ недоступен в приватной вкладке' : 'Боковая панель ИИ';
   const downloadsChanged = updateDownloads(state.downloadSummary);
+  el('history-quick').hidden=!nativePopup || !managerEnabled || activePrivate;
   el('library-open').disabled = activePrivate;
   el('library-open').title = activePrivate ? 'Библиотека недоступна в приватной вкладке' : 'Закладки и история';
   const inherited = activePrivate ? 'Новая приватная вкладка' : 'Новая вкладка';
@@ -4976,7 +5163,7 @@ function renderTabs(state) {
       oldPrivateUnavailable !== el('newPrivateTab').disabled);
 }
 
-window.rustleUi = {
+window.rustleUi = {managerBounds,bar,tabChoice,
   library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette, splitLayout,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {

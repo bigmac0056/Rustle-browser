@@ -102,6 +102,9 @@ impl Kind {
 #[derive(Default)]
 pub(super) struct Library {
     pub visible: Option<Kind>,
+    pub bar: Vec<(String, String)>,
+    pub managed: bool,
+    pub limit: usize,
     rows: Vec<(String, String)>,
     generation: u64,
     io_serial: u64,
@@ -119,6 +122,121 @@ pub(crate) enum IoResult {
 }
 
 impl App {
+    pub(super) fn refresh_bar(&mut self) -> AppResult<()> {
+        let Some(db) = &self.store else { return Ok(()) };
+        let places = db.places()?;
+        self.library.bar = if !db.bar_hidden()? && places.values().any(|s| s == "Панель закладок")
+        {
+            db.list_bookmarks(MAX_BOOKMARKS)?
+                .into_iter()
+                .filter(|r| places.get(&r.url).is_some_and(|f| f == "Панель закладок"))
+                .map(|r| (r.url, r.title))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.resize()?;
+        self.publish_bar()
+    }
+    pub(super) fn publish_bar(&self) -> AppResult<()> {
+        let rows = if self.in_private() {
+            vec![]
+        } else {
+            self.library
+                .bar
+                .iter()
+                .take(100)
+                .map(|(u, t)| {
+                    if t.is_empty() {
+                        storage::normalized_host(u).unwrap_or_default()
+                    } else {
+                        t.clone()
+                    }
+                })
+                .collect()
+        };
+        self.shell_js(&format!("window.rustleUi?.bar?.({})", json!(rows)))
+    }
+    pub(super) fn manager(&mut self, kind: Kind) -> AppResult<()> {
+        if self.in_private() || self.store.is_none() {
+            return Ok(());
+        }
+        self.set_appearance(false)?;
+        self.start_check = None;
+        let id = if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| self.tab_visible(t) && t.manager.is_some())
+        {
+            tab.id
+        } else {
+            if self.tabs.len() >= storage::MAX_OPEN_TABS {
+                return self.status("Достигнут предел вкладок");
+            }
+            let id = self.next;
+            self.next = self.next.checked_add(1).ok_or("Tab limit")?;
+            let mut tab = Tab::new(id, SessionTab::default());
+            tab.space = self.spaces.active;
+            self.place_at_space_end(tab);
+            self.dirty = true;
+            id
+        };
+        let i = self.idx(id).unwrap();
+        self.tabs[i].manager = Some(kind.as_str());
+        self.library.limit = VISIBLE_ROWS;
+        self.select_ready(id, false, None)?;
+        self.shell.focus()?;
+        self.shell_js("document.getElementById('library-search').focus()")
+    }
+    pub(super) fn edit_link(&mut self, obj: &Value) -> AppResult<()> {
+        if self.in_private()
+            || self.library.visible != Some(Kind::Bookmarks)
+            || !self.library.managed
+        {
+            return Ok(());
+        }
+        let Some(db) = &mut self.store else {
+            return Ok(());
+        };
+        let folder = obj["folder"].as_str().unwrap_or("").trim();
+        if obj["action"] == "newFolder" {
+            if folder.is_empty()
+                || matches!(
+                    folder,
+                    "Все закладки" | "Панель закладок" | "Другие закладки"
+                )
+                || folder.chars().count() > 64
+                || db.folders()?.len() >= 128
+            {
+                return self.library_status("Выберите другое название папки.");
+            }
+            db.add_folder(folder)?;
+        } else {
+            let old = match obj["id"].as_str() {
+                None | Some("") => None,
+                Some(id) => {
+                    let Some((_, url)) = self.library.rows.iter().find(|(k, _)| k == id) else {
+                        return self.library_status("Список изменился. Выберите закладку заново.");
+                    };
+                    Some(url.as_str())
+                }
+            };
+            if !db.save_link(
+                old,
+                obj["url"].as_str().unwrap_or("").trim(),
+                obj["title"].as_str().unwrap_or("").trim(),
+                folder,
+            )? {
+                return self
+                    .library_status("Проверьте адрес HTTP(S), папку и отсутствие дубликата.");
+            }
+        }
+        self.shell_js("document.getElementById('link-editor').hidden=true")?;
+        self.notify_profile(ProfileChange::Bookmarks);
+        self.refresh_bar()?;
+        self.library_rows()?;
+        self.library_status("Сохранено")
+    }
     fn import_scope(&self) -> Option<ImportScope> {
         let t = &self.tabs[self.current()];
         (!t.private
@@ -140,6 +258,9 @@ impl App {
             self.library.transfer = None;
         }
         was_read || was_preview
+    }
+    pub(super) fn cancel_import_on_blur(&mut self) {
+        self.invalidate_bookmark_import();
     }
     fn invalidate_bookmark_import(&mut self) {
         if self.discard_bookmark_import() {
@@ -178,6 +299,7 @@ impl App {
     pub(super) fn library_hide(&mut self) -> AppResult<()> {
         self.invalidate_bookmark_import();
         let kind = self.library.visible.take().unwrap_or(Kind::Bookmarks);
+        self.library.managed = false;
         self.library.rows.clear();
         self.shell_js(&format!(
             "window.rustleUi?.library?.({})",
@@ -200,6 +322,18 @@ impl App {
         self.library_rows()
     }
     pub(super) fn library_rows(&mut self) -> AppResult<()> {
+        if self.appearance {
+            return Ok(());
+        }
+        if let Some(kind) = self.tabs[self.current()].manager.and_then(Kind::parse) {
+            if self.library.visible != Some(kind) {
+                self.invalidate_bookmark_import();
+            }
+            self.library.visible = Some(kind);
+            self.library.managed = true;
+        } else if self.library.managed {
+            return self.library_hide();
+        }
         self.prune_bookmark_import();
         let Some(kind) = self.library.visible else {
             return Ok(());
@@ -210,14 +344,25 @@ impl App {
         let Some(db) = &self.store else {
             return Ok(());
         };
+        let limit = self.library.limit.max(VISIBLE_ROWS);
+        let folders = if kind == Kind::Bookmarks {
+            db.folders()?
+        } else {
+            vec![]
+        };
+        let places = if kind == Kind::Bookmarks {
+            db.places()?
+        } else {
+            Default::default()
+        };
         let rows: Vec<(String, String, i64)> = match kind {
             Kind::Bookmarks => db
-                .list_bookmarks(VISIBLE_ROWS)?
+                .list_bookmarks(limit)?
                 .into_iter()
                 .map(|r| (r.url, r.title, r.created_at_ms))
                 .collect(),
             Kind::History => db
-                .list_history(VISIBLE_ROWS)?
+                .list_history(limit)?
                 .into_iter()
                 .map(|r| (r.url, r.title, r.visited_at_ms))
                 .collect(),
@@ -227,11 +372,11 @@ impl App {
         let mut packet = Vec::with_capacity(rows.len());
         for (index, (url, title, when)) in rows.into_iter().enumerate() {
             let id = format!("{}-{index}", self.library.generation);
-            packet.push(json!({"id":id,"title":title,"url":url,"visitedAt":when/1000}));
+            packet.push(json!({"folder":places.get(&url),"id":id,"title":title,"url":url,"visitedAt":when/1000}));
             self.library.rows.push((id, url));
         }
         let can_add = self.recordable_current().is_some();
-        self.shell_js(&format!("window.rustleUi?.library?.({})",json!({"kind":kind.as_str(),"visible":true,"rows":packet,"canOpen":true,"canAdd":can_add})))
+        self.shell_js(&format!("window.rustleUi?.library?.({})",json!({"barHidden":db.bar_hidden()?,"managed":self.library.managed,"folders":folders,"more":packet.len()==limit && limit<if kind==Kind::History {storage::MAX_HISTORY}else{MAX_BOOKMARKS},"kind":kind.as_str(),"visible":true,"rows":packet,"canOpen":true,"canAdd":can_add})))
     }
     fn recordable_current(&self) -> Option<(String, String)> {
         let t = &self.tabs[self.current()];
@@ -255,6 +400,8 @@ impl App {
             return Ok(());
         };
         db.upsert_bookmark(&url, &title)?;
+        self.notify_profile(ProfileChange::Bookmarks);
+        self.refresh_bar()?;
         self.library_rows()?;
         self.library_status("Закладка сохранена.")
     }
@@ -289,6 +436,8 @@ impl App {
         };
         if let Some(db) = &mut self.store {
             db.remove_bookmark(&url)?;
+            self.notify_profile(ProfileChange::Bookmarks);
+            self.refresh_bar()?;
         }
         self.library_rows()?;
         self.library_status("Закладка удалена.")
@@ -477,6 +626,8 @@ impl App {
                 self.library_status("Состав импорта изменился. Проверьте новый список.")
             }
             Ok(ImportDecision::Applied(n)) => {
+                self.notify_profile(ProfileChange::Bookmarks);
+                self.refresh_bar()?;
                 self.library_rows()?;
                 self.library_status(&format!("Добавлено закладок: {n}."))
             }
