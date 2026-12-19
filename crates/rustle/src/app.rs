@@ -8,7 +8,10 @@ use crate::{
     blocker::Blocker,
     downloads::Downloads,
     native_ui::{Action, NativeUi, palette_window_active},
-    storage::{self, BrowserStore, Config, NormalGroups, Session, SessionTab, SitePrefs, Skin},
+    storage::{
+        self, BrowserStore, Config, NormalGroups, Session, SessionTab, SitePrefs, Skin,
+        WindowSpaces,
+    },
     tabs::{
         ABOUT, CALLBACK_TIMEOUT, Pending, Tab, TabMove, ViewKey, clip_title,
         groups::{GroupCommand, Groups, end_of_group},
@@ -47,6 +50,8 @@ pub(crate) mod replay;
 pub(crate) mod reviewed;
 #[path = "reviewed_smoke.rs"]
 pub(crate) mod reviewed_smoke;
+#[path = "spaces.rs"]
+mod spaces;
 
 #[derive(Default)]
 pub(crate) struct ProfileRuntime {
@@ -197,6 +202,7 @@ pub struct App {
     review_available: Option<bool>,
     pub shell: WryView,
     tabs: Vec<Tab>,
+    spaces: spaces::Spaces,
     groups: Groups,
     pub window: Window,
     pub downloads: Rc<RefCell<Downloads>>,
@@ -409,29 +415,36 @@ impl App {
                     adblock_cosmetic: memory.is_none(),
                     ..Config::default()
                 },
-                Session::default(),
+                WindowSpaces::default(),
             )
         } else {
             let store = BrowserStore::open(&dir)?;
             let mut config = Config::load(&dir);
             let saved = if fresh {
-                Session::default()
+                WindowSpaces::default()
             } else {
                 if let Some(placement) = store.window_placement(session_id)? {
                     config.placement = placement;
                 }
-                store.load_window_session(session_id)?
+                store.load_window_spaces(session_id)?
             };
             (Some(store), config, saved)
         };
         if let Some(r) = replay {
-            r.check(&saved)?;
+            r.check(
+                &saved
+                    .rows
+                    .iter()
+                    .find(|s| s.id == saved.active_id)
+                    .expect("loaded active space")
+                    .session,
+            )?;
         }
         if let Some(source) = ad_fixture.as_ref().or(library_fixture) {
             for raw in saved
-                .tabs
+                .rows
                 .iter()
-                .chain(saved.closed.iter())
+                .flat_map(|space| space.session.tabs.iter().chain(space.session.closed.iter()))
                 .filter_map(|t| t.url.as_deref())
             {
                 let u = Url::parse(raw)?;
@@ -502,12 +515,10 @@ impl App {
             state_dir: &dir,
         }
         .create_view(Surface::Shell, l.shell)?;
-        let mut tabs: Vec<_> = saved
-            .tabs
-            .into_iter()
-            .enumerate()
-            .map(|(i, t)| Tab::new(i as u64 + 1, t))
-            .collect();
+        let (mut spaces, mut tabs, mut next) = spaces::Spaces::restore(saved);
+        let active_space = spaces.active;
+        let next_group = spaces.next_group_floor();
+        let (stored_active, groups, closed) = spaces.take_meta(active_space);
         if let Some(benchmark) = memory {
             tabs = benchmark
                 .urls
@@ -523,12 +534,22 @@ impl App {
                     )
                 })
                 .collect();
+            next = tabs.len() as u64 + 1;
         }
-        if tabs.is_empty() {
-            tabs.push(Tab::new(1, SessionTab::default()));
-        }
-        let active = tabs.get(saved.active.unwrap_or(0)).unwrap_or(&tabs[0]).id;
-        let next = tabs.len() as u64 + 1;
+        let active = stored_active
+            .or_else(|| tabs.iter().find(|t| t.space == active_space).map(|t| t.id))
+            .unwrap_or_else(|| {
+                let mut tab = Tab::new(next, SessionTab::default());
+                tab.space = active_space;
+                let at = tabs
+                    .iter()
+                    .position(|t| t.space > active_space)
+                    .unwrap_or(tabs.len());
+                tabs.insert(at, tab);
+                let id = next;
+                next += 1;
+                id
+            });
         let mut app = Self {
             exit_requested: false,
             new_window_requested: false,
@@ -543,7 +564,8 @@ impl App {
             ai: AiSession::new(&dir, normal, ai_mock),
             shell,
             tabs,
-            groups: Groups::new(saved.groups.rows, saved.groups.next_id),
+            spaces,
+            groups: Groups::new(groups.rows, groups.next_id.max(next_group)),
             #[cfg(target_os = "macos")]
             fullscreen: window.fullscreen().is_some(),
             #[cfg(target_os = "macos")]
@@ -556,7 +578,7 @@ impl App {
                 && cfg!(any(target_os = "macos", target_os = "windows")),
             library: Default::default(),
             next,
-            closed: saved.closed,
+            closed,
             proxy,
             find_revision: 0,
             palette_serial: 0,
@@ -731,7 +753,8 @@ impl App {
                 let waiting = self.opening_start.is_some_and(|o| o.target == t.key());
                 let backdrop = behind == Some(t.key());
                 let active = t.id == self.active && (!waiting || behind.is_some());
-                let shown = page.has_area() && (active || backdrop);
+                let same_space = t.private || t.space == self.spaces.active;
+                let shown = same_space && page.has_area() && (active || backdrop);
                 if shown {
                     v.set_bounds(page)?;
                     #[cfg(target_os = "macos")]
@@ -744,6 +767,12 @@ impl App {
     }
     fn idx(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
+    }
+    fn tab_visible(&self, t: &Tab) -> bool {
+        t.private || t.space == self.spaces.active
+    }
+    fn idx_visible(&self, id: u64) -> Option<usize> {
+        self.idx(id).filter(|&i| self.tab_visible(&self.tabs[i]))
     }
     fn current(&self) -> usize {
         self.idx(self.active).expect("active tab exists")
@@ -867,24 +896,14 @@ impl App {
 
     pub fn save(&mut self) -> AppResult<()> {
         if self.dirty && self.store.is_some() {
-            let session = Session {
-                tabs: self
-                    .tabs
-                    .iter()
-                    .filter(|t| !t.private)
-                    .map(|t| t.state.clone())
-                    .collect(),
-                active: self
-                    .tabs
-                    .iter()
-                    .filter(|t| !t.private)
-                    .position(|t| t.id == self.active_normal),
-                closed: self.closed.clone(),
-                groups: self.normal_groups(),
-            };
+            let spaces = self.window_spaces();
             if let Some(db) = &mut self.store {
-                let placement = (!session.tabs.is_empty()).then_some(self.config.placement);
-                db.save_window_session(self.session_id, &session, placement)?;
+                let placement = spaces
+                    .rows
+                    .iter()
+                    .any(|s| !s.session.tabs.is_empty())
+                    .then_some(self.config.placement);
+                db.save_window_spaces(self.session_id, &spaces, placement)?;
             }
         }
         self.dirty = false;
@@ -941,6 +960,7 @@ impl App {
         let entries = self
             .tabs
             .iter()
+            .filter(|t| self.tab_visible(t))
             .map(|t| {
                 let mut entry =
                     json!({"id":t.id.to_string(),"title":t.title(),"unloaded":t.view.is_none() && t.url()!=ABOUT,"private":t.private});
@@ -1003,6 +1023,9 @@ impl App {
             .collect::<Vec<_>>();
         if !groups.is_empty() {
             msg["tabGroups"] = json!(groups);
+        }
+        if !current.private {
+            msg["spaces"] = self.spaces.snapshot();
         }
         self.shell_js(&format!("window.rustleUi?.tabs({msg})"))
     }
@@ -1163,7 +1186,7 @@ impl App {
     // A boolean read from the local page is ordered after preceding input.
     // While waiting, leave its owner visible and coalesce consecutive Cmd+T.
     fn select(&mut self, id: u64, focus: bool) -> AppResult<()> {
-        let Some(target) = self.idx(id) else {
+        let Some(target) = self.idx_visible(id) else {
             return Ok(());
         };
         self.start_check = None;
@@ -1181,7 +1204,12 @@ impl App {
                 std::iter::once(current).chain((0..self.tabs.len()).filter(|&i| i != current))
             {
                 let t = &self.tabs[source];
-                if t.private || t.busy || t.navigation != 0 || t.url() != ABOUT {
+                if t.private
+                    || !self.tab_visible(t)
+                    || t.busy
+                    || t.navigation != 0
+                    || t.url() != ABOUT
+                {
                     continue;
                 }
                 let Some(v) = t.view.as_ref().filter(|v| v.can_transfer_start()) else {
@@ -1215,7 +1243,9 @@ impl App {
             return Ok(());
         };
         self.start_check = None;
-        let mut source = self.key_index(check.source);
+        let mut source = self
+            .key_index(check.source)
+            .filter(|&i| self.tab_visible(&self.tabs[i]));
         if !clear
             && let Some(i) = source.take()
             && let Some(view) = &self.tabs[i].view
@@ -1391,6 +1421,7 @@ impl App {
         self.next = self.next.checked_add(1).ok_or("Too many tab identifiers")?;
         let mut t = Tab::new(id, state);
         t.private = private;
+        t.space = if private { 0 } else { self.spaces.active };
         t.state.group_id = t
             .state
             .group_id
@@ -1402,12 +1433,12 @@ impl App {
             t.history_skip_load = false;
         }
         let position = if t.state.pinned {
-            self.tabs.partition_point(|tab| tab.state.pinned)
+            self.space_end(t.space, private, true)
         } else {
             t.state
                 .group_id
-                .and_then(|id| end_of_group(&self.tabs, id, private))
-                .unwrap_or(self.tabs.len())
+                .and_then(|id| end_of_group(&self.tabs, id, private, t.space))
+                .unwrap_or_else(|| self.space_end(t.space, private, false))
         };
         self.tabs.insert(position, t);
         if let Err(e) = self.select(id, focus) {
@@ -1431,7 +1462,7 @@ impl App {
         focus_address: bool,
         source: Option<usize>,
     ) -> AppResult<()> {
-        let Some(index) = self.idx(id) else {
+        let Some(index) = self.idx_visible(id) else {
             return Ok(());
         };
         let needs_start_frame =
@@ -1534,14 +1565,16 @@ impl App {
         if pinned {
             tab.state.group_id = None;
         }
-        let dest = self.tabs.partition_point(|other| other.state.pinned);
+        let dest = self.space_end(tab.space, tab.private, true);
         self.tabs.insert(dest, tab);
         self.dirty = true;
         dest
     }
 
     fn set_tab_pinned(&mut self, id: u64, pinned: bool) -> AppResult<()> {
-        let Some(i) = self.idx(id) else { return Ok(()) };
+        let Some(i) = self.idx_visible(id) else {
+            return Ok(());
+        };
         if !self.tabs[i].can_pin() || self.tabs[i].state.pinned == pinned {
             return Ok(());
         }
@@ -1554,6 +1587,9 @@ impl App {
         let Some(plan) = request.plan(&self.tabs) else {
             return Ok(());
         };
+        if !self.tab_visible(&self.tabs[plan.source_index()]) {
+            return Ok(());
+        }
         plan.apply(&mut self.tabs);
         if !plan.private {
             // Persist the new ordinals and the existing active normal ID in
@@ -1582,7 +1618,12 @@ impl App {
                 .collect::<std::collections::HashMap<_, _>>();
             (self.groups.clone(), order, self.dirty)
         });
-        if !request.apply(&mut self.groups, &mut self.tabs, private) {
+        if !request.apply_in_space(
+            &mut self.groups,
+            &mut self.tabs,
+            private,
+            self.spaces.active,
+        ) {
             return Ok(());
         }
         if let Some((groups, order, dirty)) = old {
@@ -1601,40 +1642,44 @@ impl App {
     }
 
     fn close(&mut self, id: u64) -> AppResult<()> {
-        let Some(i) = self.idx(id) else {
+        let Some(i) = self.idx_visible(id) else {
             return Ok(());
         };
         if self.tabs.len() == 1 {
-            // The host commits this window alone, then drops its views.
             self.exit_requested = true;
             return Ok(());
         }
         if id == self.active {
-            let j = if i + 1 < self.tabs.len() {
-                i + 1
-            } else {
-                i - 1
-            };
             self.start_check = None;
             self.set_appearance(false)?;
-            self.select_ready(self.tabs[j].id, false, None)?;
+            let next = self.tabs[i + 1..]
+                .iter()
+                .chain(self.tabs[..i].iter().rev())
+                .find(|t| self.tab_visible(t))
+                .map(|t| t.id);
+            if let Some(id) = next {
+                self.select_ready(id, false, None)?;
+            } else if !self.close_fallback_space()? {
+                return Ok(());
+            }
         }
         if self.start_check.is_some_and(|check| check.target == id) {
             self.start_check = None;
         }
+        let Some(i) = self.idx(id) else { return Ok(()) };
         let old = self.tabs.remove(i);
         if old.private {
-            // Dropping this owner destroys the whole isolated website-data store.
             drop(old);
-            if !self.tabs.iter().any(|tab| tab.private) {
+            if !self.tabs.iter().any(|t| t.private) {
                 self.groups.clear_private();
             }
             return self.tabs_ui();
         }
         self.downloads.borrow_mut().view_closed(old.key());
-        self.closed.push(old.state);
-        if self.closed.len() > crate::storage::MAX_CLOSED_TABS {
-            self.closed.remove(0);
+        if old.space == self.spaces.active {
+            spaces::push_closed(&mut self.closed, old.state);
+        } else {
+            self.spaces.record_closed(old.space, old.state);
         }
         self.dirty = true;
         self.tabs_ui()?;
@@ -1642,19 +1687,22 @@ impl App {
     }
     pub fn close_window(&mut self, last: bool, last_tab: bool) -> AppResult<()> {
         if last && last_tab {
-            let mut closed = self.closed.clone();
+            let mut spaces = self.window_spaces();
             let active = &self.tabs[self.current()];
             if !active.private {
-                closed.push(active.state.clone());
+                let session = &mut spaces
+                    .rows
+                    .iter_mut()
+                    .find(|s| s.id == active.space)
+                    .expect("active ordinary space")
+                    .session;
+                spaces::push_closed(&mut session.closed, active.state.clone());
+                session.tabs.clear();
+                session.active = None;
             }
-            let session = Session {
-                closed,
-                groups: self.normal_groups(),
-                ..Session::default()
-            };
             let placement = (!active.private).then_some(self.config.placement);
             if let Some(store) = &mut self.store {
-                store.save_window_session(self.session_id, &session, placement)?;
+                store.save_window_spaces(self.session_id, &spaces, placement)?;
             }
         } else if let Some(store) = &mut self.store {
             store.delete_window_session(self.session_id)?;
@@ -1972,6 +2020,11 @@ impl App {
                 self.focus_content()?;
             }
             "newWindow" if new_window_request(body) => self.native(Action::NewWindow)?,
+            "space" => {
+                if let Some(command) = spaces::Command::decode(body) {
+                    self.space_command(command)?;
+                }
+            }
             "newTab" => self.native(Action::NewTab)?,
             "newPrivateTab" => self.native(Action::NewPrivateTab)?,
             "libraryList" => {
@@ -1999,7 +2052,7 @@ impl App {
                 } else {
                     palette_selection(body, &self.tabs, self.in_private())
                 };
-                if let Some(id) = id {
+                if let Some(id) = id.filter(|&id| self.idx_visible(id).is_some()) {
                     self.cancel_palette_focus();
                     self.select(id, false)?;
                 }

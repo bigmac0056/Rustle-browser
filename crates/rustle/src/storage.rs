@@ -28,7 +28,10 @@ const MAX_URL_BYTES: usize = 16_384;
 const MAX_TITLE_CHARS: usize = 300;
 const CONFIG_FILE: &str = "config.json";
 const DB_FILE: &str = "browser.sqlite3";
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+pub(crate) const DEFAULT_SPACE: u64 = 1;
+pub(crate) const DEFAULT_SPACE_NAME: &str = "Личное";
+pub(crate) const MAX_SPACES: usize = 12;
 pub(crate) const FIRST_SESSION_WINDOW: i64 = 1;
 pub(crate) const MAX_SESSION_WINDOWS: usize = 8;
 const STAGE3_SCHEMA: &str = "
@@ -112,6 +115,54 @@ const WINDOWS_SCHEMA: &str = "
     DROP TABLE legacy_session_tabs;
     DROP TABLE legacy_tab_groups;
     DROP TABLE legacy_session_meta;
+";
+const SPACES_SCHEMA: &str = "
+    ALTER TABLE session_meta ADD COLUMN active_space INTEGER NOT NULL DEFAULT 1 CHECK(active_space>0);
+    ALTER TABLE session_meta ADD COLUMN next_space_id INTEGER NOT NULL DEFAULT 2 CHECK(next_space_id>0);
+    ALTER TABLE session_tabs RENAME TO legacy_space_tabs;
+    ALTER TABLE tab_groups RENAME TO legacy_space_groups;
+    INSERT OR IGNORE INTO session_meta(id) SELECT window_id FROM legacy_space_tabs
+        UNION SELECT window_id FROM legacy_space_groups;
+    CREATE TABLE spaces (
+        window_id INTEGER NOT NULL CHECK(window_id>0),
+        id INTEGER NOT NULL CHECK(id>0 AND id<9223372036854775807),
+        name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 48),
+        PRIMARY KEY(window_id,id)
+    ) STRICT;
+    CREATE TABLE space_meta (
+        window_id INTEGER NOT NULL CHECK(window_id>0),
+        space_id INTEGER NOT NULL CHECK(space_id>0),
+        active INTEGER,
+        next_group_id INTEGER NOT NULL DEFAULT 1 CHECK(next_group_id>0),
+        PRIMARY KEY(window_id,space_id)
+    );
+    CREATE TABLE session_tabs (
+        window_id INTEGER NOT NULL DEFAULT 1 CHECK(window_id>0),
+        space_id INTEGER NOT NULL DEFAULT 1 CHECK(space_id>0),
+        bucket INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+        url TEXT, title TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),
+        group_id INTEGER CHECK(group_id BETWEEN 1 AND 9223372036854775806),
+        PRIMARY KEY(window_id,space_id,bucket,ordinal)
+    );
+    CREATE TABLE tab_groups (
+        window_id INTEGER NOT NULL DEFAULT 1 CHECK(window_id>0),
+        space_id INTEGER NOT NULL DEFAULT 1 CHECK(space_id>0),
+        id INTEGER NOT NULL CHECK(id BETWEEN 1 AND 9223372036854775806),
+        name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 48),
+        color TEXT NOT NULL CHECK(color IN ('blue','teal','green','amber','rose','violet')),
+        collapsed INTEGER NOT NULL CHECK(collapsed IN (0,1)),
+        PRIMARY KEY(window_id,space_id,id)
+    ) STRICT;
+    INSERT INTO spaces(window_id,id,name) SELECT id,1,'Личное' FROM session_meta;
+    INSERT INTO space_meta(window_id,space_id,active,next_group_id)
+        SELECT id,1,active,next_group_id FROM session_meta;
+    INSERT INTO session_tabs(window_id,space_id,bucket,ordinal,url,title,x,y,pinned,group_id)
+        SELECT window_id,1,bucket,ordinal,url,title,x,y,pinned,group_id FROM legacy_space_tabs;
+    INSERT INTO tab_groups(window_id,space_id,id,name,color,collapsed)
+        SELECT window_id,1,id,name,color,collapsed FROM legacy_space_groups;
+    DROP TABLE legacy_space_tabs;
+    DROP TABLE legacy_space_groups;
 ";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -566,6 +617,34 @@ pub struct Session {
     pub(crate) groups: NormalGroups,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedSpace {
+    pub id: u64,
+    pub name: String,
+    pub session: Session,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WindowSpaces {
+    pub active_id: u64,
+    pub next_id: u64,
+    pub rows: Vec<SavedSpace>,
+}
+
+impl Default for WindowSpaces {
+    fn default() -> Self {
+        Self {
+            active_id: DEFAULT_SPACE,
+            next_id: DEFAULT_SPACE + 1,
+            rows: vec![SavedSpace {
+                id: DEFAULT_SPACE,
+                name: DEFAULT_SPACE_NAME.to_owned(),
+                session: Session::default(),
+            }],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NormalGroups {
     pub rows: Vec<Group>,
@@ -644,6 +723,7 @@ pub enum StoreError {
     InvalidRecordUrl,
     BookmarksFull,
     ImportTooLarge,
+    InvalidSpaces,
     UnsupportedSchema(i64),
 }
 
@@ -663,6 +743,9 @@ impl fmt::Display for StoreError {
                 f,
                 "В одном импорте допустимо не больше {MAX_IMPORT_ROWS} записей."
             ),
+            Self::InvalidSpaces => {
+                f.write_str("Профиль содержит недопустимое состояние пространств.")
+            }
             Self::UnsupportedSchema(version) => write!(
                 f,
                 "Версия схемы профиля {version} не поддерживается (ожидалась {SCHEMA_VERSION} или старее)."
@@ -680,6 +763,7 @@ impl Error for StoreError {
             | Self::InvalidRecordUrl
             | Self::BookmarksFull
             | Self::ImportTooLarge
+            | Self::InvalidSpaces
             | Self::UnsupportedSchema(_) => None,
         }
     }
@@ -727,7 +811,7 @@ impl BrowserStore {
         db.execute_batch("PRAGMA trusted_schema = OFF;")?;
         match schema_version(&db)? {
             SCHEMA_VERSION => (),
-            0..=3 => {
+            0..=4 => {
                 // Recheck under the reservation so two first-openers cannot
                 // race either the old pin extension or the v3 session migration.
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -751,12 +835,15 @@ impl BrowserStore {
                         }
                         tx.execute_batch(GROUP_SCHEMA)?;
                     }
-                    3 => (),
+                    3 | 4 => (),
                     SCHEMA_VERSION => (),
                     unknown => return Err(StoreError::UnsupportedSchema(unknown)),
                 }
-                if current < SCHEMA_VERSION {
+                if current < 4 {
                     tx.execute_batch(WINDOWS_SCHEMA)?;
+                }
+                if current < SCHEMA_VERSION {
+                    tx.execute_batch(SPACES_SCHEMA)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 }
                 tx.commit()?;
@@ -1067,17 +1154,72 @@ impl BrowserStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM session_tabs WHERE window_id=?1", [window])?;
         tx.execute("DELETE FROM tab_groups WHERE window_id=?1", [window])?;
+        tx.execute("DELETE FROM space_meta WHERE window_id=?1", [window])?;
+        tx.execute("DELETE FROM spaces WHERE window_id=?1", [window])?;
         tx.execute("DELETE FROM session_meta WHERE id=?1", [window])?;
         tx.commit()?;
         Ok(())
     }
 
     pub(crate) fn load_window_session(&self, window: i64) -> StoreResult<Session> {
+        let spaces = self.load_window_spaces(window)?;
+        Ok(spaces
+            .rows
+            .into_iter()
+            .find(|s| s.id == spaces.active_id)
+            .ok_or(StoreError::InvalidSpaces)?
+            .session)
+    }
+
+    pub(crate) fn load_window_spaces(&self, window: i64) -> StoreResult<WindowSpaces> {
         let tx = self.db.unchecked_transaction()?;
+        let pair = tx
+            .query_row(
+                "SELECT active_space,next_space_id FROM session_meta WHERE id=?1",
+                [window],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        let mut query = tx.prepare(
+            "SELECT id, substr(name,1,49) FROM spaces WHERE window_id=?1 ORDER BY id LIMIT ?2",
+        )?;
+        let definitions = query
+            .query_map(params![window, MAX_SPACES as i64 + 1], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        let Some((active, next)) = pair else {
+            if definitions.is_empty() {
+                return Ok(WindowSpaces::default());
+            }
+            return Err(StoreError::InvalidSpaces);
+        };
+        let mut rows = Vec::with_capacity(definitions.len());
+        for (id, name) in definitions {
+            rows.push(SavedSpace {
+                id: u64::try_from(id).map_err(|_| StoreError::InvalidSpaces)?,
+                name,
+                session: Self::load_slice(&tx, window, id)?,
+            });
+        }
+        let spaces = WindowSpaces {
+            active_id: u64::try_from(active).map_err(|_| StoreError::InvalidSpaces)?,
+            next_id: u64::try_from(next).map_err(|_| StoreError::InvalidSpaces)?,
+            rows,
+        };
+        if !spaces.valid() {
+            return Err(StoreError::InvalidSpaces);
+        }
+        tx.commit()?;
+        Ok(spaces)
+    }
+
+    fn load_slice(tx: &Connection, window: i64, space: i64) -> StoreResult<Session> {
         let (active_ordinal, next_id) = tx
             .query_row(
-                "SELECT active, next_group_id FROM session_meta WHERE id = ?1",
-                [window],
+                "SELECT active, next_group_id FROM space_meta WHERE window_id=?1 AND space_id=?2",
+                params![window, space],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0).ok(),
@@ -1093,11 +1235,11 @@ impl BrowserStore {
         let rows = {
             let mut query = tx.prepare(
                 "SELECT id, name, color, collapsed FROM tab_groups
-                 WHERE window_id = ?1 AND typeof(id) = 'integer' AND id > 0 AND length(CAST(name AS BLOB)) <= 192
-                 ORDER BY id LIMIT ?2",
+                 WHERE window_id=?1 AND space_id=?2 AND typeof(id) = 'integer' AND id > 0 AND length(CAST(name AS BLOB)) <= 192
+                 ORDER BY id LIMIT ?3",
             )?;
             query
-                .query_map(params![window, MAX_GROUPS as i64], |r| {
+                .query_map(params![window, space, MAX_GROUPS as i64], |r| {
                     let parsed = || {
                         Some(Group {
                             id: u64::try_from(r.get::<_, i64>(0).ok()?).ok()?,
@@ -1120,10 +1262,10 @@ impl BrowserStore {
         let known = groups.rows.iter().map(|g| g.id).collect::<HashSet<_>>();
         let read_bucket = |bucket, direction: &str, limit| -> StoreResult<Vec<(i64, SessionTab)>> {
             let sql = format!(
-                "SELECT ordinal, url, title, x, y, pinned, group_id FROM session_tabs WHERE window_id=?1 AND bucket = ?2 AND typeof(ordinal) = 'integer' AND ordinal >= 0 ORDER BY ordinal {direction} LIMIT ?3"
+                "SELECT ordinal, url, title, x, y, pinned, group_id FROM session_tabs WHERE window_id=?1 AND space_id=?2 AND bucket=?3 AND typeof(ordinal) = 'integer' AND ordinal >= 0 ORDER BY ordinal {direction} LIMIT ?4"
             );
             let mut query = tx.prepare(&sql)?;
-            let rows = query.query_map(params![window, bucket, limit], |r| {
+            let rows = query.query_map(params![window, space, bucket, limit], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     session_row(
@@ -1144,16 +1286,15 @@ impl BrowserStore {
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
-        let mut tabs = read_bucket(0, "ASC", MAX_OPEN_TABS as i64)?;
+        let mut tabs = read_bucket(0, "ASC", MAX_OPEN_TABS as i64 + 1)?;
         tabs.sort_by_key(|(_, tab)| !tab.pinned);
         contiguous_memberships(tabs.iter_mut().map(|(_, tab)| &mut tab.group_id));
-        let mut closed = read_bucket(1, "DESC", MAX_CLOSED_TABS as i64)?;
+        let mut closed = read_bucket(1, "DESC", MAX_CLOSED_TABS as i64 + 1)?;
         closed.reverse();
         let active = tabs
             .iter()
             .position(|(ordinal, _)| Some(*ordinal) == active_ordinal)
             .or_else(|| (!tabs.is_empty()).then_some(0));
-        tx.commit()?;
         Ok(Session {
             tabs: tabs.into_iter().map(|(_, tab)| tab).collect(),
             active,
@@ -1167,64 +1308,93 @@ impl BrowserStore {
         self.save_window_session(FIRST_SESSION_WINDOW, session, None)
     }
 
+    // Legacy single-slice adapter used by pre-Space storage tests.
+    #[cfg(test)]
     pub(crate) fn save_window_session(
         &mut self,
         window: i64,
         session: &Session,
         placement: Option<TabPlacement>,
     ) -> StoreResult<()> {
+        let mut session = session.clone();
+        session.tabs.truncate(MAX_OPEN_TABS);
+        if session.closed.len() > MAX_CLOSED_TABS {
+            session
+                .closed
+                .drain(..session.closed.len() - MAX_CLOSED_TABS);
+        }
+        let mut spaces = self.load_window_spaces(window)?;
+        let current = spaces
+            .rows
+            .iter_mut()
+            .find(|s| s.id == spaces.active_id)
+            .ok_or(StoreError::InvalidSpaces)?;
+        current.session = session;
+        self.save_window_spaces(window, &spaces, placement)
+    }
+
+    pub(crate) fn save_window_spaces(
+        &mut self,
+        window: i64,
+        spaces: &WindowSpaces,
+        placement: Option<TabPlacement>,
+    ) -> StoreResult<()> {
+        if window <= 0 || !spaces.valid() {
+            return Err(StoreError::InvalidSpaces);
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM session_tabs WHERE window_id=?1", [window])?;
         tx.execute("DELETE FROM tab_groups WHERE window_id=?1", [window])?;
-        let groups = normal_groups(session.groups.rows.iter().cloned(), session.groups.next_id);
-        let known = groups.rows.iter().map(|g| g.id).collect::<HashSet<_>>();
-        {
+        tx.execute("DELETE FROM space_meta WHERE window_id=?1", [window])?;
+        tx.execute("DELETE FROM spaces WHERE window_id=?1", [window])?;
+        tx.execute(
+            "INSERT INTO session_meta(id,placement,active_space,next_space_id) VALUES (?1,?2,?3,?4)
+            ON CONFLICT(id) DO UPDATE SET active_space=excluded.active_space,
+               next_space_id=excluded.next_space_id,placement=coalesce(excluded.placement,session_meta.placement)",
+            params![window,placement.map(|p| p.as_str()),spaces.active_id as i64,spaces.next_id as i64],
+        )?;
+        for saved in &spaces.rows {
+            let space = saved.id as i64;
+            let s = &saved.session;
+            tx.execute(
+                "INSERT INTO spaces(window_id,id,name) VALUES (?1,?2,?3)",
+                params![window, space, saved.name],
+            )?;
+            let groups = normal_groups(s.groups.rows.iter().cloned(), s.groups.next_id);
+            let known = groups.rows.iter().map(|g| g.id).collect::<HashSet<_>>();
+            tx.execute("INSERT INTO space_meta(window_id,space_id,active,next_group_id) VALUES (?1,?2,?3,?4)",
+                params![window,space,s.active.filter(|&index| index < s.tabs.len()).map(|i|i as i64),groups.next_id as i64])?;
             let mut insert = tx.prepare(
-                "INSERT INTO tab_groups (window_id, id, name, color, collapsed) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO tab_groups (window_id,space_id,id,name,color,collapsed) VALUES (?1,?2,?3,?4,?5,?6)",
             )?;
             for g in &groups.rows {
                 insert.execute(params![
                     window,
+                    space,
                     g.id as i64,
                     g.name,
                     g.color.as_str(),
                     g.collapsed
                 ])?;
             }
-        }
-        let tab_count = session.tabs.len().min(MAX_OPEN_TABS);
-        let active = session
-            .active
-            .filter(|&index| index < tab_count)
-            .map(|i| i as i64);
-        tx.execute(
-            "
-            INSERT INTO session_meta (id, active, next_group_id, placement) VALUES (?1, ?2, ?3, ?4)
-            ON CONFLICT(id) DO UPDATE SET active=excluded.active, next_group_id=excluded.next_group_id,
-                placement=coalesce(excluded.placement, session_meta.placement)
-        ",
-            params![window, active, groups.next_id as i64, placement.map(|p| p.as_str())],
-        )?;
-        {
             let mut insert = tx.prepare(
-                "
-                INSERT INTO session_tabs (window_id,bucket,ordinal,url,title,x,y,pinned,group_id)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-            ",
+                "INSERT INTO session_tabs(window_id,space_id,bucket,ordinal,url,title,x,y,pinned,group_id)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             )?;
-            let mut write_bucket = |bucket, items: &[SessionTab]| -> StoreResult<()> {
+            for (bucket, items) in [(0_i64, &s.tabs), (1, &s.closed)] {
                 let mut items = items
                     .iter()
                     .map(|t| session_row(t, &known))
                     .collect::<Vec<_>>();
                 if bucket == 0 {
-                    contiguous_memberships(items.iter_mut().map(|tab| &mut tab.group_id));
+                    contiguous_memberships(items.iter_mut().map(|t| &mut t.group_id));
                 }
                 for (ordinal, tab) in items.into_iter().enumerate() {
                     insert.execute(params![
                         window,
+                        space,
                         bucket,
                         ordinal as i64,
                         tab.url,
@@ -1235,16 +1405,43 @@ impl BrowserStore {
                         tab.group_id.map(|id| id as i64)
                     ])?;
                 }
-                Ok(())
-            };
-            write_bucket(0_i64, &session.tabs[..tab_count])?;
-            write_bucket(
-                1_i64,
-                &session.closed[session.closed.len().saturating_sub(MAX_CLOSED_TABS)..],
-            )?;
+            }
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+impl WindowSpaces {
+    fn valid(&self) -> bool {
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        let mut group_ids = HashSet::new();
+        !self.rows.is_empty()
+            && self.rows.len() <= MAX_SPACES
+            && self.next_id <= i64::MAX as u64
+            && self.rows.iter().any(|s| s.id == self.active_id)
+            && self
+                .rows
+                .iter()
+                .map(|s| s.session.tabs.len())
+                .sum::<usize>()
+                <= MAX_OPEN_TABS
+            && self.rows.iter().all(|s| {
+                s.id > 0
+                    && s.id < self.next_id
+                    && ids.insert(s.id)
+                    && group_name(&s.name).as_deref() == Some(&s.name)
+                    && names.insert(s.name.to_lowercase())
+                    && s.session.groups.rows.len() <= MAX_GROUPS
+                    && s.session
+                        .groups
+                        .rows
+                        .iter()
+                        .filter(|g| g.id > 0 && g.id < NORMAL_END)
+                        .all(|g| group_ids.insert(g.id))
+                    && s.session.closed.len() <= MAX_CLOSED_TABS
+            })
     }
 }
 
@@ -1658,7 +1855,7 @@ mod tests {
         }
         let mut a = BrowserStore::open(&profile.0).unwrap();
         let mut b = BrowserStore::open(&profile.0).unwrap();
-        assert_eq!(schema_version(&a.db).unwrap(), 4);
+        assert_eq!(schema_version(&a.db).unwrap(), SCHEMA_VERSION);
         assert_eq!(a.restore_windows().unwrap(), vec![1]);
         assert_eq!(a.next_window_id().unwrap(), 2);
         assert_eq!(a.window_placement(1).unwrap(), None);
@@ -1753,6 +1950,130 @@ mod tests {
         store.delete_window_session(3).unwrap();
         assert_eq!(store.restore_windows().unwrap(), vec![1]);
         assert_eq!(store.load_window_session(1).unwrap(), Session::default());
+    }
+
+    #[test]
+    fn v4_spaces_migration_retains_two_windows_and_rolls_back_bulk_changes() {
+        let profile = TestProfile::new();
+        let path = profile.0.join(DB_FILE);
+        {
+            let legacy = Connection::open(&path).unwrap();
+            for schema in [STAGE3_SCHEMA, STAGE4_SCHEMA, STAGE5_SCHEMA] {
+                legacy.execute_batch(schema).unwrap();
+            }
+            legacy
+                .execute_batch(
+                    "ALTER TABLE session_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+                )
+                .unwrap();
+            legacy.execute_batch(GROUP_SCHEMA).unwrap();
+            legacy.execute_batch(WINDOWS_SCHEMA).unwrap();
+            legacy
+                .execute_batch(
+                    "PRAGMA user_version=4;
+                 INSERT INTO session_meta VALUES (1,1,8,'left'),(2,0,9,'right');
+                 INSERT INTO tab_groups VALUES (1,4,'Group A','teal',1),(2,4,'Group B','rose',0);
+                 INSERT INTO session_tabs VALUES
+                    (1,0,0,'https://old.test/pin','Pinned',0,4,1,NULL),
+                    (1,0,1,'https://old.test/a','A',0,18,0,4),
+                    (1,1,0,'https://old.test/closed','Closed',0,7,0,4),
+                    (2,0,0,'https://old.test/b','B',0,2,0,4);",
+                )
+                .unwrap();
+        }
+        let mut a = BrowserStore::open(&profile.0).unwrap();
+        let b = BrowserStore::open(&profile.0).unwrap();
+        assert_eq!(schema_version(&a.db).unwrap(), 5);
+        assert_eq!(a.restore_windows().unwrap(), vec![1, 2]);
+        assert_eq!(a.window_placement(1).unwrap(), Some(TabPlacement::Left));
+        assert_eq!(b.window_placement(2).unwrap(), Some(TabPlacement::Right));
+        let migrated = a.load_window_spaces(1).unwrap();
+        let untouched = b.load_window_spaces(2).unwrap();
+        assert_eq!(migrated.active_id, 1);
+        assert_eq!(migrated.rows[0].name, DEFAULT_SPACE_NAME);
+        assert_eq!(migrated.rows[0].session.active, Some(1));
+        assert!(migrated.rows[0].session.tabs[0].pinned);
+        assert_eq!(migrated.rows[0].session.tabs[1].scroll_y, 18.);
+        assert_eq!(migrated.rows[0].session.closed[0].group_id, Some(4));
+        assert_eq!(untouched.rows[0].session.groups.rows[0].id, 4);
+
+        let mut changed = migrated.clone();
+        changed.active_id = 2;
+        changed.next_id = 3;
+        changed.rows.push(SavedSpace {
+            id: 2,
+            name: "Работа".into(),
+            session: Session {
+                tabs: vec![SessionTab {
+                    group_id: Some(8),
+                    ..tab(13)
+                }],
+                active: Some(0),
+                groups: NormalGroups {
+                    rows: vec![group(8, "Moved")],
+                    next_id: 9,
+                },
+                ..Default::default()
+            },
+        });
+        a.db.execute_batch(
+            "CREATE TEMP TRIGGER reject_space BEFORE INSERT ON spaces WHEN NEW.id=2
+             BEGIN SELECT RAISE(ABORT,'injected'); END;",
+        )
+        .unwrap();
+        assert!(a.save_window_spaces(1, &changed, None).is_err());
+        assert_eq!(a.load_window_spaces(1).unwrap(), migrated);
+        assert_eq!(b.load_window_spaces(2).unwrap(), untouched);
+        a.db.execute_batch("DROP TRIGGER reject_space;").unwrap();
+        a.save_window_spaces(1, &changed, None).unwrap();
+        let fresh = BrowserStore::open(&profile.0).unwrap();
+        assert_eq!(fresh.load_window_spaces(1).unwrap(), changed);
+        assert_eq!(fresh.load_window_spaces(2).unwrap(), untouched);
+    }
+
+    #[test]
+    fn spaces_refuse_duplicate_names_ids_and_tab_overflow_before_writing() {
+        let mut store = memory();
+        let mut original = WindowSpaces::default();
+        original.rows[0].session.tabs.push(tab(3));
+        original.rows[0].session.active = Some(0);
+        store.save_window_spaces(1, &original, None).unwrap();
+        let mut template = original.clone();
+        template.next_id = 3;
+        template.rows.push(SavedSpace {
+            id: 2,
+            name: "Второе".into(),
+            session: Session::default(),
+        });
+        for mutation in 0..5 {
+            let mut bad = template.clone();
+            match mutation {
+                0 => bad.rows[1].name = "личное".into(),
+                1 => bad.rows[1].id = 1,
+                2 => bad.active_id = 91,
+                3 => bad.rows[1].session.tabs = (1..=MAX_OPEN_TABS).map(tab).collect(),
+                _ => bad.rows[1].name = "   ".into(),
+            }
+            assert!(matches!(
+                store.save_window_spaces(1, &bad, None),
+                Err(StoreError::InvalidSpaces)
+            ));
+            assert_eq!(store.load_window_spaces(1).unwrap(), original);
+        }
+        let mut groups = template;
+        for space in &mut groups.rows {
+            space
+                .session
+                .groups
+                .rows
+                .push(group(2, "Collision across spaces"));
+            space.session.groups.next_id = 3;
+        }
+        assert!(matches!(
+            store.save_window_spaces(1, &groups, None),
+            Err(StoreError::InvalidSpaces)
+        ));
+        assert_eq!(store.load_window_spaces(1).unwrap(), original);
     }
 
     #[test]
@@ -1865,7 +2186,7 @@ mod tests {
              INSERT INTO tab_groups(id,name,color,collapsed) VALUES (0,'Zero','blue',0),(8,'Unknown color','#fff',0),(9,'Bad collapse','blue',2);
              UPDATE session_tabs SET group_id=9 WHERE bucket=0 AND ordinal=2;
              UPDATE session_tabs SET group_id=2 WHERE bucket=0 AND ordinal=3;
-             UPDATE session_meta SET next_group_id=1;
+             UPDATE space_meta SET next_group_id=1;
              PRAGMA ignore_check_constraints=OFF;"
         ).unwrap();
         let restored = store.load_session().unwrap();

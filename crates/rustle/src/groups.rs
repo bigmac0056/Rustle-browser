@@ -98,6 +98,12 @@ impl Groups {
         self.current(private).any(|g| g.id == id)
     }
 
+    pub(crate) fn replace_normal(&mut self, groups: Vec<Group>, next: u64) {
+        self.rows.retain(Group::private);
+        self.rows.extend(groups);
+        self.next_normal = next;
+    }
+
     pub(crate) fn clear_private(&mut self) {
         self.rows.retain(|g| !g.private());
         // Do not recycle old private identifiers during the process: a queued
@@ -220,7 +226,18 @@ impl GroupCommand {
         (v == 1).then_some(request)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply(self, groups: &mut Groups, tabs: &mut Vec<Tab>, private: bool) -> bool {
+        self.apply_in_space(groups, tabs, private, crate::storage::DEFAULT_SPACE)
+    }
+
+    pub(crate) fn apply_in_space(
+        self,
+        groups: &mut Groups,
+        tabs: &mut Vec<Tab>,
+        private: bool,
+        space: u64,
+    ) -> bool {
         match self {
             Self::Create {
                 tab_id,
@@ -228,9 +245,10 @@ impl GroupCommand {
                 color,
                 ..
             } => {
-                let (Some(index), Some(name)) =
-                    (eligible_tab(tabs, &tab_id, private), group_name(&name))
-                else {
+                let (Some(index), Some(name)) = (
+                    eligible_tab(tabs, &tab_id, private, space),
+                    group_name(&name),
+                ) else {
                     return false;
                 };
                 if tabs[index].state.group_id.is_some()
@@ -308,7 +326,7 @@ impl GroupCommand {
                 position,
                 ..
             } => {
-                let Some(from) = eligible_tab(tabs, &tab_id, private) else {
+                let Some(from) = eligible_tab(tabs, &tab_id, private, space) else {
                     return false;
                 };
                 let dest_group = match group_id {
@@ -327,7 +345,7 @@ impl GroupCommand {
                 // source removal. All checks happen before touching the live vector.
                 let slot = match (target_id, position) {
                     (Some(anchor), Some(side)) => {
-                        let Some(target) = eligible_tab(tabs, &anchor, private) else {
+                        let Some(target) = eligible_tab(tabs, &anchor, private, space) else {
                             return false;
                         };
                         if target == from || tabs[target].state.group_id != dest_group {
@@ -336,7 +354,8 @@ impl GroupCommand {
                         target + usize::from(matches!(side, Position::After))
                     }
                     (None, None) => match dest_group.or(source_group) {
-                        Some(id) => end_of_group(tabs, id, private).unwrap_or(tabs.len()),
+                        Some(id) => end_of_group(tabs, id, private, space)
+                            .unwrap_or_else(|| end_of_lane(tabs, private, space)),
                         None => return false,
                     },
                     _ => return false,
@@ -356,7 +375,10 @@ impl GroupCommand {
                     return false;
                 };
                 groups.rows.retain(|g| g.id != id);
-                for tab in tabs.iter_mut().filter(|t| t.private == private) {
+                for tab in tabs
+                    .iter_mut()
+                    .filter(|t| t.private == private && (private || t.space == space))
+                {
                     if tab.state.group_id == Some(id) {
                         tab.state.group_id = None;
                     }
@@ -367,15 +389,27 @@ impl GroupCommand {
     }
 }
 
-fn eligible_tab(tabs: &[Tab], raw: &str, private: bool) -> Option<usize> {
+fn eligible_tab(tabs: &[Tab], raw: &str, private: bool, space: u64) -> Option<usize> {
     let id = canonical_tab_id(raw)?;
-    tabs.iter()
-        .position(|t| t.id == id && t.private == private && !t.state.pinned)
+    tabs.iter().position(|t| {
+        t.id == id && t.private == private && (private || t.space == space) && !t.state.pinned
+    })
 }
 
-pub(crate) fn end_of_group(tabs: &[Tab], id: u64, private: bool) -> Option<usize> {
+fn end_of_lane(tabs: &[Tab], private: bool, space: u64) -> usize {
+    if private {
+        return tabs.len();
+    }
     tabs.iter()
-        .rposition(|t| t.state.group_id == Some(id) && t.private == private)
+        .rposition(|t| !t.private && t.space == space)
+        .map_or(tabs.len(), |i| i + 1)
+}
+
+pub(crate) fn end_of_group(tabs: &[Tab], id: u64, private: bool, space: u64) -> Option<usize> {
+    tabs.iter()
+        .rposition(|t| {
+            t.state.group_id == Some(id) && t.private == private && (private || t.space == space)
+        })
         .map(|index| index + 1)
 }
 

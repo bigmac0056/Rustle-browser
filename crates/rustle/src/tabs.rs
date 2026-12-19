@@ -31,6 +31,7 @@ pub struct Pending {
 pub struct Tab {
     pub id: u64,
     pub generation: u64,
+    pub space: u64,
     pub navigation: u64,
     pub private: bool,
     pub private_search: Option<rustle_core::SearchEngine>,
@@ -55,6 +56,7 @@ impl Tab {
         Self {
             id,
             generation: 0,
+            space: crate::storage::DEFAULT_SPACE,
             navigation: 0,
             private: false,
             private_search: None,
@@ -155,7 +157,7 @@ pub(crate) struct TabMove {
     position: MovePosition,
 }
 
-fn canonical_tab_id(s: &str) -> Option<u64> {
+pub(crate) fn canonical_tab_id(s: &str) -> Option<u64> {
     let first = *s.as_bytes().first()?;
     (first != b'0' && s.len() <= 20 && s.bytes().all(|c| c.is_ascii_digit()))
         .then(|| s.parse().ok())
@@ -221,16 +223,17 @@ impl TabMove {
         let from = tabs.iter().position(|t| t.id == self.id)?;
         let anchor = tabs.iter().position(|t| t.id == self.target)?;
         let lane = (
+            tabs[from].space,
             tabs[from].private,
             tabs[from].state.pinned,
             tabs[from].state.group_id,
         );
-        let private = lane.0;
+        let private = lane.1;
         // Reject crossing even a single intervening tab in a different
         // region. A drag cannot move an item through a privacy/pin boundary.
         if tabs[from.min(anchor)..=from.max(anchor)]
             .iter()
-            .any(|t| (t.private, t.state.pinned, t.state.group_id) != lane)
+            .any(|t| (t.space, t.private, t.state.pinned, t.state.group_id) != lane)
         {
             return None;
         }
@@ -248,6 +251,9 @@ pub(crate) struct TabMovePlan {
 }
 
 impl TabMovePlan {
+    pub(crate) fn source_index(&self) -> usize {
+        self.from
+    }
     pub(crate) fn apply(&self, tabs: &mut [Tab]) {
         rotate_tab(tabs, self.from, self.to);
     }
