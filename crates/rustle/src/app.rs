@@ -1659,6 +1659,33 @@ impl App {
     fn create(&mut self, state: SessionTab, focus: bool) -> AppResult<()> {
         self.create_tab(state, focus, false, false)
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_external_link(&mut self, url: Url) -> AppResult<bool> {
+        // Defense in depth independent of which window the process router chose.
+        if self.memory
+            || self.browser_profile != ProfileId::Default
+            || self.in_private()
+            || !crate::external_links::is_web_link(&url)
+        {
+            return Ok(false);
+        }
+        if self.tabs.len() >= storage::MAX_OPEN_TABS {
+            self.status("Достигнут предел вкладок.")?;
+            return Ok(false);
+        }
+        let before = self.tabs.len();
+        self.create_tab(
+            SessionTab {
+                url: Some(url.into()),
+                ..SessionTab::default()
+            },
+            false,
+            false,
+            false,
+        )?;
+        Ok(self.tabs.len() > before)
+    }
+
     fn create_tab(
         &mut self,
         state: SessionTab,

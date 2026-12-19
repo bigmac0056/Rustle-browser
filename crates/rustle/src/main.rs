@@ -17,6 +17,8 @@ mod browser_profile;
 #[allow(unsafe_code)]
 mod compare_view;
 mod downloads;
+#[cfg(target_os = "macos")]
+mod external_links;
 mod llm;
 mod memory_benchmark;
 #[allow(unsafe_code)]
@@ -387,6 +389,14 @@ fn run() -> AppResult<()> {
             }
             *flow = ControlFlow::WaitUntil(wake);
             match event {
+                #[cfg(target_os = "macos")]
+                Event::Opened { urls } if allow_windows => {
+                    if host.open_external_urls(target, urls).is_err() {
+                        // External URLs can contain sensitive paths and queries.
+                        // Do not print the payload or its engine error.
+                        eprintln!("Rustle: не удалось открыть внешнюю ссылку.");
+                    }
+                }
                 Event::WindowEvent {
                     window_id, event, ..
                 } => {
@@ -705,7 +715,7 @@ impl ProfileHost {
         &mut self,
         target: &EventLoopWindowTarget<Routed>,
         owner: ProfileId,
-    ) -> AppResult<()> {
+    ) -> AppResult<u64> {
         if self.windows.len() >= storage::MAX_SESSION_WINDOWS {
             return Err("Достигнут предел открытых окон.".into());
         }
@@ -714,6 +724,52 @@ impl ProfileHost {
         profile.next_session = session_id.checked_add(1).ok_or("Too many saved windows")?;
         let (instance, app) = self.launch(target, owner, session_id, true, true)?;
         self.windows.insert(instance, app);
+        Ok(instance)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_external_urls(
+        &mut self,
+        target: &EventLoopWindowTarget<Routed>,
+        urls: Vec<url::Url>,
+    ) -> AppResult<()> {
+        let links = external_links::accepted(urls);
+        if links.is_empty() {
+            return Ok(());
+        }
+        let destination = match external_links::destination(
+            self.focused_instance,
+            self.windows
+                .iter()
+                .map(|(&id, app)| (id, app.browser_profile, app.in_private())),
+        ) {
+            Some(id) => id,
+            None => self.new_window(target, ProfileId::Default)?,
+        };
+        let app = self
+            .windows
+            .get_mut(&destination)
+            .ok_or("External link window no longer exists.")?;
+        let mut opened = false;
+        let mut failed = false;
+        for link in links {
+            match app.open_external_link(link) {
+                Ok(true) => opened = true,
+                Ok(false) => break,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if opened {
+            app.window.set_minimized(false);
+            app.window.set_focus();
+        }
+        if failed {
+            let _ = app.status("Не удалось открыть внешнюю ссылку.");
+            return Err("External link failed.".into());
+        }
         Ok(())
     }
 
