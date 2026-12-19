@@ -1,5 +1,10 @@
 name: Arch Linux preview
 on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: package
   push:
     branches: [codex/linux-integration]
   workflow_dispatch:

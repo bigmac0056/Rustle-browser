@@ -204,6 +204,8 @@ fn frame_color(window: &Window, config: &Config) {
 }
 
 pub struct App {
+    updates_enabled: bool,
+    last_update: Option<String>,
     #[cfg(target_os = "windows")]
     caption: (bool, bool),
     #[cfg(target_os = "macos")]
@@ -264,7 +266,6 @@ pub struct App {
     accept_focus: bool,
     memory: bool,
     blocker: Rc<RefCell<Blocker>>,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     sponsor: crate::sponsor::Service,
     pending_blocker_reload: Option<(ViewKey, String)>,
     #[cfg(target_os = "macos")]
@@ -722,6 +723,11 @@ impl App {
             downloads,
             active,
             active_normal: active,
+            updates_enabled: normal
+                && !cfg!(debug_assertions)
+                && memory.is_none()
+                && option_env!("RUSTLE_BUILD").is_some(),
+            last_update: None,
             private_available: memory.is_none()
                 && cfg!(any(target_os = "macos", target_os = "windows")),
             library: Default::default(),
@@ -755,7 +761,6 @@ impl App {
             accept_focus: !avoid_focus,
             memory: memory.is_some(),
             blocker,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             sponsor: Default::default(),
             pending_blocker_reload: None,
             #[cfg(target_os = "macos")]
@@ -1471,7 +1476,7 @@ impl App {
         let adblock = json!({"host":bh,"siteDisabled":bypass,"network":!windows_private && self.config.adblock_network,
             "cosmetic":!cfg!(target_os="windows") && self.config.adblock_cosmetic,
             "scriptlets":cfg!(target_os="macos") && self.config.adblock_scriptlets,"state":phase,
-            "sponsor":(cfg!(any(target_os="macos",target_os="linux")) && !current.private).then_some(self.config.adblock_sponsor),
+            "sponsor":(!current.private).then_some(self.config.adblock_sponsor),
             "youtube":(cfg!(target_os="macos") || (cfg!(target_os="linux") && !current.private)) && self.config.adblock_youtube,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
         let mut msg = json!({"managerEnabled":self.store.is_some(),"nativePopup":cfg!(target_os="macos"),"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
@@ -2766,6 +2771,11 @@ impl App {
                     t.repaint = true;
                 }
             }
+            "updates" if self.updates_enabled && !self.in_private() => {
+                if crate::updates::command(body) {
+                    self.proxy.quit();
+                }
+            }
             "ready" => {
                 if !self.shell_ready {
                     self.shell_ready = true;
@@ -3014,7 +3024,6 @@ impl App {
             Some("scriptlets") => &mut cfg.adblock_scriptlets,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Some("youtube") => &mut cfg.adblock_youtube,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Some("sponsor") => &mut cfg.adblock_sponsor,
             _ => return Ok(()),
         };
@@ -3025,7 +3034,6 @@ impl App {
         self.save_profile_config(&cfg)?;
         self.config = cfg;
         self.notify_profile(ProfileChange::Config);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if obj["layer"] == "sponsor" {
             self.update_sponsor();
             return self.tabs_ui();
@@ -3046,7 +3054,6 @@ impl App {
         self.request_blocker_reload();
         self.blocker_updated()
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn update_sponsor(&mut self) {
         self.sponsor.update(
             &mut self.tabs,
@@ -3275,7 +3282,6 @@ impl App {
         if v.url()?.as_str() != event_url || (event_url == ABOUT && t.busy && t.url() != ABOUT) {
             return Ok(());
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if started {
             t.sponsor_id = None;
         }
@@ -3523,6 +3529,15 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        if self.updates_enabled
+            && self.shell_ready
+            && !self.in_private()
+            && let Some(info) = crate::updates::snapshot()
+            && self.last_update.as_ref() != Some(&info)
+        {
+            self.shell_js(&format!("window.rustleUi?.updateInfo?.({info})"))?;
+            self.last_update = Some(info);
+        }
         self.sync_profile()?;
         self.split_focus_from_responder()?;
         if let Some(check) = self
@@ -3597,7 +3612,6 @@ impl App {
             }
             self.request_metadata(i, false)?;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.update_sponsor();
         self.compare_tick()?;
         if self.dirty && !self.in_private() && self.last_save.elapsed() >= Duration::from_secs(1) {

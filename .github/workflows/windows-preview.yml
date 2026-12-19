@@ -1,7 +1,7 @@
 name: Windows portable preview
 on:
-  push:
-    branches: [codex/windows-integration, main]
+  workflow_call:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -20,11 +20,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          $env:RUSTLE_BUILD = git show -s --format=%ct HEAD
           cargo build --release --locked --target x86_64-pc-windows-msvc -p rustle
           New-Item -ItemType Directory -Path dist
-          Copy-Item target/x86_64-pc-windows-msvc/release/rustle.exe dist/Rustle-0.1.0-windows-x64.exe
+          Copy-Item target/x86_64-pc-windows-msvc/release/rustle.exe dist/Rustle-windows-x64.exe
           Get-FileHash dist/*.exe | Format-List
-          & ./dist/Rustle-0.1.0-windows-x64.exe --version
+          & ./dist/Rustle-windows-x64.exe --version
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: windows-x64-preview
@@ -34,5 +35,5 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: |
-          & ./dist/Rustle-0.1.0-windows-x64.exe --release-smoke "$env:RUNNER_TEMP/qa-release-windows"
+          & ./dist/Rustle-windows-x64.exe --release-smoke "$env:RUNNER_TEMP/qa-release-windows"
           exit $LASTEXITCODE

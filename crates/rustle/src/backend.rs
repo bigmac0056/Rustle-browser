@@ -31,6 +31,14 @@ use wry::{
 fn shell_html() -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut html = include_str!("../assets/shell.html").to_owned();
+    #[cfg(target_os = "windows")]
+    {
+        html = html.replacen(
+            r#"<body data-surface="shell""#,
+            r#"<body data-rustle-platform="windows" data-surface="shell""#,
+            1,
+        );
+    }
     #[cfg(target_os = "linux")]
     {
         html = html.replacen(

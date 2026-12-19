@@ -2268,6 +2268,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "rfd",
+ "ring",
  "rpassword",
  "rusqlite",
  "rustle-core",

@@ -16,6 +16,7 @@ base64 = "=0.23.1"
 adblock = { version = "=0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "content-blocking"] }
 scraper = { version = "=0.24.0", default-features = false }
 sha2 = "=0.11.3"
+ring = "=0.17.14"
 ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
 rusqlite = { version = "=0.39.0", features = ["bundled"] }
 muda = { version = "=0.22.1", default-features = false }

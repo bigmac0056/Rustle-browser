@@ -1,0 +1,100 @@
+name: Verified desktop builds
+on:
+  push:
+    branches: [main, codex/autonomous-updates]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+  arch:
+    uses: ./.github/workflows/linux-omarchy.yml
+    with:
+      mode: package
+  windows:
+    uses: ./.github/workflows/windows-preview.yml
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          export RUSTLE_BUILD=$(git show -s --format=%ct HEAD)
+          cargo build --locked --release --target aarch64-apple-darwin -p rustle
+          bash packaging/macos/package.sh 0.1.0 target/aarch64-apple-darwin/release/rustle dist
+          mkdir "$RUNNER_TEMP/mount"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$RUNNER_TEMP/mount" dist/*.dmg
+          ditto -c -k --keepParent "$RUNNER_TEMP/mount/Rustle.app" dist/Rustle-macos-arm64.zip
+          hdiutil detach "$RUNNER_TEMP/mount"
+          ditto -x -k dist/Rustle-macos-arm64.zip "$RUNNER_TEMP/extracted"
+          codesign --verify --deep --strict "$RUNNER_TEMP/extracted/Rustle.app"
+          "$RUNNER_TEMP/extracted/Rustle.app/Contents/MacOS/Rustle" --release-smoke "$RUNNER_TEMP/qa-release-mac"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-desktop
+          path: dist/Rustle-*
+          retention-days: 2
+  sign:
+    needs: [checks, arch, windows, mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          path: incoming
+      - name: Assemble and verify detached signatures
+        env:
+          SIGNING_KEY: ${{ github.ref == 'refs/heads/main' && secrets.RUSTLE_RELEASE_ED25519 || '' }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          cp incoming/mac-desktop/Rustle-* out/
+          cp incoming/windows-x64-preview/Rustle-windows-x64.exe out/
+          cp incoming/rustle-arch-"$GITHUB_SHA"/*.pkg.tar.zst out/rustle-arch-x86_64.pkg.tar.zst
+          umask 077
+          key="$RUNNER_TEMP/ed25519"
+          trap 'rm -f "$key"' EXIT
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            test -n "$SIGNING_KEY"
+            printf '%s\n' "$SIGNING_KEY" > "$key"
+            openssl pkey -in "$key" -pubout -outform DER | cmp - packaging/updates/public.der
+          else
+            openssl genpkey -algorithm ED25519 -out "$key"
+          fi
+          unset SIGNING_KEY
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/check.pub"
+          build=$(git show -s --format=%ct HEAD)
+          echo "BUILD=$build" >> "$GITHUB_ENV"
+          cd out
+          for file in *.zip *.exe *.pkg.tar.zst *.dmg; do
+            test -s "$file" && test ! -L "$file" || exit 1
+            jq -cn --arg file "$file" --arg sha "$(sha256sum "$file" | cut -d' ' -f1)" --argjson build "$build" --argjson size "$(stat -c%s "$file")" '{build:$build,file:$file,size:$size,sha256:$sha}' > "$file.json"
+            openssl pkeyutl -sign -inkey "$key" -rawin -in "$file.json" -out "$file.json.sig"
+            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/check.pub" -rawin -in "$file.json" -sigfile "$file.json.sig"
+          done
+      - name: Publish complete verified main build
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GITHUB_REPOSITORY/commits/main --jq .sha)" = "$GITHUB_SHA"
+          tag="build-$BUILD"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$tag" out/* --target "$GITHUB_SHA" --draft --title "Rustle · $BUILD" --notes "macOS arm64 DMG · Windows x64 portable EXE · Arch Linux x86_64 package. Signed update manifests. Preview builds without Apple notarization or Authenticode."
+          gh release edit "$tag" --draft=false --latest

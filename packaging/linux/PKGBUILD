@@ -19,6 +19,7 @@ build() {
   cd "$srcdir/rustle-source"
   # No dependency downloads during the actual package build.
   export CARGO_NET_OFFLINE=true
+  export RUSTLE_BUILD="$SOURCE_DATE_EPOCH"
   export CARGO_TARGET_DIR="$srcdir/target"
   local registry="${CARGO_HOME:-$HOME/.cargo}"
   export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$srcdir=/usr/src/rustle-build --remap-path-prefix=$registry=/usr/src/cargo"

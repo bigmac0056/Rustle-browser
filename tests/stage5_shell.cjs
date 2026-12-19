@@ -2361,3 +2361,39 @@ test('tab shape survives a theme change and falls back for old preferences',()=>
   ui.preferences({...saved,tabShape:undefined});
   assert.equal(document.body.dataset.tabShape,'theme');
 });
+
+test('Windows sponsor skipping is independent of the network filter and absent in private tabs',()=>{
+  const {ui,by,document,last,messages}=setup();
+  document.body.dataset.rustlePlatform='windows';
+  const show = priv => ui.tabs(snapshot('1',[{id:'1',title:'Video',private:priv}],{
+    activePrivate:priv, adblock:{state:'ready',platform:'preview',network:false,sponsor:priv?null:true,youtube:false}
+  }));
+  show(false);
+  assert.equal(by('shieldSponsor').hidden,false);
+  assert.equal(by('shieldSponsor').disabled,false);
+  assert.equal(by('shieldYoutube').hidden,true);
+  by('shield').value='sponsor'; by('shield').onchange();
+  assert.deepEqual(last(),{v:1,action:'adblockToggle',layer:'sponsor',enabled:false});
+  show(true);
+  const n=messages.length;
+  by('shield').value='sponsor'; by('shield').onchange();
+  assert.equal(messages.length,n);
+});
+
+test('update controls only send fixed operations, never links or paths',()=>{
+  const {ui,by,click,last,messages}=setup();
+  ui.updateInfo({version:'0.1.0',build:123,available:124,enabled:true,status:'Ready'});
+  assert.equal(by('release-info').hidden,false);
+  click('release-check');
+  assert.deepEqual(last(),{v:1,action:'updates',op:'check'});
+  click('release-apply');
+  assert.deepEqual(last(),{v:1,action:'updates',op:'install'});
+  by('release-auto').checked=false;
+  by('release-auto').onchange();
+  assert.deepEqual(last(),{v:1,action:'updates',op:'disable'});
+  ui.tabs(snapshot('1',[{id:'1',title:'P',private:true}],{activePrivate:true}));
+  assert.equal(by('release-info').hidden,true);
+  const n=messages.length;
+  click('release-apply');click('release-check');
+  assert.equal(messages.length,n);
+});

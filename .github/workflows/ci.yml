@@ -1,6 +1,10 @@
 name: Rust checks
 
-on: [push, pull_request]
+on:
+  workflow_call:
+  pull_request:
+  push:
+    branches-ignore: [main, codex/autonomous-updates]
 
 permissions:
   contents: read

@@ -30,10 +30,10 @@ mod release_state_smoke;
 mod site_permissions;
 mod smoke;
 mod split_view;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod sponsor;
 mod storage;
 mod tabs;
+mod updates;
 mod view;
 mod wallpaper;
 
@@ -112,7 +112,6 @@ enum Message {
 pub(crate) enum Routed {
     Window(u64, Message),
     Profile(ProfileId, Message),
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Quit,
 }
 
@@ -156,7 +155,6 @@ impl WindowProxy {
         self.instance.expect("window-local origin required")
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn quit(&self) {
         let _ = self.raw.send_event(Routed::Quit);
     }
@@ -621,7 +619,6 @@ fn run() -> AppResult<()> {
                         }
                     }
                 }
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 Event::UserEvent(Routed::Quit) => {
                     let mut saved = true;
                     for app in host.windows.values_mut() {
@@ -630,6 +627,9 @@ fn run() -> AppResult<()> {
                             close_error(app, e.as_ref());
                         }
                     }
+                    if !saved {
+                        updates::cancel();
+                    }
                     if saved {
                         *flow = ControlFlow::Exit;
                     }
@@ -637,9 +637,11 @@ fn run() -> AppResult<()> {
                 Event::LoopDestroyed => {
                     for app in host.windows.values_mut() {
                         if let Err(e) = app.save() {
+                            updates::cancel();
                             log_app_error(app, e.as_ref());
                         }
                     }
+                    updates::finish()?;
                 }
                 _ => {}
             }

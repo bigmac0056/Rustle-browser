@@ -2092,6 +2092,15 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
   </div>
 
   <div id="cust-pane-tools" class="cust-groups" hidden>
+    <section id="release-info" hidden>
+      <strong id="release-build"></strong>
+      <p id="release-status" role="status"></p>
+      <label><input type="checkbox" id="release-auto"> Проверять и скачивать ежедневно</label>
+      <div class="seg">
+        <button id="release-check" type="button">Проверить</button>
+        <button id="release-apply" type="button" hidden>Обновить и перезапустить</button>
+      </div>
+    </section>
     <div class="cust-group">
       <span class="cust-label">Поиск</span>
       <div class="seg" role="group" aria-label="Поиск на новой вкладке">
@@ -3083,7 +3092,7 @@ function supportsYoutube(state) {
     (document.body?.dataset.rustlePlatform === 'linux' && typeof state.sponsor === 'boolean'));
 }
 function supportsSponsor(state) {
-  return (state.platform === 'macos' || document.body?.dataset.rustlePlatform === 'linux')
+  return (state.platform === 'macos' || ['linux','windows'].includes(document.body?.dataset.rustlePlatform))
     && typeof state.sponsor === 'boolean';
 }
 el('shield').onchange = () => {
@@ -3131,7 +3140,7 @@ function renderBlocker(state) {
   el('shieldSponsor').disabled = !hasSponsor;
   if (hasSponsor) switches.push(['sponsor','shieldSponsor','SponsorBlock · пропуск интеграций']);
   for (const [layer,id,name] of switches) {
-    const supported = linuxGtk || state.platform === 'macos' || layer === 'network';
+    const supported = linuxGtk || state.platform === 'macos' || layer === 'network' || layer === 'sponsor';
     el(id).textContent = !supported ? name + ' · недоступно в этой версии'
       : (state[layer] === true ? '✓ ' : '○ ') + name;
     el(id).disabled = !supported || state.state === 'off';
@@ -5238,6 +5247,7 @@ function renderTabs(state) {
   el('pal-customize').disabled = activePrivate;
   el('theme-classic').disabled = activePrivate;
   el('theme-eva').disabled = activePrivate;
+  updateInfo(releaseInfo);
   for (const shape of tabShapes) el('shape-' + shape).disabled = activePrivate;
   for (const skin of customSkins) el('theme-' + skin).disabled = activePrivate;
   el('sp-wall-custom').hidden = activePrivate || state.hasWallpaper !== true;
@@ -5269,7 +5279,24 @@ function renderTabs(state) {
       oldPrivateUnavailable !== el('newPrivateTab').disabled);
 }
 
-window.rustleUi = {managerBounds,bar,tabChoice,
+let releaseInfo = null;
+function updateInfo(info) {
+  releaseInfo = info;
+  el('release-info').hidden = !info || activePrivate;
+  if (!info || activePrivate) return;
+  el('release-build').textContent = 'Rustle ' + info.version + ' · сборка ' + info.build;
+  el('release-status').textContent = info.status + (info.available ? ' · ' + info.available : '');
+  el('release-auto').checked = info.enabled;
+  el('release-check').disabled = info.busy;
+  el('release-apply').hidden = !info.available || info.busy;
+  if (document.body.dataset.rustlePlatform === 'linux') el('release-apply').textContent='Закрыть и показать пакет для pacman';
+}
+el('release-check').onclick = () => { if (!activePrivate) send('updates',{op:'check'}); };
+el('release-auto').onchange = () => { if (!activePrivate) send('updates',{op:el('release-auto').checked?'enable':'disable'}); };
+el('release-apply').onclick = () => {
+  if (!activePrivate && releaseInfo?.available && !releaseInfo.busy) send('updates',{op:'install'});
+};
+window.rustleUi = {updateInfo,managerBounds,bar,tabChoice,
   library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette, splitLayout,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {
