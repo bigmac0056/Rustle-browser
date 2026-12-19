@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; media-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Rustle QA · возможности видео</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { margin: 2rem auto; padding: 0 1.25rem; max-width: 75rem; }
+  h1 { line-height: 1.2; } p { max-width: 78ch; }
+  .scroll { overflow-x: auto; } table { border-collapse: collapse; text-align: left; }
+  th, td { padding: .45rem .7rem; border-bottom: 1px solid GrayText; }
+  td:nth-child(2) { font: .85rem ui-monospace, monospace; }
+  button { padding: .45rem .7rem; font: inherit; } #context { overflow-wrap: anywhere; }
+</style>
+<h1>Какие видеопрофили объявляет движок?</h1>
+<p>Откройте этот файл в Rustle, Edge и Chrome на одном ПК с одинаковым размером окна.
+Звук и видео не воспроизводятся. Фикстура не загружает медиа, не читает профиль и никуда не отправляет результаты.</p>
+<button type="button" id="run">Проверить возможности</button>
+<p id="context"></p>
+<div class="scroll">
+<table>
+  <caption>Файловый путь и Media Source Extensions (MSE) проверяются раздельно</caption>
+  <thead><tr>
+    <th scope="col">Профиль</th><th scope="col">MIME / кодек</th>
+    <th scope="col">canPlayType</th><th scope="col">MSE: тип</th>
+    <th scope="col">Декодирование: файл</th><th scope="col">Декодирование: MSE</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+</div>
+<p>Последние два столбца: <strong>поддерживается / плавно / энергоэффективно</strong>
+по ответу MediaCapabilities.decodingInfo. Это оценки браузера, не замер кадров и не доказательство аппаратного декодирования.
+«Нет API» и ошибка запроса не означают «нет кодека». Меню качества и доставленные форматы YouTube проверяются отдельно.</p>
+<p id="status" role="status">Проверка пока не запускалась.</p>
+<script>
+'use strict';
+const profiles = [
+  {width:640, height:360, framerate:30, bitrate:800000, codecs:[
+    ['H.264', 'video/mp4; codecs="avc1.64001e"'],
+    ['VP9', 'video/webm; codecs="vp09.00.30.08"'],
+    ['AV1', 'video/mp4; codecs="av01.0.04M.08"']]},
+  {width:1920, height:1080, framerate:60, bitrate:6500000, codecs:[
+    ['H.264', 'video/mp4; codecs="avc1.64002a"'],
+    ['VP9', 'video/webm; codecs="vp09.00.41.08"'],
+    ['AV1', 'video/mp4; codecs="av01.0.09M.08"']]},
+];
+const byId = id => document.getElementById(id);
+const flag = value => value ? 'да' : 'нет';
+const failure = err => 'ошибка: ' + (err.name || 'неизвестна');
+async function decode(type, video) {
+  if (!navigator.mediaCapabilities?.decodingInfo) return 'нет API';
+  try {
+    const info = await navigator.mediaCapabilities.decodingInfo({type, video});
+    return [info.supported, info.smooth, info.powerEfficient].map(flag).join(' / ');
+  } catch (err) { return failure(err); }
+}
+function mse(contentType) {
+  if (!globalThis.MediaSource?.isTypeSupported) return 'нет API';
+  try { return flag(MediaSource.isTypeSupported(contentType)); }
+  catch (err) { return failure(err); }
+}
+byId('run').addEventListener('click', async () => {
+  byId('run').disabled = true;
+  byId('rows').replaceChildren();
+  byId('status').textContent = 'Идёт проверка…';
+  byId('context').textContent = navigator.userAgent + ' · область страницы ' + innerWidth + '×' + innerHeight +
+    ' CSS px · DPR ' + devicePixelRatio + ' · защищённый контекст: ' + flag(isSecureContext);
+  try {
+    // No source, no append, no play(): only ask the UA about a declared type.
+    const unplayed = document.createElement('video');
+    for (const {width, height, framerate, bitrate, codecs} of profiles) {
+      for (const [name, contentType] of codecs) {
+        const video = {width, height, framerate, bitrate, contentType};
+        const [file, stream] = await Promise.all([decode('file', video), decode('media-source', video)]);
+        const row = byId('rows').insertRow();
+        for (const value of [name + ' ' + height + 'p' + framerate, contentType,
+            unplayed.canPlayType(contentType) || 'нет', mse(contentType), file, stream]) {
+          row.insertCell().textContent = value;
+        }
+      }
+    }
+    byId('status').textContent = 'Готово: проверены 6 профилей. Воспроизведения не было.';
+  } catch (err) { byId('status').textContent = failure(err); }
+  finally { byId('run').disabled = false; }
+});
+</script>
+</html>
