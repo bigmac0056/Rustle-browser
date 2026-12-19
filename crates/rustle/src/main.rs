@@ -85,6 +85,8 @@ enum Message {
     PaletteOpened(u64, bool),
     #[cfg(target_os = "windows")]
     NativeFrom(ViewKey, Action),
+    #[cfg(target_os = "windows")]
+    ContentFocused(ViewKey),
     Popup(ViewKey, String),
     Page(ViewKey, bool, String),
     #[cfg(target_os = "macos")]

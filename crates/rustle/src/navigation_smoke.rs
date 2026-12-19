@@ -9,6 +9,8 @@ use std::{
 };
 use url::Url;
 
+const START_DOCUMENT: &str = "location.href==='about:blank' && document.body?.dataset.surface==='content' && typeof window.rustleStartPage?.apply==='function'";
+
 pub struct Probe {
     base: String,
     step: usize,
@@ -57,8 +59,8 @@ impl Probe {
         let fixture_url = |path: &str| format!("{}{path}", self.base);
         if matches!(msg, Message::Tick) && app.shell_ready {
             if self.step == 0 {
-                // Exercise navigation, downloads and redirects after changing
-                // ownership of a local start view.
+                // Do not replace a still-loading embedded document: it must
+                // actually be present in this child's history before leaving.
                 if !self.created {
                     app.native(Action::NewTab)?;
                     self.created = true;
@@ -67,27 +69,41 @@ impl Probe {
                 if app.start_pending() {
                     return Ok(false);
                 }
-                app.navigate(&fixture_url("/first"))?;
-                self.advance();
+            }
+            // A matching DOM alone cannot prove the toolbar will dispatch its
+            // next Back/Forward. The native flags drive both toolbar and keys.
+            #[cfg(target_os = "windows")]
+            if let Some((back, forward)) = match self.step {
+                0 => Some((false, false)),
+                1 | 2 | 6 => Some((true, false)),
+                3 | 5 => Some((true, true)),
+                4 => Some((false, true)),
+                _ => None,
+            } && (
+                app.content().can_go_back()?,
+                app.content().can_go_forward()?,
+            ) != (back, forward)
+            {
                 return Ok(false);
             }
             let js = match self.step {
-                1 | 3 | 7 | 9 => {
+                0 | 4 => START_DOCUMENT,
+                1 | 3 | 5 | 9 | 11 => {
                     "location.pathname==='/first' && document.title==='Rustle Stage 2 First'"
                 }
-                2 | 4 => {
+                2 | 6 => {
                     "location.pathname==='/second' && document.title==='Rustle Stage 2 Second'"
                 }
-                5 => "Number(document.querySelector('#visit')?.dataset.count)||0",
-                6 => &format!(
+                7 => "Number(document.querySelector('#visit')?.dataset.count)||0",
+                8 => &format!(
                     "location.pathname==='/second' && Number(document.querySelector('#visit')?.dataset.count)>{}",
                     self.old_visit
                 ),
-                8 => "location.pathname==='/popup' && !!document.querySelector('#popup-marker')",
-                10 => "document.getElementById('matches')?.textContent==='1/2'",
-                11 => "document.getElementById('matches')?.textContent==='2/2'",
-                12 | 13 => {
-                    let (path, bytes) = if self.step == 12 {
+                10 => "location.pathname==='/popup' && !!document.querySelector('#popup-marker')",
+                12 => "document.getElementById('matches')?.textContent==='1/2'",
+                13 => "document.getElementById('matches')?.textContent==='2/2'",
+                14 | 15 => {
+                    let (path, bytes) = if self.step == 14 {
                         (
                             "/download/one/fixture.txt",
                             b"Rustle stage 2 download one.\n".as_slice(),
@@ -103,7 +119,7 @@ impl Probe {
                         .borrow()
                         .matches_file(&fixture_url(path), bytes)
                     {
-                        if self.step == 12 {
+                        if self.step == 14 {
                             app.content().evaluate_script(
                                 "document.querySelector('#download-two').click()",
                             )?;
@@ -118,12 +134,12 @@ impl Probe {
                     }
                     return Ok(false);
                 }
-                14 => {
+                16 => {
                     "location.protocol==='file:' && document.querySelector('#local-marker')?.textContent==='rustle-stage2-local-file-marker'"
                 }
                 _ => return Err("invalid probe state".into()),
             };
-            let v = if matches!(self.step, 10 | 11) {
+            let v = if matches!(self.step, 12 | 13) {
                 &app.shell
             } else {
                 app.content()
@@ -137,7 +153,7 @@ impl Probe {
         if let Message::Probe(step, s) = msg
             && *step == self.step
         {
-            if self.step == 5 {
+            if self.step == 7 {
                 self.old_visit = s.parse::<u64>().unwrap_or_default();
                 if self.old_visit == 0 {
                     return Ok(false);
@@ -147,31 +163,42 @@ impl Probe {
             }
             println!("PASS navigation probe step {}", self.step);
             match self.step {
+                0 => app.navigate(&fixture_url("/first"))?,
                 1 => app
                     .content()
                     .evaluate_script("document.querySelector('#redirect').click()")?,
-                2 => app.native(Action::Back)?,
-                3 => app.native(Action::Forward)?,
-                4 => {}
-                5 => app.native(Action::Reload)?,
-                6 => app.native(Action::Back)?,
-                7 => app
+                3 if !cfg!(target_os = "windows") => {
+                    // Returning to the previous embedded document is the
+                    // WebView2 contract under test. Keep WKWebView's original
+                    // first -> second forward traversal in the shared probe.
+                    app.native(Action::Forward)?;
+                    self.step = 5;
+                }
+                2 | 3 | 8 => app.native(Action::Back)?,
+                4 | 5 => app.native(Action::Forward)?,
+                7 => app.native(Action::Reload)?,
+                9 => app
                     .content()
                     .evaluate_script("document.querySelector('#popup').click()")?,
-                8 => app.native(Action::CloseTab)?,
-                9 => {
+                10 => app.native(Action::CloseTab)?,
+                11 => {
                     app.native(Action::Find)?;
                     app.find("rustle-stage2-needle", 0)?;
                 }
-                10 => app.find("rustle-stage2-needle", 1)?,
-                11 => {
+                12 => app.find("rustle-stage2-needle", 1)?,
+                13 => {
                     app.shell_command(r#"{"v":1,"action":"closeFind","value":""}"#)?;
                     app.content()
                         .evaluate_script("document.querySelector('#download-one').click()")?;
                 }
-                14 => {
+                16 => {
                     println!(
-                        "PASS navigation smoke: redirect/history/reload, popup, find 1/2 -> 2/2, two fresh distinct downloads, explicit local file"
+                        "PASS navigation smoke: {}, reload, popup, find 1/2 -> 2/2, two fresh distinct downloads, explicit local file",
+                        if cfg!(target_os = "windows") {
+                            "start -> first -> second -> first -> start -> first -> second"
+                        } else {
+                            "start -> first -> second -> first -> second"
+                        }
                     );
                     return Ok(true);
                 }

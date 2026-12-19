@@ -38,3 +38,29 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --locked
+
+      - name: WebView2 layout, Split and navigation with disposable profiles
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($side in 'top','left','right','bottom') {
+            $env:RUSTLE_STATE_KEY = "qa-$side-$env:GITHUB_RUN_ATTEMPT"
+            & ./target/debug/rustle.exe --smoke $side
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $env:RUSTLE_STATE_KEY = 'qa-navigation'
+          $fixture = Start-Process python -ArgumentList 'tests/stage2_fixture.py','--port','0' -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/fixture.txt"
+          try {
+            for ($i = 0; $i -lt 100; $i++) {
+              $line = Get-Content "$env:RUNNER_TEMP/fixture.txt" -First 1
+              if ($line -match '^RUSTLE_STAGE2_FIXTURE=(http://127\.0\.0\.1:[0-9]+)$') { break }
+              Start-Sleep -Milliseconds 100
+            }
+            if ($i -eq 100) { throw 'Local fixture failed to start' }
+            & ./target/debug/rustle.exe --navigation-smoke $Matches[1]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (!$fixture.HasExited) { $fixture.Kill() }
+          }

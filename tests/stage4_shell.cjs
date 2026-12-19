@@ -41,7 +41,7 @@ const defaults = [
   {id:'local',name:'Local',provider_type:'ollama',base_url:'http://127.0.0.1:11434',model:'fixture',max_context_chars:4096,agent_enabled:false},
   {id:'small',name:'Small',provider_type:'openai_compat',base_url:'https://api.example.test/v1',model:'fixture-2',max_context_chars:128,agent_enabled:true},
 ];
-function setup(credentialStorage = 'native') {
+function setup(credentialStorage = 'native', platform = 'Win32') {
   const elements = new Map(), messages = [];
   for (const m of html.matchAll(/<(\w+)\b[^>]*?\bid="([^"]+)"[^>]*>/g)) elements.set(m[2],new Element(m[1]));
   const by = id => { assert.ok(elements.has(id), 'missing #' + id); return elements.get(id); };
@@ -56,7 +56,7 @@ function setup(credentialStorage = 'native') {
     createTextNode:s => new Text(s), createDocumentFragment:() => new Element('fragment'),
     createElement(tag) { assert.ok(allowed.has(tag),'unsafe/unexpected DOM element '+tag); return new Element(tag); }
   };
-  const window = {ipc:{postMessage(raw) { messages.push(JSON.parse(raw)); }}};
+  const window = {navigator:{platform},ipc:{postMessage(raw) { messages.push(JSON.parse(raw)); }}};
   vm.runInNewContext(script, {window,document,URL}, {filename:'ai.html',timeout:1500});
   assert.deepEqual(messages.pop(),{v:1,action:'aiReady'});
   window.rustleAi.profiles(defaults);
@@ -65,6 +65,10 @@ function setup(credentialStorage = 'native') {
   const edit = (id,value) => { const n = by('ai-'+id); n.value = value; (n.oninput || n.onchange)(); };
   return {ai:window.rustleAi,by,click,edit,last,messages,events};
 }
+test('composer advertises only the shortcut for the active OS',()=>{
+  assert.equal(setup('native','Win32').by('ai-submit-shortcut').textContent,'Ctrl + Enter');
+  assert.equal(setup('native','MacIntel').by('ai-submit-shortcut').textContent,'⌘ + Enter');
+});
 test('explicit page consent is one-shot; preserves exact untrusted Unicode; no text in IPC confirmation',() => {
   const {ai,by,click,edit,last,messages} = setup();
   edit('mode','page'); edit('question','  Explain  '); click('submit');

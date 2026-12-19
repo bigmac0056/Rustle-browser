@@ -15,6 +15,10 @@ pub enum Action {
     AddBookmark,
     Profiles,
     FocusAddress,
+    #[cfg(target_os = "windows")]
+    SplitFocusPeer,
+    #[cfg(target_os = "windows")]
+    SplitFocusDivider,
     TabPalette,
     Find,
     Reload,
@@ -230,6 +234,20 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
             Code::KeyT,
         ),
         Action::FocusAddress => ("address", "Адресная строка", CMD_OR_CTRL, Code::KeyL),
+        #[cfg(target_os = "windows")]
+        Action::SplitFocusPeer => (
+            "splitFocusPeer",
+            "Сменить область Split / адресная строка",
+            Modifiers::empty(),
+            Code::F6,
+        ),
+        #[cfg(target_os = "windows")]
+        Action::SplitFocusDivider => (
+            "splitFocusDivider",
+            "Фокус на разделителе Split",
+            Modifiers::SHIFT,
+            Code::F6,
+        ),
         Action::TabPalette => (
             "tabPalette",
             "Поиск открытых вкладок…",
@@ -237,7 +255,12 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
             Code::KeyK,
         ),
         Action::Find => ("find", "Найти на странице…", CMD_OR_CTRL, Code::KeyF),
-        Action::Appearance => ("appearance", "Оформление…", CMD_OR_CTRL, Code::Comma),
+        Action::Appearance => (
+            "appearance",
+            "Настройки и оформление…",
+            CMD_OR_CTRL,
+            Code::Comma,
+        ),
         Action::Reload => ("reload", "Обновить страницу", CMD_OR_CTRL, Code::KeyR),
         #[cfg(target_os = "macos")]
         Action::Back => ("back", "Назад", CMD_OR_CTRL, Code::BracketLeft),
@@ -290,6 +313,10 @@ const ACTIONS: &[Action] = &[
     Action::PreviousTab,
     #[cfg(target_os = "linux")]
     Action::Quit,
+    #[cfg(target_os = "windows")]
+    Action::SplitFocusPeer,
+    #[cfg(target_os = "windows")]
+    Action::SplitFocusDivider,
     Action::TabPalette,
     Action::Back,
     Action::Forward,
@@ -541,7 +568,7 @@ impl NativeUi {
     }
 
     /// Shows a native snapshot (no document/script injection and no file actions).
-    /// The caller passes display name + transfer state, in newest-first order.
+    /// The caller passes verified paths or transfer states, newest first.
     pub fn show_downloads(
         &self,
         window: &Window,
@@ -554,10 +581,16 @@ impl NativeUi {
         popup.append(&MenuItem::new(summary.label(), false, None))?;
         popup.append(&PredefinedMenuItem::separator())?;
         if rows.is_empty() {
-            popup.append(&MenuItem::new("Пока нет загрузок", false, None))?;
+            popup.append(&MenuItem::new(
+                "В журнале этого окна пока нет загрузок",
+                false,
+                None,
+            ))?;
         }
         for row in rows.iter().take(32) {
-            popup.append(&MenuItem::new(label(row), false, None))?;
+            for line in download_lines(row) {
+                popup.append(&MenuItem::new(line, false, None))?;
+            }
         }
         if rows.len() > 32 {
             popup.append(&MenuItem::new(
@@ -604,6 +637,24 @@ impl NativeUi {
         }
         Ok(())
     }
+}
+
+// Preserve the filename at the end of a long path. Each continuation is
+// indented and sanitized independently before it enters the native menu.
+fn download_lines(row: &str) -> Vec<String> {
+    row.chars()
+        .collect::<Vec<_>>()
+        .chunks(80)
+        .enumerate()
+        .map(|(i, chunk)| {
+            let text = label(&chunk.iter().collect::<String>());
+            if i == 0 {
+                text
+            } else {
+                format!("    ↳ {text}")
+            }
+        })
+        .collect()
 }
 
 // Don't let an untrusted filename inject menu mnemonics, fake shortcut labels or
@@ -730,7 +781,7 @@ pub fn wire_webview_accelerators(
         },
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_OEM_COMMA, VK_RIGHT, VK_RWIN,
+        GetKeyState, VK_CONTROL, VK_F6, VK_LEFT, VK_LWIN, VK_MENU, VK_OEM_COMMA, VK_RIGHT, VK_RWIN,
         VK_SHIFT,
     };
     use wry::WebViewExtWindows;
@@ -762,6 +813,7 @@ pub fn wire_webview_accelerators(
             0x54 => Some(Code::KeyT),
             0x4e => Some(Code::KeyN),
             0x57 => Some(Code::KeyW),
+            k if k == u32::from(VK_F6) => Some(Code::F6),
             k if k == u32::from(VK_OEM_COMMA) => Some(Code::Comma),
             k if k == u32::from(VK_LEFT) => Some(Code::ArrowLeft),
             k if k == u32::from(VK_RIGHT) => Some(Code::ArrowRight),
@@ -815,8 +867,16 @@ mod tests {
         assert_eq!(label(&"я".repeat(180)).chars().count(), 120);
     }
     #[test]
+    fn native_download_paths_wrap_without_losing_the_filename() {
+        let prefix = "я".repeat(160);
+        let lines = download_lines(&format!("{prefix}a&b\t\u{202e}c.pdf"));
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2], "    ↳ a&&bc.pdf");
+    }
+    #[test]
     fn appearance_uses_the_native_comma_shortcut() {
-        let (id, _, mods, key) = binding(Action::Appearance);
+        let (id, text, mods, key) = binding(Action::Appearance);
+        assert!(text.contains("Настройки"));
         assert!(ACTIONS.contains(&Action::Appearance));
         assert_eq!((id, mods, key), ("appearance", CMD_OR_CTRL, Code::Comma));
     }
@@ -829,6 +889,18 @@ mod tests {
             let (id, _, mods, key) = binding(a);
             assert!(ids.insert(id));
             assert!(shortcuts.insert((mods, key)));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn split_keys_are_registered_for_this_windows_menu() {
+        for (action, mods) in [
+            (Action::SplitFocusPeer, Modifiers::empty()),
+            (Action::SplitFocusDivider, Modifiers::SHIFT),
+        ] {
+            let (_, _, native_mods, key) = binding(action);
+            assert!(ACTIONS.contains(&action));
+            assert_eq!((native_mods, key), (mods, Code::F6));
         }
     }
 }

@@ -270,7 +270,265 @@ impl ViewOwner {
     }
 }
 
+// WebView2 reports NavigateToString as a data URL in NavigationStarting,
+// then exposes about:blank to the page. Only accept our exact pending document.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct PendingHtml {
+    expected: RefCell<Option<String>>,
+    start: RefCell<Option<String>>,
+    traversal: Cell<Option<Instant>>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl PendingHtml {
+    const PREFIX: &'static str = "data:text/html;charset=utf-8;base64,";
+
+    fn expect(&self, html: &str) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        self.traversal.set(None);
+        self.expected.replace(Some(STANDARD.encode(html)));
+    }
+
+    // The trusted panel may load only the host's one pending document.
+    // Unlike Content, it never gets history-replay authority.
+    fn accept(&self, url: &str) -> bool {
+        let Some(payload) = url.strip_prefix(Self::PREFIX) else {
+            return false;
+        };
+        self.expected
+            .take()
+            .is_some_and(|expected| payload == expected)
+    }
+
+    fn cancel_intent(&self) {
+        self.expected.take();
+        self.traversal.set(None);
+    }
+
+    fn begin_history(&self) {
+        self.expected.take();
+        self.traversal.set(Some(Instant::now()));
+    }
+
+    // Native history replays NavigateToString. Never treat a URL alone as a
+    // history request. The very next navigation consumes the host's intent,
+    // even if it targets HTTPS, has an invalid payload or changes direction.
+    fn accept_content(&self, url: &str, history: bool) -> bool {
+        let traversal = self.traversal.take();
+        let expected = self.expected.take();
+        let Some(payload) = url.strip_prefix(Self::PREFIX) else {
+            return false;
+        };
+        if history {
+            return traversal.is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                && self.start.borrow().as_deref() == Some(payload);
+        }
+        if expected.as_deref() != Some(payload) {
+            return false;
+        }
+        // Retain only the exact start document accepted in this content child.
+        self.start.replace(expected);
+        true
+    }
+}
+
+#[test]
+fn embedded_document_is_exact_and_single_use() {
+    let gate = PendingHtml::default();
+    let url = "data:text/html;charset=utf-8;base64,YWJj";
+    assert!(!gate.accept(url));
+    gate.expect("abc");
+    assert!(!gate.accept("data:text/html;charset=utf-8;base64,YWJk"));
+    gate.expect("abc");
+    assert!(!gate.accept("data:text/html,YWJj"));
+    assert!(gate.accept(url));
+    assert!(!gate.accept(url));
+}
+
+#[test]
+fn start_and_two_https_pages_use_native_history() {
+    let gate = PendingHtml::default();
+    let mut files = FileGate::default();
+    let start = "data:text/html;charset=utf-8;base64,YWJj";
+    let a = "https://example.com/";
+    let b = "https://www.wikipedia.org/";
+    gate.expect("abc");
+    assert!(gate.accept_content(start, false));
+    let mut navigate = |url, history| gate.accept_content(url, history) || files.accept(url);
+    assert!(navigate(a, false));
+    assert!(navigate(b, false));
+    for destination in [a, start, a, b] {
+        gate.begin_history();
+        assert!(navigate(destination, true));
+        assert!(!navigate(start, true));
+    }
+}
+
+#[test]
+fn start_replay_requires_host_request_native_history_and_exact_same_view() {
+    let gate = PendingHtml::default();
+    let start = "data:text/html;charset=utf-8;base64,YWJj";
+    gate.expect("abc");
+    assert!(gate.accept_content(start, false));
+    assert!(!gate.accept_content(start, true));
+    for (url, history) in [
+        (start, false),
+        ("data:text/html;charset=utf-8;base64,YWJk", true),
+        ("data:text/html,YWJj", true),
+        ("about:blank", true),
+        ("https://example.com/", false),
+    ] {
+        gate.begin_history();
+        assert!(!gate.accept_content(url, history));
+        assert!(!gate.accept_content(start, true));
+    }
+    gate.traversal
+        .set(Some(Instant::now() - Duration::from_secs(3)));
+    assert!(!gate.accept_content(start, true));
+    gate.begin_history();
+    gate.traversal.set(None); // same-document HistoryChanged, no NavigationStarting
+    assert!(!gate.accept_content(start, true));
+    gate.begin_history();
+    gate.cancel_intent(); // unrelated host load or failed native traversal
+    assert!(!gate.accept_content(start, true));
+    let other = PendingHtml::default();
+    other.begin_history();
+    assert!(!other.accept_content(start, true));
+    gate.expect("abd");
+    assert!(gate.accept_content("data:text/html;charset=utf-8;base64,YWJk", false));
+    gate.begin_history();
+    assert!(!gate.accept_content(start, true));
+}
+
+impl WryView {
+    pub fn load_local_html(&self, html: &str) -> wry::Result<()> {
+        #[cfg(target_os = "windows")]
+        self.pending_html.expect(html);
+        let result = self.web.load_html(html);
+        #[cfg(target_os = "windows")]
+        if result.is_err() {
+            self.pending_html.cancel_intent();
+        }
+        result
+    }
+
+    fn traverse(&self, go: fn(&WebView) -> wry::Result<()>) -> wry::Result<()> {
+        self.capture_document_changed();
+        #[cfg(target_os = "windows")]
+        self.pending_html.begin_history();
+        let result = go(&self.web);
+        #[cfg(target_os = "windows")]
+        if result.is_err() {
+            self.pending_html.cancel_intent();
+        }
+        result
+    }
+}
+
+// Wry's navigation callback exposes only the URI. Install the same policy on
+// the native event before loading any content so the gate can also verify kind.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn wire_navigation(
+    web: &WebView,
+    gate: Rc<PendingHtml>,
+    allow: impl Fn(String, bool) -> bool + 'static,
+) -> wry::Result<()> {
+    use webview2_com::{
+        HistoryChangedEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD, ICoreWebView2NavigationStartingEventArgs3,
+        },
+        NavigationStartingEventHandler, take_pwstr,
+    };
+    use windows_core::{Interface, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let invalid = gate.clone();
+    let handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut uri = PWSTR::null();
+        // SAFETY: WebView2 owns the live event on the UI thread. All output
+        // pointers are local and take_pwstr releases the COM-allocated string.
+        unsafe {
+            if args.Uri(&mut uri).is_err() {
+                invalid.cancel_intent();
+                return args.SetCancel(true);
+            }
+            let url = take_pwstr(uri);
+            let mut kind = Default::default();
+            let history = url.starts_with(PendingHtml::PREFIX)
+                && args
+                    .cast::<ICoreWebView2NavigationStartingEventArgs3>()
+                    .is_ok_and(|a| a.NavigationKind(&mut kind).is_ok())
+                && kind == COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD;
+            // Veto denied URLs; do not clear an existing cancellation from
+            // another WebView2 subscriber if our own policy allows the URL.
+            if !allow(url, history) {
+                args.SetCancel(true)?;
+            }
+            Ok(())
+        }
+    }));
+    let changed = HistoryChangedEventHandler::create(Box::new(move |_, _| {
+        // A same-document traversal can skip NavigationStarting entirely.
+        // Its host gesture does not authorize a later document replay.
+        gate.traversal.set(None);
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: register on the owning thread before loading any document.
+    // Neither handler retains the WebView; both end with this child.
+    unsafe {
+        let native = web.webview();
+        native.add_NavigationStarting(&handler, &mut token)?;
+        native.add_HistoryChanged(&changed, &mut token)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn track_content_focus(
+    web: &WebView,
+    owner: Rc<ViewOwner>,
+    proxy: WindowProxy,
+) -> wry::Result<Rc<Cell<bool>>> {
+    use webview2_com::FocusChangedEventHandler;
+    use wry::WebViewExtWindows;
+    let focused = Rc::new(Cell::new(false));
+    let gained = focused.clone();
+    let lost = focused.clone();
+    let on_gain = FocusChangedEventHandler::create(Box::new(move |_, _| {
+        gained.set(true);
+        let _ = proxy.send_event(Message::ContentFocused(owner.key.get()));
+        Ok(())
+    }));
+    let on_loss = FocusChangedEventHandler::create(Box::new(move |_, _| {
+        lost.set(false);
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: the live STA controller retains both handlers. Neither captures
+    // a WebView or calls back into it. Tokens are written synchronously.
+    unsafe {
+        let controller = web.controller();
+        controller
+            .add_GotFocus(&on_gain, &mut token)
+            .and_then(|_| controller.add_LostFocus(&on_loss, &mut token))
+            .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
+    }
+    Ok(focused)
+}
+
 pub struct WryView {
+    #[cfg(target_os = "windows")]
+    content_focus: Option<Rc<Cell<bool>>>,
+    #[cfg(target_os = "windows")]
+    pending_html: Rc<PendingHtml>,
     owner: Option<Rc<ViewOwner>>,
     pub(crate) guard: crate::agent_guard::Guard,
     pub(crate) boundary: Rc<RefCell<ActionBoundary>>,
@@ -353,13 +611,23 @@ impl BrowserEngine for WryEngine<'_> {
             })
         });
         let boundary = Rc::new(RefCell::new(ActionBoundary::default()));
+        #[cfg(target_os = "windows")]
+        let pending_html = Rc::new(PendingHtml::default());
+        #[cfg(target_os = "windows")]
+        let navigation_html = pending_html.clone();
+        #[cfg(target_os = "windows")]
+        let mut content_navigation = None;
         let html = match surface {
             Surface::Shell => Some(std::borrow::Cow::Owned(shell_html())),
             Surface::Ai => Some(std::borrow::Cow::Owned(crate::ai_profiles::panel_html())),
             Surface::Content => self.start_html.map(std::borrow::Cow::Borrowed),
         };
         #[cfg(not(target_os = "linux"))]
-        let builder = if let Some(html) = html {
+        let builder = if let Some(html) =
+            html.filter(|_| !cfg!(target_os = "windows") || surface != Surface::Content)
+        {
+            #[cfg(target_os = "windows")]
+            pending_html.expect(&html);
             builder.with_html(html)
         } else {
             builder
@@ -373,7 +641,13 @@ impl BrowserEngine for WryEngine<'_> {
                 #[cfg(not(target_os = "linux"))]
                 let builder = builder.with_download_started_handler(|_, _| false);
                 builder
-                    .with_navigation_handler(|u| u == "about:blank")
+                    .with_navigation_handler(move |u| {
+                        #[cfg(target_os = "windows")]
+                        if navigation_html.accept(&u) {
+                            return true;
+                        }
+                        u == "about:blank"
+                    })
                     .with_devtools(false)
                     .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                     .with_ipc_handler(move |r| {
@@ -443,9 +717,13 @@ impl BrowserEngine for WryEngine<'_> {
                         true,
                     )
                 };
-                let builder = builder
-                    .with_navigation_handler(move |url| match &memory_url {
+                let navigate = move |url: String, _history: bool| {
+                    match &memory_url {
                         Some(pinned) => &url == pinned || url == "about:blank",
+                        #[cfg(target_os = "windows")]
+                        None if navigation_html.accept_content(&url, _history) => {
+                            !nav_guard.borrow().active
+                        }
                         None if url.starts_with("rustle:search/") => {
                             // No IPC or arbitrary payload. A child that has left the local
                             // document can never request a profile update via this route.
@@ -487,7 +765,15 @@ impl BrowserEngine for WryEngine<'_> {
                             }
                             allow
                         }
-                    })
+                    }
+                };
+                #[cfg(target_os = "windows")]
+                {
+                    content_navigation = Some(navigate);
+                }
+                #[cfg(not(target_os = "windows"))]
+                let builder = builder.with_navigation_handler(move |url| navigate(url, false));
+                let builder = builder
                     .with_on_page_load_handler(move |event, url| {
                         let started = matches!(event, wry::PageLoadEvent::Started);
                         #[cfg(target_os = "macos")]
@@ -583,7 +869,16 @@ impl BrowserEngine for WryEngine<'_> {
         };
         #[cfg(not(target_os = "linux"))]
         let webview = builder.build_as_child(self.parent)?;
-        // Verify native policy before App can load a site or a user document.
+        #[cfg(target_os = "windows")]
+        if let Some(navigate) = content_navigation {
+            wire_navigation(&webview, pending_html.clone(), navigate)?;
+            if let Some(html) = self.start_html {
+                pending_html.expect(html);
+                webview.load_html(html)?;
+            }
+        }
+        // Wry creates only our embedded blank HTML here; verify native policy
+        // before App can load any external or local user document.
         #[cfg(target_os = "macos")]
         if let Some(store) = self.normal_webstore
             && store.applies_to(&webview)
@@ -611,6 +906,13 @@ impl BrowserEngine for WryEngine<'_> {
             .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
         }
         Ok(WryView {
+            #[cfg(target_os = "windows")]
+            content_focus: owner
+                .clone()
+                .map(|o| track_content_focus(&webview, o, self.proxy.clone()))
+                .transpose()?,
+            #[cfg(target_os = "windows")]
+            pending_html,
             owner,
             web: webview,
             boundary,
@@ -682,8 +984,14 @@ impl WryView {
     }
 
     pub(crate) fn native_content_key(&self) -> Option<ViewKey> {
-        cfg!(any(target_os = "macos", target_os = "linux"))
-            .then_some(self.owner.as_ref()?.key.get())
+        #[cfg(target_os = "windows")]
+        self.content_focus.as_ref()?;
+        cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        ))
+        .then_some(self.owner.as_ref()?.key.get())
     }
 
     #[cfg(target_os = "macos")]
@@ -716,7 +1024,13 @@ impl WryView {
         self.owner.is_some() && gtk_host::owns_focus(&self.web, expected)
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    pub(crate) fn owns_window_responder(&self, expected: &Window) -> bool {
+        self.content_focus.as_ref().is_some_and(|flag| flag.get())
+            && crate::native_ui::palette_window_active(expected)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     pub(crate) fn owns_window_responder(&self, _expected: &Window) -> bool {
         false
     }
@@ -997,17 +1311,17 @@ impl crate::view::NavigationView for WryView {
         self.web.url()
     }
     fn load_url(&self, u: &str) -> wry::Result<()> {
+        #[cfg(target_os = "windows")]
+        self.pending_html.cancel_intent();
         self.capture_document_changed();
         self.pin();
         self.web.load_url(u)
     }
     fn go_back(&self) -> wry::Result<()> {
-        self.capture_document_changed();
-        self.web.go_back()
+        self.traverse(WebView::go_back)
     }
     fn go_forward(&self) -> wry::Result<()> {
-        self.capture_document_changed();
-        self.web.go_forward()
+        self.traverse(WebView::go_forward)
     }
     fn can_go_back(&self) -> wry::Result<bool> {
         self.web.can_go_back()
@@ -1016,6 +1330,8 @@ impl crate::view::NavigationView for WryView {
         self.web.can_go_forward()
     }
     fn reload(&self) -> wry::Result<()> {
+        #[cfg(target_os = "windows")]
+        self.pending_html.cancel_intent();
         self.capture_document_changed();
         self.pin();
         self.web.reload()

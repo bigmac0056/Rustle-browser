@@ -1,0 +1,38 @@
+name: Windows portable preview
+on:
+  push:
+    branches: [codex/windows-integration, main]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Build Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p rustle
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/x86_64-pc-windows-msvc/release/rustle.exe dist/Rustle-0.1.0-windows-x64.exe
+          Get-FileHash dist/*.exe | Format-List
+          & ./dist/Rustle-0.1.0-windows-x64.exe --version
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-x64-preview
+          path: dist/*.exe
+          if-no-files-found: error
+      - name: Launch with an isolated profile
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          & ./dist/Rustle-0.1.0-windows-x64.exe --release-smoke "$env:RUNNER_TEMP/qa-release-windows"
+          exit $LASTEXITCODE

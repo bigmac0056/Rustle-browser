@@ -41,7 +41,7 @@ class Element {
   getClientRects() { return this.hidden || this.parent?.hidden ? [] : [{}]; }
   focus() { if (this.document) this.document.activeElement=this; }
 }
-function setup() {
+function setup(platform='Win32') {
   const elements = new Map(), messages = [];
   for (const m of html.matchAll(/<(\w+)\b[^>]*?\bid="([^"]+)"([^>]*)>/g)) {
     const n=new Element(m[1]); n.id=m[2]; n.staticNode=true;
@@ -82,7 +82,7 @@ function setup() {
   for (const n of elements.values()) n.document=document;
   const windowEvents=new Map(), frames=new Map();
   let frame=0;
-  const window={ipc:{postMessage:raw=>messages.push(JSON.parse(raw))},innerWidth:680,innerHeight:480,
+  const window={navigator:{platform},ipc:{postMessage:raw=>messages.push(JSON.parse(raw))},innerWidth:680,innerHeight:480,
     addEventListener:(evt,fn)=>windowEvents.set(evt,fn),
     getComputedStyle(n){ return {visibility:'visible',gridTemplateColumns:n?.testGridColumns}; },
     requestAnimationFrame(fn) { frames.set(++frame,fn); return frame; },
@@ -289,6 +289,53 @@ test('shield icon retains native filter choices and status',()=>{
   ui.tabs(snapshot('1',[{id:'1',title:'Example'}],{adblock:{...adblock,platform:'preview'}}));
   assert.equal(by('shieldYoutube').hidden,true);
   assert.equal(by('shieldYoutube').disabled,true);
+});
+
+test('preview shield reports applied rules, not QA history or unavailable layers',()=>{
+  const {ui,by,messages}=setup('Win32');
+  const menu=by('shield');
+  const show=(adblock,extra={})=>ui.tabs(snapshot('1',[{id:'1',title:'Example'}],{adblock,...extra}));
+  const ready={state:'ready',platform:'preview',network:true,cosmetic:true,scriptlets:true,estimate:9,host:'ordinary.test'};
+  show(ready);
+  assert.match(menu.title,/Правила готовы.*Сетевой фильтр включён/);
+  assert.doesNotMatch(menu.title,/проверка запуском|9 совпадений/);
+  for (const [id,layer] of [['shieldCosmetic','cosmetic'],['shieldScriptlets','scriptlets']]) {
+    assert.equal(by(id).disabled,true);
+    assert.match(by(id).textContent,/недоступно/);
+    assert.doesNotMatch(by(id).textContent,/✓/);
+    menu.value=layer; menu.onchange();
+  }
+  show({...ready,network:false});
+  assert.match(menu.title,/Сетевой фильтр выключен/);
+  for (const phase of ['pending','cached','failed','off']) {
+    show({...ready,state:phase});
+    assert.equal(by('shield-wrap').dataset.state,phase);
+    assert.doesNotMatch(menu.title,/Правила готовы/);
+    if (phase!=='cached') assert.doesNotMatch(menu.title,/Сетевой фильтр включён/);
+  }
+  for (const [model,extra] of [[undefined,{}],[ready,{activePrivate:true}]]) {
+    show(model,extra);
+    assert.equal(menu.disabled,true);
+    assert.doesNotMatch(menu.title+by('shieldSite').textContent,/ordinary.test|Правила готовы/);
+    menu.value='site'; menu.onchange();
+  }
+  assert.deepEqual(messages,[]);
+});
+
+test('shell shortcut labels match Windows and macOS native bindings',()=>{
+  for (const [platform,prefix,privateKey,downloadsKey] of [
+    ['Win32','Ctrl+','Ctrl+Shift+N','Ctrl+J'],['MacIntel','⌘','⌘⇧N','⌘⇧J']
+  ]) {
+    const {ui,by}=setup(platform);
+    ui.tabs(snapshot('1',[{id:'1',title:'A'}],{downloadSummary:{active:0,done:1,failed:0,unclear:0}}));
+    assert.equal(by('private-shortcut').textContent,privateKey);
+    assert.ok(by('newPrivateTab').title.includes(privateKey));
+    assert.ok(by('pal-private-tab').textContent.includes(privateKey));
+    assert.ok(by('newTab').title.includes(prefix+'T'));
+    assert.ok(by('palette-open').attrs.get('aria-label').includes(prefix+'K'));
+    assert.ok(by('pal-customize').textContent.includes(prefix+','));
+    assert.ok(by('downloads').title.includes(downloadsKey));
+  }
 });
 
 test('SponsorBlock sends only its own layer and hides for private or unsupported tabs',()=>{
@@ -930,7 +977,14 @@ test('commands stay usable but hidden private/unavailable commands cannot be inv
   ui.togglePalette();
   click('palette-mode-commands');
   input('Настроить');
-  assert.equal(by('palette-empty').hidden,false); // Existing label is Оформление.
+  assert.equal(by('pal-customize').hidden,false);
+  input('Настройки');
+  assert.equal(by('pal-customize').hidden,false);
+  key('Enter');
+  assert.deepEqual(last(),{v:1,action:'openAppearance'});
+  assert.equal(by('palette-panel').hidden,true);
+  ui.togglePalette();
+  click('palette-mode-commands');
   input('Вкладки: Слева');
   assert.equal(by('pal-place-left').hidden,false);
   key('Enter');
@@ -942,7 +996,7 @@ test('commands stay usable but hidden private/unavailable commands cannot be inv
     assert.equal(by(id).hidden,true,id);
     click(id); // Even a stale activation of a hidden command is rejected.
   }
-  assert.equal(messages.length,1);
+  assert.equal(messages.length,2);
   assert.equal(by('pal-new-tab').hidden,false);
   click('pal-new-tab');
   assert.deepEqual(last(),{v:1,action:'newTab'});
@@ -1716,7 +1770,7 @@ test('Download summary degrades safely on legacy or malformed counters and does 
     assert.equal(by('download-status').textContent,'');
   }
   run(counts());
-  assert.equal(by('downloads').attrs.get('aria-label'),'Загрузки: пока нет');
+  assert.equal(by('downloads').attrs.get('aria-label'),'В журнале этого окна пока нет загрузок');
   assert.equal(by('download-badge').hidden,true);
   run(undefined);
   click('downloads');

@@ -287,7 +287,7 @@ body[data-window-controls="true"][data-placement="top"] #tabsrow {
 }
 body[data-window-controls="true"] #tabactions { padding-left: 32px; }
 @media (max-width: 580px) {
-  body[data-window-controls="true"] #tabactions .btn-label { display: none; }
+  #tabactions .btn-label { display: none; }
   body[data-window-controls="true"] #tabactions { padding-left: 16px; }
 }
 
@@ -1861,7 +1861,7 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
       <div id="slot-shield" class="tool-slot" data-order="0">
         <div id="shield-wrap" class="tool-btn tool-icon-only" data-shield-disabled="false">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 3 4.2v3.6c0 3.2 2.1 5.4 5 6.2 2.9-.8 5-3 5-6.2V4.2z"/><path class="shield-off" d="M2 2l12 12"/></svg>
-          <select id="shield" aria-label="Блокировщик рекламы и трекеров" title="Блокировка рекламы и трекеров">
+          <select id="shield" disabled aria-label="Блокировщик рекламы и трекеров" title="Ожидается состояние блокировщика">
             <option id="shieldStatus" value="" selected disabled>Щит</option>
             <option id="shieldSite" value="site" disabled>Отключить на этом сайте</option>
             <option id="shieldNetwork" value="network">Сетевые фильтры</option>
@@ -1874,7 +1874,7 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
         </div>
       </div>
       <div id="slot-library" class="tool-slot" data-order="1">
-        <button id="history-quick" hidden class="tool-btn tool-icon-only" aria-label="Недавняя история" title="Недавняя история (⌘Y — вся история)" aria-haspopup="menu">
+        <button id="history-quick" hidden class="tool-btn tool-icon-only" aria-label="Недавняя история" title="Недавняя история" aria-haspopup="menu">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6a6 6 0 1 1 .6 5M1.6 2.8V6H5M8 4.5V8l2.4 1.5"/></svg>
         </button>
         <button id="library-open" class="tool-btn tool-icon-only" aria-label="Закладки и история" title="Закладки и история">
@@ -1912,7 +1912,7 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
           </select>
         </div>
       </div>
-      <button id="palette-open" class="tool-btn tool-icon-only" aria-pressed="false" aria-label="Командная палитра (⌘K)" title="Командная палитра (⌘K)" hidden>
+      <button id="palette-open" class="tool-btn tool-icon-only" aria-pressed="false" aria-label="Командная палитра" title="Командная палитра" hidden>
         <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 5 7.5 8l-3 3M8.5 11h3.5"/><rect x="2" y="2.5" width="12" height="11" rx="2"/></svg>
       </button>
     </div>
@@ -1922,7 +1922,7 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
   <div id="tabsrow">
     <div id="pins" role="group" aria-label="Закреплённые вкладки" hidden></div>
     <div id="tabstrip" role="group" aria-label="Открытые вкладки"></div>
-    <button id="newTab" class="tab-action-btn" aria-label="Новая вкладка" title="Новая вкладка (⌘T)">
+    <button id="newTab" class="tab-action-btn" aria-label="Новая вкладка" title="Новая вкладка">
       <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
     </button>
     <div id="tabactions" role="group" aria-label="Управление вкладками">
@@ -1931,9 +1931,9 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
         <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="m2 5 6-3 6 3-6 3-6-3Zm0 3 6 3 6-3M2 11l6 3 6-3"/></svg>
         <span id="space-active-label"></span>
       </button>
-      <button id="newPrivateTab" class="tab-action-btn" aria-label="Новая приватная вкладка" title="Новая приватная вкладка (⌘⇧N)">
+      <button id="newPrivateTab" class="tab-action-btn" aria-label="Новая приватная вкладка" title="Новая приватная вкладка">
         <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8s2-4 5.5-4 5.5 4 5.5 4-2 4-5.5 4-5.5-4-5.5-4z"/><circle cx="8" cy="8" r="1.6"/></svg>
-        <span class="btn-label btn-text-hide-vertical">⌘⇧N</span>
+        <span id="private-shortcut" class="btn-label btn-text-hide-vertical"></span>
       </button>
       <button id="reopenTab" class="tab-action-btn" aria-label="Вернуть закрытую вкладку" title="Вернуть закрытую вкладку" disabled>
         <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H7.5"/><path d="M6.5 4 4 6.5 6.5 9"/></svg>
@@ -1951,10 +1951,10 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
   aria-orientation="vertical" aria-keyshortcuts="ArrowLeft ArrowRight Home End" tabindex="0" hidden></div>
 
 <!-- Host positions this drawer next to the content child. -->
-<section id="customize-panel" aria-label="Оформление" hidden>
+<section id="customize-panel" aria-label="Настройки и оформление" hidden>
   <div class="overlay-head">
-    <h2 class="overlay-title">Оформление</h2>
-    <button type="button" id="customize-close" class="overlay-close" aria-label="Закрыть оформление" title="Закрыть (Esc)"></button>
+    <h2 class="overlay-title">Настройки</h2>
+    <button type="button" id="customize-close" class="overlay-close" aria-label="Закрыть настройки" title="Закрыть (Esc)"></button>
   </div>
   <div id="customize-tabs" class="overlay-tabs" role="group" aria-label="Разделы оформления">
     <button type="button" id="cust-tab-start" aria-pressed="true" aria-controls="cust-pane-start">Фон</button>
@@ -2088,7 +2088,7 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
     </div>
     <div class="cust-group">
       <span class="cust-label">Команды</span>
-      <button type="button" id="open-palette-from-cust" class="tool-chip">Палитра (⌘K)</button>
+      <button type="button" id="open-palette-from-cust" class="tool-chip">Палитра</button>
     </div>
   </div>
 </section>
@@ -2115,11 +2115,11 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
       <button type="button" id="pal-site-permissions" class="pal-cmd" hidden>Разрешения сайта</button>
       <button type="button" id="pal-split-open" class="pal-cmd" hidden>Разделить окно…</button>
       <button type="button" id="pal-split-close" class="pal-cmd" hidden>Выйти из разделения</button>
-      <button type="button" id="pal-private-tab" class="pal-cmd">Приватная вкладка (⌘⇧N)</button>
+      <button type="button" id="pal-private-tab" class="pal-cmd">Приватная вкладка</button>
       <button type="button" id="pal-ai" class="pal-cmd">Открыть / скрыть ИИ</button>
       <button type="button" id="pal-library" class="pal-cmd">Закладки и история</button>
       <button type="button" id="pal-downloads" class="pal-cmd">Загрузки</button>
-      <button type="button" id="pal-customize" class="pal-cmd">Оформление</button>
+      <button type="button" id="pal-customize" class="pal-cmd">Настройки и оформление</button>
       <button type="button" id="pal-place-top" class="pal-cmd">Вкладки: Сверху</button>
       <button type="button" id="pal-place-left" class="pal-cmd">Вкладки: Слева</button>
       <button type="button" id="pal-place-right" class="pal-cmd">Вкладки: Справа</button>
@@ -2262,6 +2262,17 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
 'use strict';
 
 const el = id => document.getElementById(id);
+// Hints only. NativeUi owns the actual accelerators.
+const macKeys = /^Mac/.test(window.navigator?.platform);
+const shortcut = (key,shift=false) => (macKeys ? (shift ? '⌘⇧' : '⌘') : (shift ? 'Ctrl+Shift+' : 'Ctrl+')) + key;
+const privateShortcut = shortcut('N',true);
+el('private-shortcut').textContent = privateShortcut;
+el('pal-private-tab').textContent = 'Приватная вкладка (' + privateShortcut + ')';
+el('history-quick').title = 'Недавняя история (' + shortcut('Y') + ' — вся история)';
+el('palette-open').title = 'Командная палитра (' + shortcut('K') + ')';
+el('palette-open').setAttribute('aria-label',el('palette-open').title);
+el('open-palette-from-cust').textContent = 'Палитра (' + shortcut('K') + ')';
+el('pal-customize').textContent = 'Настройки и оформление (' + shortcut(',') + ')';
 const send = (action, fields = {}) => window.ipc.postMessage(JSON.stringify({v: 1, action, ...fields}));
 const sendValue = (action, value) => send(action, {value});
 const placements = new Set(['top', 'left', 'right', 'bottom']);
@@ -2432,7 +2443,8 @@ function updateDownloads(raw) {
   const hasRows = valid && counts.some(n => n > 0);
   const details = hasRows ? downloadStates.map(([,label],i) => label+': '+counts[i]).join(' · ') : '';
   const label = activePrivate ? 'Загрузки недоступны в приватной вкладке'
-    : details ? 'Загрузки: '+details : valid ? 'Загрузки: пока нет' : 'Загрузки';
+    : details ? 'Загрузки: '+details+(counts[1] ? '. Путь и размер файла — в меню загрузок ('+shortcut('J',macKeys)+').' : '')
+    : valid ? 'В журнале этого окна пока нет загрузок' : 'Загрузки';
   downloadsButton.title = label;
   downloadsButton.setAttribute('aria-label',label);
   command.title = activePrivate ? '' : label;
@@ -2721,7 +2733,8 @@ function renderPalette(reset = false) {
         (node.id === 'pal-site-permissions' && !usableSitePermissions()) ||
         (node.id === 'pal-split-open' && !canStartSplit(activeId)) ||
         (node.id === 'pal-split-close' && !usableSplit());
-      const searchable = node.id === 'pal-downloads' ? node.textContent+' '+node.title : node.textContent;
+      const searchable = node.id === 'pal-downloads' ? node.textContent+' '+node.title
+        : node.id === 'pal-customize' ? node.textContent+' Настроить' : node.textContent;
       node.hidden = unavailable || !terms.every(term => paletteFold(searchable).includes(term));
       node.setAttribute('aria-selected','false');
       if (!node.hidden) paletteChoices.push({key:node.id,node});
@@ -3034,11 +3047,11 @@ el('shield').onchange = () => {
   const select = el('shield');
   const value = select.value;
   select.value = '';
-  if (!blocker) return;
+  if (!blocker || select.disabled || activePrivate) return;
   if (value === 'refresh') send('adblockRefresh');
   else if (value === 'site' && blocker.host) {
     send('adblockSite', {host: blocker.host, disabled: !blocker.siteDisabled});
-  } else if (['network', 'cosmetic', 'scriptlets'].includes(value) ||
+  } else if ((typeof blocker[value] === 'boolean' && (value === 'network' || ((blocker.platform === 'macos' || document.body.dataset.rustlePlatform === 'linux') && ['cosmetic','scriptlets'].includes(value)))) ||
              (value === 'sponsor' && supportsSponsor(blocker) && blocker.state !== 'off') ||
              (value === 'youtube' && supportsYoutube(blocker) && blocker.state !== 'off')) {
     send('adblockToggle', {layer: value, enabled: !blocker[value]});
@@ -3046,7 +3059,18 @@ el('shield').onchange = () => {
 };
 function renderBlocker(state) {
   const modes = ['ready','pending','cached','failed','off'];
-  if (!state || !modes.includes(state.state)) return;
+  const select = el('shield'), wrap = el('shield-wrap');
+  if (activePrivate || !state || !modes.includes(state.state) || !['macos','preview'].includes(state.platform)) {
+    blocker = null;
+    select.disabled = true;
+    select.title = activePrivate ? 'Настройки блокировщика недоступны в приватной вкладке' : 'Состояние блокировщика недоступно';
+    select.setAttribute('aria-label',select.title);
+    el('shieldStatus').textContent = 'Щит';
+    el('shieldSite').textContent = 'Настройки сайта недоступны';
+    wrap.dataset.state = 'off';
+    wrap.dataset.shieldDisabled = 'true';
+    return;
+  }
   const host = typeof state.host === 'string' && state.host.length <= 253 ? state.host : null;
   blocker = {...state, host};
   const linuxGtk = document.body?.dataset.rustlePlatform === 'linux';
@@ -3064,8 +3088,10 @@ function renderBlocker(state) {
   el('shieldSponsor').disabled = !hasSponsor;
   if (hasSponsor) switches.push(['sponsor','shieldSponsor','SponsorBlock · пропуск интеграций']);
   for (const [layer,id,name] of switches) {
-    el(id).textContent = (state[layer] === true ? '✓ ' : '○ ') + name;
-    el(id).disabled = state.state === 'off' || (!linuxGtk && state.platform === 'preview' && layer !== 'network');
+    const supported = linuxGtk || state.platform === 'macos' || layer === 'network';
+    el(id).textContent = !supported ? name + ' · недоступно в этой версии'
+      : (state[layer] === true ? '✓ ' : '○ ') + name;
+    el(id).disabled = !supported || state.state === 'off';
   }
   const siteEl = el('shieldSite');
   siteEl.textContent = state.siteDisabled ? 'Включить на этом сайте' : 'Отключить на этом сайте';
@@ -3077,13 +3103,14 @@ function renderBlocker(state) {
   const short = state.siteDisabled || layersDisabled || (linuxGtk && state.state === 'off') ? 'Щит · выкл' : state.state === 'pending' ? 'Щит · …'
     : state.state === 'failed' ? 'Щит · !' : n === null ? 'Щит' : 'Щит · ≈' + n;
   const message = state.state === 'pending' ? 'Правила подготавливаются; до готовности фильтрация может быть недоступна.'
-    : state.state === 'failed' ? 'Списки фильтров недоступны.' : state.state === 'cached' ? 'Обновление не удалось; действуют последние правила.'
-    : state.state === 'off' ? 'Фильтры не используются в этой проверке.' : 'Правила готовы.';
+    : state.state === 'failed' ? 'Не удалось загрузить или применить правила.' : state.state === 'cached' ? 'Обновление не удалось; доступны последние правила.'
+    : state.state === 'off' ? 'Фильтры отключены.' : 'Правила готовы.';
   const estimate = n === null ? '' : ' Оценка: ' + n + ' совпадений в выборке ресурсов. Это не счётчик фактических блокировок.';
-  const bypass = state.siteDisabled ? 'Все слои отключены для ' + host + '.' : '';
+  const bypass = state.siteDisabled && host ? 'Все слои отключены для ' + host + '.' : '';
   const preview = linuxGtk
     ? (state.state === 'off' ? ' WebKitGTK: защита в этой сборке выключена.' : ' WebKitGTK: без скриптлетов и счётчика.')
-    : state.platform === 'preview' ? ' WebView2: проверка запуском не проводилась.' : '';
+    : state.platform === 'preview' && ['ready','cached'].includes(state.state)
+    ? (state.network === true ? ' Сетевой фильтр включён; число блокировок не измеряется.' : ' Сетевой фильтр выключен.') : '';
   el('shield').disabled = state.state === 'off';
   el('shield').dataset.disabled = String(state.siteDisabled === true || layersDisabled);
   el('shield-wrap').dataset.shieldDisabled = String(state.siteDisabled === true || layersDisabled || state.state === 'off');
@@ -3516,7 +3543,7 @@ function renderLibraryRows(offset=0) {
   });
   if (rows.length === 0) {
     libraryOffset=0;if(managed)el('library-more').hidden=!libraryHasMore;
-    let message = libraryKind === 'bookmarks' ? 'Здесь пока нет закладок. Нажмите ＋ Закладка или ⌘D на странице сайта.' : 'История посещений пока пуста.';
+    let message = libraryKind === 'bookmarks' ? 'Здесь пока нет закладок. Нажмите ＋ Текущую или ' + shortcut('D') + ' на странице сайта.' : 'История посещений пока пуста.';
     if (queriesOnly) message = 'В недавней истории нет запросов Google или DuckDuckGo.';
     if (libraryLoading) message = 'Загрузка…';
     else if (needle) message = 'Ничего не найдено в загруженном списке.';
@@ -4891,7 +4918,7 @@ function makeTab(id) {
   image.onerror = () => { image.hidden = true; glyph.hidden = false; };
   icon.append(glyph, image);
   const text = make('span', 'tabtext');
-  const privateMark = make('span', 'private-mark', '⌘⇧N');
+  const privateMark = make('span', 'private-mark', privateShortcut);
   privateMark.setAttribute('aria-hidden', 'true');
   privateMark.hidden = true;
   const sleep = make('span', 'unloaded', '◌');
@@ -5157,7 +5184,7 @@ function renderTabs(state) {
   el('sp-wall-custom').hidden = activePrivate || state.hasWallpaper !== true;
   el('newPrivateTab').disabled = state.privateAvailable === false;
   el('newPrivateTab').title = state.privateAvailable === false
-    ? 'Изолированные приватные вкладки недоступны на этой платформе' : 'Новая приватная вкладка (⌘⇧N)';
+    ? 'Изолированные приватные вкладки недоступны на этой платформе' : 'Новая приватная вкладка (' + privateShortcut + ')';
   el('ai-open').disabled = activePrivate;
   el('ai-open').title = activePrivate ? 'ИИ недоступен в приватной вкладке' : 'Боковая панель ИИ';
   const downloadsChanged = updateDownloads(state.downloadSummary);
@@ -5165,19 +5192,13 @@ function renderTabs(state) {
   el('library-open').disabled = activePrivate;
   el('library-open').title = activePrivate ? 'Библиотека недоступна в приватной вкладке' : 'Закладки и история';
   const inherited = activePrivate ? 'Новая приватная вкладка' : 'Новая вкладка';
-  el('newTab').title = inherited; el('newTab').setAttribute('aria-label',inherited);
+  el('newTab').title = inherited + ' (' + shortcut('T') + ')';
+  el('newTab').setAttribute('aria-label',inherited);
   if (activePrivate) closeLibrary(false,false);
   updateLibraryActions();
   renderSite(activePrivate ? null : state.site);
   const permissionsChanged = updateSitePermissions(state.sitePermissions,visible.find(t => t.id === activeId),reoriented);
   renderBlocker(state.adblock);
-  if (activePrivate) {
-    el('shield').disabled = true;
-    el('shield-wrap').dataset.state = 'off';
-    el('shield').title = 'Настройки блокировщика недоступны в приватной вкладке';
-    el('shield').setAttribute('aria-label', el('shield').title);
-    el('shield-wrap').dataset.shieldDisabled = 'true';
-  }
   drawSplit(true);
   const splitChanged = hadSplit !== Boolean(usableSplit());
   const spacesChanged = updateSpaceModel(state.spaces,reoriented);
