@@ -1867,6 +1867,7 @@ body[data-placement=bottom] #bookmark-bar { order:-1 }
             <option id="shieldNetwork" value="network">Сетевые фильтры</option>
             <option id="shieldCosmetic" value="cosmetic">Косметические фильтры</option>
             <option id="shieldYoutube" value="youtube" hidden disabled>Видеореклама YouTube</option>
+            <option id="shieldSponsor" value="sponsor" hidden disabled>SponsorBlock · пропуск интеграций</option>
             <option id="shieldScriptlets" value="scriptlets">Скриптлеты</option>
             <option value="refresh">Обновить списки</option>
           </select>
@@ -3027,7 +3028,7 @@ el('shield').onchange = () => {
   else if (value === 'site' && blocker.host) {
     send('adblockSite', {host: blocker.host, disabled: !blocker.siteDisabled});
   } else if (['network', 'cosmetic', 'scriptlets'].includes(value) ||
-             (value === 'youtube' && blocker.platform === 'macos' && typeof blocker.youtube === 'boolean')) {
+             (['youtube','sponsor'].includes(value) && blocker.platform === 'macos' && typeof blocker[value] === 'boolean')) {
     send('adblockToggle', {layer: value, enabled: !blocker[value]});
   }
 };
@@ -3042,6 +3043,10 @@ function renderBlocker(state) {
   el('shieldYoutube').hidden = !hasYoutube;
   el('shieldYoutube').disabled = !hasYoutube;
   if (hasYoutube) switches.push(['youtube','shieldYoutube','Видеореклама YouTube']);
+  const hasSponsor = state.platform === 'macos' && typeof state.sponsor === 'boolean';
+  el('shieldSponsor').hidden = !hasSponsor;
+  el('shieldSponsor').disabled = !hasSponsor;
+  if (hasSponsor) switches.push(['sponsor','shieldSponsor','SponsorBlock · пропуск интеграций']);
   for (const [layer,id,name] of switches) {
     el(id).textContent = (state[layer] === true ? '✓ ' : '○ ') + name;
     el(id).disabled = state.state === 'off' || (state.platform === 'preview' && layer !== 'network');

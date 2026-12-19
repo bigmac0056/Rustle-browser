@@ -490,6 +490,7 @@ pub struct Config {
     pub adblock_cosmetic: bool,
     pub adblock_scriptlets: bool,
     pub adblock_youtube: bool,
+    pub adblock_sponsor: bool,
     pub start_page: StartPageConfig,
     pub toolbar: Option<Value>,
 }
@@ -503,6 +504,7 @@ impl Default for Config {
             adblock_cosmetic: true,
             adblock_scriptlets: false,
             adblock_youtube: true,
+            adblock_sponsor: true,
             start_page: StartPageConfig::default(),
             toolbar: None,
         }
@@ -555,6 +557,10 @@ impl Config {
                 .get("adblock_cosmetic")
                 .and_then(Value::as_bool)
                 .unwrap_or(default.adblock_cosmetic),
+            adblock_sponsor: value
+                .get("adblock_sponsor")
+                .and_then(Value::as_bool)
+                .unwrap_or(default.adblock_sponsor),
             adblock_youtube: value
                 .get("adblock_youtube")
                 .and_then(Value::as_bool)
@@ -581,6 +587,7 @@ impl Config {
             "adblock_cosmetic": self.adblock_cosmetic,
             "adblock_scriptlets": self.adblock_scriptlets,
             "adblock_youtube": self.adblock_youtube,
+            "adblock_sponsor": self.adblock_sponsor,
             "start_page": start_page,
             "toolbar": self.toolbar,
         });
@@ -3022,13 +3029,15 @@ mod tests {
         assert!(!config.adblock_scriptlets);
         assert!(config.adblock_youtube);
         config.adblock_youtube = false;
+        assert!(config.adblock_sponsor);
+        config.adblock_sponsor = false;
         config.adblock_network = false;
         config.adblock_cosmetic = false;
         config.adblock_scriptlets = true;
         config.save(&profile.0).unwrap();
         assert_eq!(Config::load(&profile.0), config);
         let malformed = Config::from_bytes(
-            br#"{"adblock_network":"false","adblock_cosmetic":null,"adblock_scriptlets":1,"adblock_youtube":0}"#,
+            br#"{"adblock_network":"false","adblock_cosmetic":null,"adblock_scriptlets":1,"adblock_youtube":0,"adblock_sponsor":"false"}"#,
         );
         assert_eq!(malformed, Config::default());
         config.start_page.merge_from_json(&json!({

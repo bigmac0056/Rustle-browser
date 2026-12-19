@@ -290,6 +290,31 @@ test('shield icon retains native filter choices and status',()=>{
   assert.equal(by('shieldYoutube').disabled,true);
 });
 
+test('SponsorBlock sends only its own layer and hides for private or unsupported tabs',()=>{
+  const {ui,by,messages,last}=setup();
+  const show = fields => ui.tabs(snapshot('1',[{id:'1',title:'Video'}],{
+    adblock:{state:'ready',platform:'macos',youtube:false,...fields}
+  }));
+  const menu=by('shield');
+  const option=by('shieldSponsor');
+  const toggle=()=>{menu.value='sponsor'; menu.onchange()};
+  for (const sponsor of [true,false]) {
+    show({sponsor});
+    assert.equal(option.hidden,false);
+    assert.equal(option.disabled,false);
+    assert.ok(option.textContent.startsWith(sponsor?'✓ SponsorBlock':'○ SponsorBlock'));
+    toggle();
+    assert.deepEqual(last(),{v:1,action:'adblockToggle',layer:'sponsor',enabled:!sponsor});
+  }
+  for (const fields of [{},{sponsor:null},{sponsor:true,platform:'preview'}]) {
+    show(fields);
+    assert.ok(option.hidden && option.disabled);
+    const count=messages.length;
+    toggle();
+    assert.equal(messages.length,count);
+  }
+});
+
 test('Mac window gestures only start on empty background of an integrated tab bar',()=>{
   const {ui,by,messages,last}=setup();
   const show = fields => ui.tabs(snapshot('1',[{id:'1',title:'A'}],fields));

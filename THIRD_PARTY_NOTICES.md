@@ -14,6 +14,9 @@ The EasyList and EasyPrivacy subscriptions are separately maintained and
 downloaded at runtime from [EasyList](https://easylist.to/). Supplied filter
 lists are not bundled or relicensed by Rustle.
 
+Rustle uses [SponsorBlock](https://sponsor.ajay.app/) community data for
+skipping sponsored segments on YouTube. Timings are fetched at runtime.
+
 ### Daylight wallpapers
 
 Local JPEGs were resized and recompressed, with metadata stripped.

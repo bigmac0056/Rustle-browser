@@ -109,6 +109,8 @@ impl Probe {
                         || !a.config.adblock_network
                         || !a.config.adblock_cosmetic
                         || !a.config.adblock_scriptlets
+                        || (cfg!(target_os = "macos")
+                            && (a.config.adblock_sponsor || !a.config.adblock_youtube))
                     {
                         return Err(
                             "Persisted exact site or independent settings were not restored".into(),
@@ -211,6 +213,22 @@ impl Probe {
         };
         match self.step {
             1 => {
+                #[cfg(target_os = "macos")]
+                {
+                    if !a.config.adblock_sponsor {
+                        return Err("Expected SponsorBlock on in a fresh profile".into());
+                    }
+                    layer(a, "sponsor", false)?;
+                    if a.config.adblock_sponsor
+                        || !a.config.adblock_youtube
+                        || a.pending_blocker_reload.is_some()
+                    {
+                        return Err(
+                            "SponsorBlock must toggle independently without reloading".into()
+                        );
+                    }
+                    println!("PASS adblock: SponsorBlock independently disabled");
+                }
                 a.blocker.borrow_mut().refresh();
                 self.advance("two scripts blocked, positive passes, selector hidden, scriptlet off, estimate=2");
             }

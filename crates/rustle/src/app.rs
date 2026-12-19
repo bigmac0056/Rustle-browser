@@ -257,6 +257,8 @@ pub struct App {
     accept_focus: bool,
     memory: bool,
     blocker: Rc<RefCell<Blocker>>,
+    #[cfg(target_os = "macos")]
+    sponsor: crate::sponsor::Service,
     pending_blocker_reload: Option<(ViewKey, String)>,
     #[cfg(target_os = "macos")]
     estimate: Option<(crate::blocker::EstimateToken, Option<usize>, Instant)>,
@@ -666,6 +668,8 @@ impl App {
             accept_focus: !avoid_focus,
             memory: memory.is_some(),
             blocker,
+            #[cfg(target_os = "macos")]
+            sponsor: Default::default(),
             pending_blocker_reload: None,
             #[cfg(target_os = "macos")]
             estimate: None,
@@ -980,6 +984,7 @@ impl App {
                 )?;
                 update_tabs = true;
             }
+            update_tabs |= previous.adblock_sponsor != self.config.adblock_sponsor;
             blocker |= previous.adblock_network != self.config.adblock_network
                 || previous.adblock_cosmetic != self.config.adblock_cosmetic
                 || previous.adblock_scriptlets != self.config.adblock_scriptlets
@@ -1319,6 +1324,7 @@ impl App {
         };
         let adblock = json!({"host":bh,"siteDisabled":bypass,"network":self.config.adblock_network,
             "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
+            "sponsor":(cfg!(target_os="macos") && !current.private).then_some(self.config.adblock_sponsor),
             "youtube":cfg!(target_os="macos") && self.config.adblock_youtube,
             "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
         let mut msg = json!({"managerEnabled":self.store.is_some(),"nativePopup":cfg!(target_os="macos"),"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
@@ -2777,6 +2783,8 @@ impl App {
             Some("scriptlets") => &mut cfg.adblock_scriptlets,
             #[cfg(target_os = "macos")]
             Some("youtube") => &mut cfg.adblock_youtube,
+            #[cfg(target_os = "macos")]
+            Some("sponsor") => &mut cfg.adblock_sponsor,
             _ => return Ok(()),
         };
         if *slot == enabled {
@@ -2786,6 +2794,11 @@ impl App {
         self.save_profile_config(&cfg)?;
         self.config = cfg;
         self.notify_profile(ProfileChange::Config);
+        #[cfg(target_os = "macos")]
+        if obj["layer"] == "sponsor" {
+            self.update_sponsor();
+            return self.tabs_ui();
+        }
         #[cfg(target_os = "macos")]
         if obj["layer"] == "youtube" {
             // The built-in filter is available before subscriptions finish.
@@ -2802,6 +2815,15 @@ impl App {
         self.request_blocker_reload();
         self.blocker_updated()
     }
+    #[cfg(target_os = "macos")]
+    fn update_sponsor(&mut self) {
+        self.sponsor.update(
+            &mut self.tabs,
+            &self.blocker.borrow(),
+            self.config.adblock_sponsor,
+        );
+    }
+
     fn request_blocker_reload(&mut self) {
         let t = &self.tabs[self.current()];
         self.pending_blocker_reload =
@@ -3017,6 +3039,10 @@ impl App {
         // address complete or overwrite scroll. An initial empty load is harmless.
         if v.url()?.as_str() != event_url || (event_url == ABOUT && t.busy && t.url() != ABOUT) {
             return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if started {
+            t.sponsor_id = None;
         }
         t.busy = started && event_url != ABOUT;
         t.loading_since = Instant::now();
@@ -3292,6 +3318,8 @@ impl App {
             }
             self.request_metadata(i, false)?;
         }
+        #[cfg(target_os = "macos")]
+        self.update_sponsor();
         self.compare_tick()?;
         if self.dirty && !self.in_private() && self.last_save.elapsed() >= Duration::from_secs(1) {
             self.save()?;
