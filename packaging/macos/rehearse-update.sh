@@ -68,7 +68,7 @@ state_snapshot() {
   [[ -f "$profile/config.json" && ! -L "$profile/config.json" ]] || fail 'isolated settings are missing'
   {
     /usr/bin/sqlite3 -readonly "$profile/browser.sqlite3" '.dump'
-    /usr/bin/cat -- "$profile/config.json"
+    /bin/cat -- "$profile/config.json"
   } | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}'
 }
 check_state() { [[ $(state_snapshot) == "$initial_state" ]] || fail 'isolated database or settings changed'; }
