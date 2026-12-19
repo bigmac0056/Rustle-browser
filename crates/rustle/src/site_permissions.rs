@@ -10,9 +10,17 @@ use url::Url;
 const MAX_ORIGIN: usize = 270;
 const RECEIPT_TTL: Duration = Duration::from_secs(60);
 const COMPLETION_TTL: Duration = Duration::from_secs(5);
-// Distinct windows may have the same local ViewKey and origin. Receipts are
-// never reused within this process, even across owners or closed windows.
-static NEXT_RECEIPT: AtomicU64 = AtomicU64::new(1);
+// Distinct windows may have the same local ViewKey and origin. Identifiers
+// are never reused within this process, even across owners or closed windows.
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_token() -> Option<u64> {
+    NEXT_TOKEN
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .ok()
+}
 
 pub(crate) fn canonical_origin(address: &str) -> Option<String> {
     if address.len() > 16384 {
@@ -145,6 +153,7 @@ pub(crate) struct Target {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Snapshot {
     pub origin: String,
+    pub document: String,
     pub receipt: String,
     pub rows: [Row; 2],
 }
@@ -171,8 +180,14 @@ struct Pending {
     when: Instant,
 }
 
+struct Document {
+    target: Target,
+    marker: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct Authority {
+    document: Option<Document>,
     issued: Option<Issued>,
     pending: Option<Pending>,
 }
@@ -180,6 +195,11 @@ pub(crate) struct Authority {
 impl Authority {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn retire_requests(&mut self) {
+        self.issued = None;
+        self.pending = None;
     }
 
     pub fn snapshot(
@@ -193,9 +213,18 @@ impl Authority {
             self.clear();
             return None;
         };
-        if self.pending.as_ref().is_some_and(|p| &p.target != target) {
-            self.clear();
-        }
+        let document = match &self.document {
+            Some(doc) if &doc.target == target => doc.marker,
+            _ => {
+                self.clear();
+                let marker = next_token()?;
+                self.document = Some(Document {
+                    target: target.clone(),
+                    marker,
+                });
+                marker
+            }
+        };
         let enabled = self.pending.is_none() && actionable_window;
         let offered = readings.map(|r| enabled && r.can_stop());
         let receipt = match (&self.pending, &self.issued) {
@@ -208,11 +237,7 @@ impl Authority {
                 i.receipt
             }
             _ => {
-                let receipt = NEXT_RECEIPT
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                        next.checked_add(1)
-                    })
-                    .ok()?;
+                let receipt = next_token()?;
                 self.issued = Some(Issued {
                     target: target.clone(),
                     receipt,
@@ -224,6 +249,7 @@ impl Authority {
         };
         Some(Snapshot {
             origin: target.origin.clone(),
+            document: document.to_string(),
             receipt: receipt.to_string(),
             rows: [
                 (CaptureKind::Camera, readings[0]),
@@ -433,6 +459,7 @@ mod tests {
             serde_json::to_value(&snapshot).unwrap(),
             json!({
                 "origin": "http://127.0.0.1:8123",
+                "document": snapshot.document,
                 "receipt": snapshot.receipt,
                 "rows": [
                     {"kind":"camera","capture":"none","canStop":false},
@@ -527,6 +554,53 @@ mod tests {
             assert_ne!(next.receipt, waiting.receipt);
             assert!(next.rows.iter().all(|row| !row.can_stop));
         }
+    }
+
+    #[test]
+    fn document_marker_stays_through_refresh_focus_and_stop_but_changes_on_reload() {
+        let mut auth = Authority::default();
+        let a = target(1);
+        let now = Instant::now();
+        let observed = [fake(Capture::Active), fake(Capture::None)];
+        let original = auth.snapshot(Some(&a), observed, true, now).unwrap();
+        let later = now + RECEIPT_TTL;
+        let refreshed = auth.snapshot(Some(&a), observed, true, later).unwrap();
+        assert_eq!(refreshed.document, original.document);
+        assert_ne!(refreshed.receipt, original.receipt);
+
+        auth.retire_requests();
+        let refocused = auth.snapshot(Some(&a), observed, true, later).unwrap();
+        assert_eq!(refocused.document, original.document);
+        assert_ne!(refocused.receipt, refreshed.receipt);
+
+        let valid = armed(&mut auth, &a, CaptureKind::Camera, later);
+        assert!(auth.begin(&valid, &a, observed[0], later));
+        let pending = auth.snapshot(Some(&a), observed, true, later).unwrap();
+        assert_eq!(pending.document, original.document);
+        assert_eq!(
+            auth.complete(valid.receipt, Some(&a), later),
+            Some((CaptureKind::Camera, true))
+        );
+        let stopped = auth
+            .snapshot(Some(&a), [fake(Capture::None); 2], true, later)
+            .unwrap();
+        assert_eq!(stopped.document, original.document);
+        assert_ne!(stopped.receipt, pending.receipt);
+
+        let reload = Target {
+            epoch: a.epoch + 1,
+            ..a.clone()
+        };
+        let same_url = auth.snapshot(Some(&reload), observed, true, later).unwrap();
+        assert_eq!(same_url.origin, original.origin);
+        assert_ne!(same_url.document, original.document);
+        assert_ne!(same_url.receipt, stopped.receipt);
+        assert!(
+            auth.snapshot(None, [Reading::UNKNOWN; 2], false, later)
+                .is_none()
+        );
+        let recreated = auth.snapshot(Some(&reload), observed, true, later).unwrap();
+        assert_ne!(recreated.document, same_url.document);
     }
 
     #[test]

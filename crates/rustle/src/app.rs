@@ -1072,7 +1072,7 @@ impl App {
             request.receipt,
             self.proxy.clone(),
         ) {
-            self.permission_authority.borrow_mut().clear();
+            self.permission_authority.borrow_mut().retire_requests();
             self.status(&format!(
                 "Не удалось подтвердить остановку захвата {}.",
                 request.kind.noun()
@@ -1979,7 +1979,7 @@ impl App {
 
     pub fn palette_window_lost_focus(&mut self) {
         if !palette_window_active(&self.window) {
-            self.permission_authority.borrow_mut().clear();
+            self.permission_authority.borrow_mut().retire_requests();
             self.cancel_palette_focus();
         }
     }
