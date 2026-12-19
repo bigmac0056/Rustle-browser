@@ -1,5 +1,6 @@
 //! Stage-4 UI/session capability. Only trusted sidebar IPC can start it.
 //! Unapproved page bytes never leave this module or the preview.
+use crate::WindowProxy;
 use crate::{
     Message,
     ai_profiles::{self, AiProfile, ProviderType},
@@ -16,7 +17,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tao::event_loop::EventLoopProxy;
 
 const PREVIEW_LIFE: Duration = Duration::from_secs(180);
 const MAX_QUESTION_BYTES: usize = 12000;
@@ -202,6 +202,33 @@ impl AiSession {
                 .collect::<Vec<_>>()
         )
     }
+    pub(crate) fn refresh_shared_profiles(&mut self, dir: &Path) -> bool {
+        if !self.writable {
+            return false;
+        }
+        let (next, error) = match ai_profiles::load_profiles(dir) {
+            Ok(profiles) => (profiles, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        if next == self.profiles && error == self.profile_error {
+            return false;
+        }
+        self.invalidate();
+        self.history.retain(|id, _| {
+            self.profiles.iter().find(|p| &p.id == id) == next.iter().find(|p| &p.id == id)
+        });
+        self.profiles = next;
+        self.profile_error = error;
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|s| !self.profiles.iter().any(|p| p.id == *s))
+        {
+            self.selected = self.profiles.first().map(|p| p.id.clone());
+        }
+        true
+    }
+
     pub fn save_profile(&mut self, dir: &Path, input: AiProfile) -> Result<(), String> {
         if !self.writable {
             return Err("Редактирование профилей недоступно в тестовом режиме.".into());
@@ -331,7 +358,7 @@ impl AiSession {
         question: &str,
         mode: &str,
         scope: Option<Scope>,
-        proxy: &EventLoopProxy<Message>,
+        proxy: &WindowProxy,
     ) -> Result<Ask, String> {
         if !self.open || !self.ready || self.active.is_some() {
             return Err("Сначала завершите текущий запрос.".into());
@@ -460,7 +487,7 @@ impl AiSession {
         id: u64,
         raw: &str,
         scope: Option<&Scope>,
-        proxy: &EventLoopProxy<Message>,
+        proxy: &WindowProxy,
     ) -> Result<Option<Value>, String> {
         if self.checking.as_ref().is_none_or(|p| p.capture.id != id) {
             return Ok(None);
@@ -491,7 +518,7 @@ impl AiSession {
         question: String,
         context: Option<PageContext>,
         target_list: Option<String>,
-        proxy: &EventLoopProxy<Message>,
+        proxy: &WindowProxy,
     ) -> Result<Value, String> {
         if self.workers.len() >= 2 {
             return Err("Подождите, пока завершится отменённое соединение.".into());

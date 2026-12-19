@@ -1,4 +1,5 @@
 //! App-owned tab lifecycle. Web content cannot issue any of these commands.
+use crate::WindowProxy;
 use crate::{
     AppResult, Message,
     adblock_engine::Source,
@@ -27,7 +28,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use tao::{event_loop::EventLoopProxy, window::Window};
+use tao::window::Window;
 use url::Url;
 
 #[path = "adblock_replay.rs"]
@@ -47,8 +48,50 @@ pub(crate) mod reviewed;
 #[path = "reviewed_smoke.rs"]
 pub(crate) mod reviewed_smoke;
 
+#[derive(Default)]
+pub(crate) struct ProfileRuntime {
+    blocker: OnceCell<Rc<RefCell<Blocker>>>,
+    changed: std::cell::Cell<[u64; 5]>,
+}
+
+#[derive(Clone, Copy)]
+enum ProfileChange {
+    Config = 0,
+    Site = 1,
+    Blocker = 2,
+    Ai = 3,
+    Wallpaper = 4,
+}
+
+impl ProfileRuntime {
+    pub(crate) fn blocker_message(&self, message: &Message, proxy: &WindowProxy) -> bool {
+        let Some(blocker) = self.blocker.get() else {
+            return false;
+        };
+        let mut blocker = blocker.borrow_mut();
+        match message {
+            Message::BlockerWorker(event) => blocker.worker(event, proxy),
+            #[cfg(target_os = "macos")]
+            Message::BlockerNative(serial, result) => blocker.native_result(*serial, result),
+            _ => false,
+        }
+    }
+
+    fn updated(&self, kind: ProfileChange) -> u64 {
+        let mut changed = self.changed.get();
+        let i = kind as usize;
+        changed[i] = changed[i].wrapping_add(1);
+        self.changed.set(changed);
+        changed[i]
+    }
+}
+
 pub struct Launch<'a> {
     pub ephemeral: bool,
+    pub profile: Rc<ProfileRuntime>,
+    pub profile_proxy: WindowProxy,
+    pub session_id: i64,
+    pub fresh: bool,
     pub placement: TabPlacement,
     pub replay: Option<&'a replay::Replay>,
     pub ad_fixture: Option<Url>,
@@ -140,6 +183,10 @@ pub struct App {
     #[cfg(target_os = "macos")]
     drag_origin: Option<tao::dpi::LogicalPosition<f64>>,
     pub exit_requested: bool,
+    pub new_window_requested: bool,
+    session_id: i64,
+    profile: Rc<ProfileRuntime>,
+    profile_revision: [u64; 5],
     appearance: bool,
     menu: NativeUi,
     ai_view: Option<WryView>,
@@ -157,7 +204,7 @@ pub struct App {
     library: library::Library,
     next: u64,
     closed: Vec<SessionTab>,
-    proxy: EventLoopProxy<Message>,
+    proxy: WindowProxy,
     find_revision: u64,
     palette_serial: u64,
     palette_focus: Option<PaletteFocus>,
@@ -176,7 +223,7 @@ pub struct App {
     last_save: Instant,
     accept_focus: bool,
     memory: bool,
-    blocker: Blocker,
+    blocker: Rc<RefCell<Blocker>>,
     pending_blocker_reload: Option<(ViewKey, String)>,
     #[cfg(target_os = "macos")]
     estimate: Option<(crate::blocker::EstimateToken, Option<usize>, Instant)>,
@@ -200,6 +247,29 @@ fn host(url: &str) -> Option<String> {
         return None;
     }
     crate::storage::normalized_host(url)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewWindowWire {
+    v: u8,
+    action: NewWindowAction,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum NewWindowAction {
+    NewWindow,
+}
+
+fn new_window_request(body: &str) -> bool {
+    matches!(
+        serde_json::from_str(body),
+        Ok(NewWindowWire {
+            v: 1,
+            action: NewWindowAction::NewWindow
+        })
+    )
 }
 
 fn palette_host(t: &Tab, active_private: bool) -> Option<String> {
@@ -305,13 +375,13 @@ fn icon_png(value: &str) -> Option<String> {
     (raw.starts_with(PNG_HEADER) && raw.ends_with(PNG_END)).then(|| value.to_owned())
 }
 impl App {
-    pub fn new(
-        window: Window,
-        proxy: EventLoopProxy<Message>,
-        opts: Launch<'_>,
-    ) -> AppResult<Self> {
+    pub fn new(window: Window, proxy: WindowProxy, opts: Launch<'_>) -> AppResult<Self> {
         let Launch {
             ephemeral: testing,
+            profile,
+            profile_proxy,
+            session_id,
+            fresh,
             placement: test_placement,
             replay,
             ad_fixture,
@@ -341,8 +411,16 @@ impl App {
             )
         } else {
             let store = BrowserStore::open(&dir)?;
-            let saved = store.load_session()?;
-            (Some(store), Config::load(&dir), saved)
+            let mut config = Config::load(&dir);
+            let saved = if fresh {
+                Session::default()
+            } else {
+                if let Some(placement) = store.window_placement(session_id)? {
+                    config.placement = placement;
+                }
+                store.load_window_session(session_id)?
+            };
+            (Some(store), config, saved)
         };
         if let Some(r) = replay {
             r.check(&saved)?;
@@ -379,15 +457,22 @@ impl App {
             .clone()
             .map(Source::Fixture)
             .or_else(|| normal.then_some(Source::Public));
-        let blocker = Blocker::new(&dir, allow, source, proxy.clone());
+        let blocker = profile
+            .blocker
+            .get_or_init(|| {
+                Rc::new(RefCell::new(Blocker::new(
+                    &dir,
+                    allow,
+                    source,
+                    profile_proxy,
+                )))
+            })
+            .clone();
         let downloads = Rc::new(RefCell::new(Downloads::new(crate::paths::download_base(
             &dir,
             release_test || memory.is_some(),
         ))));
-        let p = proxy.clone();
-        let menu = NativeUi::install(&window, move |a| {
-            let _ = p.send_event(Message::Native(a));
-        })?;
+        let menu = NativeUi::install(&window, proxy.instance())?;
         #[cfg(target_os = "macos")]
         if config.placement != TabPlacement::Top {
             set_tab_titlebar(&window, false);
@@ -438,6 +523,10 @@ impl App {
         let next = tabs.len() as u64 + 1;
         let mut app = Self {
             exit_requested: false,
+            new_window_requested: false,
+            session_id,
+            profile_revision: profile.changed.get(),
+            profile,
             appearance: false,
             menu,
             ai_view: None,
@@ -670,6 +759,104 @@ impl App {
             next_id: self.groups.next_normal,
         }
     }
+    fn notify_profile(&mut self, change: ProfileChange) {
+        if self.store.is_some() {
+            self.profile_revision[change as usize] = self.profile.updated(change);
+        }
+    }
+
+    fn save_profile_config(&self, config: &Config) -> std::io::Result<()> {
+        if self.store.is_some() {
+            let mut shared = config.clone();
+            // Keep the v3 layout fallback independent from either live window.
+            shared.placement = Config::load(&self.dir).placement;
+            shared.save(&self.dir)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_profile(&mut self) -> AppResult<()> {
+        let current = self.profile.changed.get();
+        if current == self.profile_revision || self.store.is_none() {
+            return Ok(());
+        }
+        let changed =
+            |what: ProfileChange| self.profile_revision[what as usize] != current[what as usize];
+        let config = changed(ProfileChange::Config);
+        let wallpaper = changed(ProfileChange::Wallpaper);
+        let site = changed(ProfileChange::Site);
+        let mut blocker = changed(ProfileChange::Blocker);
+        let ai = changed(ProfileChange::Ai);
+        let mut update_tabs = false;
+
+        if config || wallpaper {
+            let mut latest = Config::load(&self.dir);
+            latest.placement = self.config.placement;
+            let previous = std::mem::replace(&mut self.config, latest);
+            let appearance = self.config.start_page != previous.start_page
+                || self.config.toolbar != previous.toolbar;
+            let image_changed = wallpaper && self.config.start_page.wallpaper() == "custom";
+            if appearance || image_changed {
+                self.has_wallpaper = self
+                    .dir
+                    .join(crate::wallpaper::file(self.config.start_page.skin))
+                    .is_file();
+                self.start_html.take();
+                self.shell_skin()?;
+                self.ai_skin()?;
+                if let Some(prefs) = &self.config.toolbar {
+                    self.shell_js(&format!("window.rustleUi?.preferences?.({prefs})"))?;
+                }
+                #[cfg(target_os = "macos")]
+                frame_color(&self.window, &self.config);
+                self.push_start_page_to_blank_tabs(
+                    image_changed
+                        || previous.start_page.skin != self.config.start_page.skin
+                        || previous.start_page.wallpaper() != self.config.start_page.wallpaper(),
+                )?;
+                update_tabs = true;
+            }
+            blocker |= previous.adblock_network != self.config.adblock_network
+                || previous.adblock_cosmetic != self.config.adblock_cosmetic
+                || previous.adblock_scriptlets != self.config.adblock_scriptlets
+                || previous.adblock_youtube != self.config.adblock_youtube;
+        }
+        if site && let Some(store) = &self.store {
+            for tab in self.tabs.iter_mut().filter(|t| !t.private) {
+                if let Some(host) = tab.prefs_host.as_deref() {
+                    let latest = store.site(host)?;
+                    if latest != tab.prefs {
+                        if latest.zoom_percent != tab.prefs.zoom_percent
+                            && let Some(view) = &tab.view
+                        {
+                            view.zoom(f64::from(latest.zoom_percent) / 100.)?;
+                        }
+                        tab.prefs = latest;
+                        update_tabs = true;
+                    }
+                }
+            }
+        }
+        if ai {
+            if self.ai.refresh_shared_profiles(&self.dir) {
+                if let Some(event) = self.ai.cancel() {
+                    self.ai_event(event)?;
+                }
+                self.review_clear("Профиль обновлён в другом окне.")?;
+            }
+            if self.ai.open && !self.in_private() {
+                self.ai_event(("profiles", self.ai.profiles()))?;
+            }
+        }
+        if blocker {
+            self.blocker_updated()?;
+        } else if update_tabs {
+            self.tabs_ui()?;
+        }
+        self.profile_revision = current;
+        Ok(())
+    }
+
     pub fn save(&mut self) -> AppResult<()> {
         if self.dirty && self.store.is_some() {
             let session = Session {
@@ -688,7 +875,8 @@ impl App {
                 groups: self.normal_groups(),
             };
             if let Some(db) = &mut self.store {
-                db.save_session(&session)?;
+                let placement = (!session.tabs.is_empty()).then_some(self.config.placement);
+                db.save_window_session(self.session_id, &session, placement)?;
             }
         }
         self.dirty = false;
@@ -778,18 +966,20 @@ impl App {
             .filter(|(token, _, _)| {
                 !current.private
                     && token.key == current.key()
-                    && token.revision == self.blocker.revision()
+                    && token.revision == self.blocker.borrow().revision()
                     && token.url == current.url()
             })
             .and_then(|(_, n, _)| *n);
         #[cfg(not(target_os = "macos"))]
         let estimate: Option<usize> = None;
         let bh = (!current.private).then(|| host(current.url())).flatten();
-        let bypass = bh.as_deref().is_some_and(|h| self.blocker.excluded(h));
-        let phase = if self.blocker.usable() && !current.blocker_applied {
+        let bypass = bh
+            .as_deref()
+            .is_some_and(|h| self.blocker.borrow().excluded(h));
+        let phase = if self.blocker.borrow().usable() && !current.blocker_applied {
             "failed"
         } else {
-            self.blocker.phase()
+            self.blocker.borrow().phase()
         };
         let adblock = json!({"host":bh,"siteDisabled":bypass,"network":self.config.adblock_network,
             "cosmetic":self.config.adblock_cosmetic,"scriptlets":self.config.adblock_scriptlets,"state":phase,
@@ -848,10 +1038,19 @@ impl App {
                 return self.status("Выберите фотографию с диска.");
             }
         }
-        if self.store.is_some() && self.config.save(&self.dir).is_err() {
-            self.config = previous;
-            self.tabs_ui()?;
-            return self.status("Не удалось сохранить оформление.");
+        let edited = self.config != previous || obj["action"] == "pickWallpaper";
+        if edited {
+            if self.save_profile_config(&self.config).is_err() {
+                self.config = previous;
+                self.tabs_ui()?;
+                return self.status("Не удалось сохранить оформление.");
+            }
+            if self.config != previous {
+                self.notify_profile(ProfileChange::Config);
+            }
+            if obj["action"] == "pickWallpaper" {
+                self.notify_profile(ProfileChange::Wallpaper);
+            }
         }
         if skin_changed {
             self.has_wallpaper = self.store.is_some()
@@ -1088,7 +1287,7 @@ impl App {
         .create_view(Surface::Content, bounds)?;
         t.blocker_applied = !self.memory
             && allow_platform_blocker(t.private)
-            && apply_blocker(&self.blocker, &self.config, &mut view);
+            && apply_blocker(&self.blocker.borrow(), &self.config, &mut view);
         let starting_network = url.is_some();
         if let Some(url) = url {
             view.load_url(&url)?;
@@ -1147,7 +1346,11 @@ impl App {
         if let Some(s) = &self.store {
             s.set_site(h, pref)?;
         }
+        let changed = t.prefs != pref;
         let current_host = h.to_owned();
+        if changed {
+            self.notify_profile(ProfileChange::Site);
+        }
         for tab in &mut self.tabs {
             if tab.prefs_host.as_deref() == Some(&current_host) {
                 tab.prefs = pref;
@@ -1392,24 +1595,7 @@ impl App {
             return Ok(());
         };
         if self.tabs.len() == 1 {
-            // Keep the live view until the native event loop exits. Commit the
-            // empty open set first, so the closed page won't reopen on launch.
-            let groups = self.normal_groups();
-            if let Some(db) = &mut self.store {
-                let mut closed = self.closed.clone();
-                if !self.tabs[i].private {
-                    closed.push(self.tabs[i].state.clone());
-                    if closed.len() > storage::MAX_CLOSED_TABS {
-                        closed.remove(0);
-                    }
-                }
-                db.save_session(&Session {
-                    closed,
-                    groups,
-                    ..Session::default()
-                })?;
-            }
-            self.dirty = false;
+            // The host commits this window alone, then drops its views.
             self.exit_requested = true;
             return Ok(());
         }
@@ -1444,6 +1630,32 @@ impl App {
         self.tabs_ui()?;
         self.save()
     }
+    pub fn close_window(&mut self, last: bool, last_tab: bool) -> AppResult<()> {
+        if last && last_tab {
+            let mut closed = self.closed.clone();
+            let active = &self.tabs[self.current()];
+            if !active.private {
+                closed.push(active.state.clone());
+            }
+            let session = Session {
+                closed,
+                groups: self.normal_groups(),
+                ..Session::default()
+            };
+            let placement = (!active.private).then_some(self.config.placement);
+            if let Some(store) = &mut self.store {
+                store.save_window_session(self.session_id, &session, placement)?;
+            }
+        } else if let Some(store) = &mut self.store {
+            store.delete_window_session(self.session_id)?;
+        }
+        for tab in self.tabs.iter().filter(|t| !t.private) {
+            self.downloads.borrow_mut().view_closed(tab.key());
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
     fn reopen(&mut self) -> AppResult<()> {
         if self.in_private() {
             return self.status("В приватном режиме закрытые вкладки не восстанавливаются.");
@@ -1463,27 +1675,36 @@ impl App {
         Ok(())
     }
     fn set_placement(&mut self, value: &str) -> AppResult<()> {
-        if let Ok(p) = value.parse::<TabPlacement>() {
-            #[cfg(target_os = "macos")]
-            if (p == TabPlacement::Top) != (self.config.placement == TabPlacement::Top) {
-                set_tab_titlebar(&self.window, p == TabPlacement::Top);
-                frame_color(&self.window, &self.config);
-                // AppKit relays out the buttons after the style change. Reapply
-                // Tao's inset with the next page title update, after layout.
-                self.last_page = None;
-                // Changing the AppKit style mask resets the first responder.
-                if self.accept_focus {
-                    self.shell.focus()?;
-                }
-            }
-            self.config.placement = p;
-            if self.store.is_some() {
-                self.config.save(&self.dir)?;
-            }
-            self.resize()?;
-            self.tabs_ui()?;
+        let Ok(p) = value.parse::<TabPlacement>() else {
+            return Ok(());
+        };
+        let previous = self.config.placement;
+        if p == previous {
+            return Ok(());
         }
-        Ok(())
+        self.config.placement = p;
+        if self.tabs.iter().any(|tab| !tab.private) {
+            let dirty = self.dirty;
+            self.dirty = true;
+            if let Err(error) = self.save() {
+                self.config.placement = previous;
+                self.dirty = dirty;
+                self.tabs_ui()?;
+                return Err(error);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if (p == TabPlacement::Top) != (previous == TabPlacement::Top) {
+            set_tab_titlebar(&self.window, p == TabPlacement::Top);
+            frame_color(&self.window, &self.config);
+            // AppKit recalculates the titlebar and resets the first responder.
+            self.last_page = None;
+            if self.accept_focus && palette_window_active(&self.window) {
+                self.shell.focus()?;
+            }
+        }
+        self.resize()?;
+        self.tabs_ui()
     }
     fn focus_content(&self) -> AppResult<()> {
         if self.accept_focus {
@@ -1622,6 +1843,11 @@ impl App {
                 self.menu
                     .show_downloads(&self.window, &rows, self.layout().shell)?;
             }
+            Action::NewWindow => {
+                if !self.memory {
+                    self.new_window_requested = true;
+                }
+            }
             Action::NewTab => {
                 self.create_tab(SessionTab::default(), true, self.in_private(), false)?
             }
@@ -1735,6 +1961,7 @@ impl App {
                 self.shell_js("window.rustleUi?.closeFind()")?;
                 self.focus_content()?;
             }
+            "newWindow" if new_window_request(body) => self.native(Action::NewWindow)?,
             "newTab" => self.native(Action::NewTab)?,
             "newPrivateTab" => self.native(Action::NewPrivateTab)?,
             "libraryList" => {
@@ -1833,7 +2060,7 @@ impl App {
             "adblockSite" => self.set_adblock_site(&obj)?,
             "adblockToggle" => self.set_adblock_layer(&obj)?,
             "adblockRefresh" if !self.in_private() => {
-                self.blocker.refresh();
+                self.blocker.borrow_mut().refresh();
                 self.tabs_ui()?;
             }
             _ => {}
@@ -1862,7 +2089,10 @@ impl App {
             return Ok(());
         }
         store.set_adblock_disabled(&host, disabled)?;
-        self.blocker.set_allow(store.adblock_allowlist()?);
+        self.blocker
+            .borrow_mut()
+            .set_allow(store.adblock_allowlist()?);
+        self.notify_profile(ProfileChange::Blocker);
         if disabled {
             // A changed allowlist detaches incompatible lists and scripts
             // synchronously. Do not wait for the next subscription refresh.
@@ -1901,17 +2131,17 @@ impl App {
             return Ok(());
         }
         *slot = enabled;
-        if self.store.is_some() {
-            cfg.save(&self.dir)?;
-        }
+        self.save_profile_config(&cfg)?;
         self.config = cfg;
+        self.notify_profile(ProfileChange::Config);
         #[cfg(target_os = "macos")]
         if obj["layer"] == "youtube" {
             // The built-in filter is available before subscriptions finish.
             // Never reload an unrelated tab just to update this preference.
             self.blocker_updated()?;
             if host(self.tabs[self.current()].url()).is_some_and(|h| {
-                crate::blocker::YOUTUBE_HOSTS.contains(&h.as_str()) && !self.blocker.excluded(&h)
+                crate::blocker::YOUTUBE_HOSTS.contains(&h.as_str())
+                    && !self.blocker.borrow().excluded(&h)
             }) {
                 self.native(Action::Reload)?;
             }
@@ -1925,7 +2155,7 @@ impl App {
         self.pending_blocker_reload =
             backend::is_network(t.url()).then(|| (t.key(), t.url().to_owned()));
     }
-    fn blocker_updated(&mut self) -> AppResult<()> {
+    pub(crate) fn blocker_updated(&mut self) -> AppResult<()> {
         #[cfg(target_os = "macos")]
         {
             self.estimate = None;
@@ -1933,11 +2163,11 @@ impl App {
         for t in &mut self.tabs {
             if let Some(v) = &mut t.view {
                 t.blocker_applied = allow_platform_blocker(t.private)
-                    && apply_blocker(&self.blocker, &self.config, v);
+                    && apply_blocker(&self.blocker.borrow(), &self.config, v);
             }
         }
         self.tabs_ui()?;
-        if self.blocker.usable()
+        if self.blocker.borrow().usable()
             && let Some((key, url)) = self.pending_blocker_reload.take()
         {
             let t = &self.tabs[self.current()];
@@ -1952,14 +2182,14 @@ impl App {
         let t = &self.tabs[self.current()];
         if t.private
             || !self.config.adblock_network
-            || !self.blocker.usable()
+            || !self.blocker.borrow().usable()
             || !t.blocker_applied
             || t.busy
-            || host(t.url()).is_none_or(|h| self.blocker.excluded(&h))
+            || host(t.url()).is_none_or(|h| self.blocker.borrow().excluded(&h))
         {
             return Ok(());
         }
-        let rev = self.blocker.revision();
+        let rev = self.blocker.borrow().revision();
         if self.estimate.as_ref().is_some_and(|(old, result, last)| {
             old.key == t.key()
                 && old.revision == rev
@@ -1970,6 +2200,7 @@ impl App {
         }
         self.estimate_serial = self.estimate_serial.wrapping_add(1);
         let token = crate::blocker::EstimateToken {
+            window: self.proxy.instance(),
             key: t.key(),
             revision: rev,
             serial: self.estimate_serial,
@@ -2002,8 +2233,8 @@ impl App {
             && t.url() == token.url
             && t.blocker_applied
             && self.config.adblock_network
-            && self.blocker.usable()
-            && self.blocker.revision() == token.revision
+            && self.blocker.borrow().usable()
+            && self.blocker.borrow().revision() == token.revision
     }
     #[cfg(target_os = "macos")]
     fn estimate_candidates(
@@ -2031,7 +2262,7 @@ impl App {
             })
             .map(|(url, resource_type)| Candidate { url, resource_type })
             .collect();
-        let _ = self.blocker.estimate(token.clone(), candidates);
+        let _ = self.blocker.borrow().estimate(token.clone(), candidates);
         Ok(())
     }
 
@@ -2289,6 +2520,7 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        self.sync_profile()?;
         if let Some(check) = self
             .start_check
             .filter(|c| c.since.elapsed() >= Duration::from_millis(250))
@@ -2357,6 +2589,7 @@ impl App {
         Ok(())
     }
     pub fn message(&mut self, m: &Message) -> AppResult<()> {
+        self.sync_profile()?;
         if self.memory
             && !matches!(
                 m,
@@ -2407,17 +2640,6 @@ impl App {
                     self.ai_event(ui)?;
                 }
                 self.review_finished(*id, event, parsed)?;
-            }
-            Message::BlockerWorker(event) => {
-                if self.blocker.worker(event, &self.proxy) {
-                    self.blocker_updated()?;
-                }
-            }
-            #[cfg(target_os = "macos")]
-            Message::BlockerNative(seq, result) => {
-                if self.blocker.native_result(*seq, result) {
-                    self.blocker_updated()?;
-                }
             }
             #[cfg(target_os = "macos")]
             Message::BlockerCandidates(token, data) => self.estimate_candidates(token, data)?,
@@ -2496,6 +2718,25 @@ fn apply_blocker(blocker: &Blocker, cfg: &Config, view: &mut WryView) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn window_command_is_shell_v1_without_targets_or_extra_fields() {
+        use super::new_window_request;
+        assert!(new_window_request(r#"{"v":1,"action":"newWindow"}"#));
+        assert!(new_window_request(r#"{ "action": "newWindow", "v": 1 }"#));
+        for body in [
+            r#"{"v":2,"action":"newWindow"}"#,
+            r#"{"v":1,"action":"newWindow","private":true}"#,
+            r#"{"v":1,"action":"newWindow","windowId":"1"}"#,
+            r#"{"v":1,"action":"newWindow","url":"http://127.0.0.1"}"#,
+            r#"{"v":1,"action":"newWindow","action":"newWindow"}"#,
+            r#"{"v":1,"v":1,"action":"newWindow"}"#,
+            r#"{"action":"newWindow"}"#,
+            r#"{"v":1,"action":"closeWindow"}"#,
+        ] {
+            assert!(!new_window_request(body), "{body}");
+        }
+    }
+
     #[test]
     fn palette_host_is_bare_canonical_and_mode_scoped() {
         use super::{SessionTab, Tab, palette_host};

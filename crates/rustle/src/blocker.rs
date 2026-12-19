@@ -1,4 +1,5 @@
 //! GUI-side coordinator. Parsing/filtering/candidate matching never run on the event loop.
+use crate::WindowProxy;
 #[cfg(target_os = "windows")]
 use crate::adblock_native::{WinPolicy, WindowsRegistration};
 use crate::{
@@ -14,7 +15,6 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 #[cfg(target_os = "windows")]
 use std::{cell::RefCell, rc::Rc};
 use std::{collections::HashSet, path::Path, sync::Arc};
-use tao::event_loop::EventLoopProxy;
 
 #[cfg(target_os = "macos")]
 pub const YOUTUBE_HOSTS: &[&str] = &[
@@ -45,6 +45,7 @@ pub struct Blocker {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EstimateToken {
+    pub window: u64,
     pub key: ViewKey,
     pub revision: u64,
     pub serial: u64,
@@ -61,7 +62,7 @@ impl Blocker {
         profile: &Path,
         allow: HashSet<String>,
         source: Option<Source>,
-        proxy: EventLoopProxy<Message>,
+        proxy: WindowProxy,
     ) -> Self {
         let path = profile.join("adblock");
         #[cfg(target_os = "macos")]
@@ -95,7 +96,9 @@ impl Blocker {
             std::thread::spawn(move || {
                 while let Ok(s) = rx.recv() {
                     let n = s.rules.estimate(&s.token.url, &s.candidates);
-                    let _ = proxy.send_event(Message::BlockerEstimate(s.token, n));
+                    let _ = proxy
+                        .for_window(s.token.window)
+                        .send_event(Message::BlockerEstimate(s.token, n));
                 }
             });
             Some(tx)
@@ -158,7 +161,7 @@ impl Blocker {
             "pending"
         }
     }
-    pub fn worker(&mut self, event: &WorkerEvent, proxy: &EventLoopProxy<Message>) -> bool {
+    pub fn worker(&mut self, event: &WorkerEvent, proxy: &WindowProxy) -> bool {
         match event {
             WorkerEvent::Failed(err) => {
                 eprintln!("Rustle adblock: {err}");

@@ -1,4 +1,5 @@
 //! Opt-in native smoke test: child bounds + actual DOM viewports, then resize and repeat.
+use crate::WindowProxy;
 use crate::{Action, App, Message, view::NavigationView};
 use rustle_core::Surface;
 use std::{
@@ -6,10 +7,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tao::{dpi::LogicalSize, event_loop::EventLoopProxy};
+use tao::dpi::LogicalSize;
 
 pub struct Smoke {
-    proxy: EventLoopProxy<Message>,
+    proxy: WindowProxy,
     start: Instant,
     round: u8,
     matches: [bool; 2],
@@ -17,7 +18,7 @@ pub struct Smoke {
 }
 
 impl Smoke {
-    pub fn start(proxy: EventLoopProxy<Message>) -> Self {
+    pub fn start(proxy: WindowProxy) -> Self {
         let timer = proxy.clone();
         thread::spawn(move || {
             while timer.send_event(Message::Tick).is_ok() {

@@ -1,24 +1,24 @@
 //! Acceptance harness against the bundled *loopback-only* fixture.
 //! Never drives user accounts or an arbitrary remote site.
+use crate::WindowProxy;
 use crate::view::NavigationView;
 use crate::{App, AppResult, Message, native_ui::Action};
 use std::{
     thread,
     time::{Duration, Instant},
 };
-use tao::event_loop::EventLoopProxy;
 use url::Url;
 
 pub struct Probe {
     base: String,
     step: usize,
     since: Instant,
-    proxy: EventLoopProxy<Message>,
+    proxy: WindowProxy,
     old_visit: u64,
     created: bool,
 }
 impl Probe {
-    pub fn start(origin: &str, p: EventLoopProxy<Message>) -> AppResult<Self> {
+    pub fn start(origin: &str, p: WindowProxy) -> AppResult<Self> {
         let u = Url::parse(origin)?;
         if u.scheme() != "http"
             || u.host_str() != Some("127.0.0.1")

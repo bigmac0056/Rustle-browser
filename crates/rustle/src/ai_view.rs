@@ -185,6 +185,7 @@ impl App {
                 };
                 match self.ai.save_profile(&self.dir, profile) {
                     Ok(()) => {
+                        self.notify_profile(ProfileChange::Ai);
                         self.review_clear("Профиль обновлён.")?;
                         self.ai_event(("profiles", self.ai.profiles()))?;
                         self.review_tick()?;
@@ -200,6 +201,7 @@ impl App {
                 }
                 match self.ai.delete_profile(&self.dir, field("id")) {
                     Ok(()) => {
+                        self.notify_profile(ProfileChange::Ai);
                         self.review_clear("Профиль удалён.")?;
                         self.ai_event(("profiles", self.ai.profiles()))?;
                         self.review_tick()?;
@@ -211,6 +213,7 @@ impl App {
             "aiSetKey" => match self.ai.set_profile_key(field("id"), field("key")) {
                 Ok(()) => {
                     self.ai_event(("profiles", self.ai.profiles()))?;
+                    self.notify_profile(ProfileChange::Ai);
                     self.ai_notice("Ключ сохранён в системное хранилище.")?;
                 }
                 Err(e) => self.ai_notice(&e)?,
@@ -218,6 +221,7 @@ impl App {
             "aiDeleteKey" => match self.ai.delete_profile_key(field("id")) {
                 Ok(()) => {
                     self.ai_event(("profiles", self.ai.profiles()))?;
+                    self.notify_profile(ProfileChange::Ai);
                     self.ai_notice("Ключ удалён из системного хранилища.")?;
                 }
                 Err(e) => self.ai_notice(&e)?,

@@ -1,4 +1,5 @@
 //! Native capability boundary: ONLY the embedded shell registers a command channel.
+use crate::WindowProxy;
 use crate::{Message, downloads::Downloads, tabs::ViewKey};
 use rustle_core::{Bounds, BrowserEngine, Surface, TabView};
 use std::{
@@ -6,7 +7,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use tao::{event_loop::EventLoopProxy, window::Window};
+use tao::window::Window;
 use url::Url;
 use wry::{
     NewWindowResponse, PermissionResponse, Rect, WebView, WebViewBuilder,
@@ -96,7 +97,7 @@ impl FileGate {
 pub struct WryEngine<'a> {
     pub parent: &'a Window,
     pub start_html: Option<&'a str>,
-    pub proxy: EventLoopProxy<Message>,
+    pub proxy: WindowProxy,
     pub files: Rc<RefCell<FileGate>>,
     pub downloads: Rc<RefCell<Downloads>>,
     pub initial: Option<ViewKey>,
@@ -174,8 +175,9 @@ impl BrowserEngine for WryEngine<'_> {
             use wry::WebViewBuilderExtWindows;
             let key = self.initial.expect("private content identity");
             builder.with_profile_name(format!(
-                "RustlePrivate-{}-{}-{}",
+                "RustlePrivate-{}-{}-{}-{}",
                 std::process::id(),
+                self.proxy.instance(),
                 key.id,
                 key.generation
             ))
@@ -497,7 +499,7 @@ impl WryView {
     // Give WebKit a rendering pass between callbacks in its isolated world.
     #[cfg(target_os = "macos")]
     #[allow(unsafe_code)]
-    pub fn after_start_frame(&self, key: ViewKey, proxy: EventLoopProxy<Message>) {
+    pub fn after_start_frame(&self, key: ViewKey, proxy: WindowProxy) {
         use block2::RcBlock;
         use objc2::{MainThreadMarker, runtime::AnyObject};
         use objc2_foundation::{NSError, NSString};

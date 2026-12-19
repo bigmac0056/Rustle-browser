@@ -87,7 +87,7 @@ impl Probe {
             return Err(format!(
                 "adblock fixture timeout at {} (state {}, last {})",
                 self.step,
-                a.blocker.phase(),
+                a.blocker.borrow().phase(),
                 self.observed
             )
             .into());
@@ -96,16 +96,16 @@ impl Probe {
             return Ok(());
         }
         if self.step == 0 {
-            if self.mode == Mode::Write && !self.pending_seen && !a.blocker.usable() {
+            if self.mode == Mode::Write && !self.pending_seen && !a.blocker.borrow().usable() {
                 let p = a.proxy.clone();
                 a.shell.evaluate_script_with_callback(
                     "document.getElementById('shieldStatus').textContent==='Щит · …' && document.getElementById('shield').title.includes('Правила подготавливаются') && !document.getElementById('shield').title.includes('Оценка:')",
                     move|s|{let _=p.send_event(Message::Probe(usize::MAX,s));})?;
             }
-            if a.blocker.usable() && (self.mode != Mode::Write || self.pending_seen) {
+            if a.blocker.borrow().usable() && (self.mode != Mode::Write || self.pending_seen) {
                 if self.mode == Mode::Restore {
-                    if !a.blocker.excluded("127.0.0.1")
-                        || a.blocker.excluded("localhost")
+                    if !a.blocker.borrow().excluded("127.0.0.1")
+                        || a.blocker.borrow().excluded("localhost")
                         || !a.config.adblock_network
                         || !a.config.adblock_cosmetic
                         || !a.config.adblock_scriptlets
@@ -114,7 +114,7 @@ impl Probe {
                             "Persisted exact site or independent settings were not restored".into(),
                         );
                     }
-                } else if a.blocker.excluded("127.0.0.1")
+                } else if a.blocker.borrow().excluded("127.0.0.1")
                     || !a.config.adblock_network
                     || !a.config.adblock_cosmetic
                     || a.config.adblock_scriptlets
@@ -127,7 +127,7 @@ impl Probe {
             return Ok(());
         }
         if self.mode == Mode::Write && self.step == 2 {
-            if a.blocker.phase() == "cached" {
+            if a.blocker.borrow().phase() == "cached" {
                 a.native(Action::Reload)?;
                 self.advance("fixture refresh returned 503, previous ready generation kept");
             }
@@ -211,7 +211,7 @@ impl Probe {
         };
         match self.step {
             1 => {
-                a.blocker.refresh();
+                a.blocker.borrow_mut().refresh();
                 self.advance("two scripts blocked, positive passes, selector hidden, scriptlet off, estimate=2");
             }
             3 => {
@@ -233,7 +233,7 @@ impl Probe {
             }
             7 => {
                 a.set_adblock_site(&json!({"host":"127.0.0.1","disabled":true}))?;
-                if a.blocker.phase() != "pending" || a.tabs[a.current()].blocker_applied {
+                if a.blocker.borrow().phase() != "pending" || a.tabs[a.current()].blocker_applied {
                     return Err("A pending exact exception still presents the previous native generation as applied".into());
                 }
                 self.advance(
@@ -267,7 +267,7 @@ impl Probe {
                 });
             }
             12 => {
-                if !a.blocker.excluded("127.0.0.1") {
+                if !a.blocker.borrow().excluded("127.0.0.1") {
                     return Err("Shield did not persist the exact exception".into());
                 }
                 a.save()?;

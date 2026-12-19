@@ -1,5 +1,6 @@
 //! Application accelerators and a read-only native downloads menu. All view and
 //! menu operations run on the UI thread; page JavaScript is not a shortcut source.
+use crate::{Message, WindowProxy};
 use muda::{
     ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers},
@@ -19,16 +20,20 @@ pub enum Action {
     DevTools,
     Downloads,
     NewTab,
+    NewWindow,
     NewPrivateTab,
     CloseTab,
     ReopenTab,
 }
 
-// Single application window in stage 2. These handles are valid only on the
-// owning thread, while NativeUi and its parent window are both alive.
 #[cfg(target_os = "windows")]
 thread_local! {
-    static ACCEL: std::cell::Cell<(isize, isize)> = const { std::cell::Cell::new((0, 0)) };
+    static ACCEL: std::cell::RefCell<Vec<(isize, isize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static NS_WINDOWS: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub fn configure_event_loop<T: 'static>(_builder: &mut EventLoopBuilder<T>) {
@@ -40,20 +45,18 @@ pub fn configure_event_loop<T: 'static>(_builder: &mut EventLoopBuilder<T>) {
             if raw.is_null() {
                 return false;
             }
-            ACCEL.with(|slot| {
-                let (owner, table) = slot.get();
-                if owner == 0 || table == 0 {
-                    return false;
-                }
-                // SAFETY: Tao supplies a live MSG during this synchronous callback.
-                // All handles came from the owning UI thread. Translate against the
-                // parent even when the focused child WebView owns the keyboard MSG.
-                unsafe {
-                    let msg = &*raw.cast::<MSG>();
-                    let parent = owner as *mut _;
-                    (msg.hwnd == parent || IsChild(parent, msg.hwnd) != 0)
-                        && TranslateAcceleratorW(parent, table as *mut _, msg) != 0
-                }
+            // SAFETY: Tao supplies this live MSG on the UI thread. Resolve
+            // exactly one owning window, then release the registry borrow
+            // before TranslateAccelerator synchronously emits the menu item.
+            let msg = unsafe { &*raw.cast::<MSG>() };
+            let owner = ACCEL.with(|entries| {
+                entries.borrow().iter().copied().find(|&(id, _)| {
+                    let parent = id as *mut _;
+                    msg.hwnd == parent || unsafe { IsChild(parent, msg.hwnd) != 0 }
+                })
+            });
+            owner.is_some_and(|(id, table)| unsafe {
+                TranslateAcceleratorW(id as *mut _, table as *mut _, msg) != 0
             })
         });
     }
@@ -76,8 +79,17 @@ pub fn palette_window_active(window: &Window) -> bool {
     }
 }
 
+pub struct ProcessMenu {
+    #[cfg(target_os = "macos")]
+    _menu: Menu,
+}
+
 pub struct NativeUi {
-    // Retain menu backend/HACCEL throughout the event loop.
+    #[cfg(target_os = "macos")]
+    window: usize,
+    #[cfg(target_os = "windows")]
+    hwnd: isize,
+    #[cfg(target_os = "windows")]
     _menu: Menu,
 }
 
@@ -90,6 +102,7 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
             Code::KeyN,
         ),
         Action::NewTab => ("newTab", "Новая вкладка", CMD_OR_CTRL, Code::KeyT),
+        Action::NewWindow => ("newWindow", "Новое окно", CMD_OR_CTRL, Code::KeyN),
         Action::CloseTab => ("closeTab", "Закрыть вкладку", CMD_OR_CTRL, Code::KeyW),
         Action::ReopenTab => (
             "reopenTab",
@@ -141,6 +154,7 @@ fn binding(action: Action) -> (&'static str, &'static str, Modifiers, Code) {
 }
 
 const ACTIONS: &[Action] = &[
+    Action::NewWindow,
     Action::NewTab,
     Action::NewPrivateTab,
     Action::CloseTab,
@@ -156,63 +170,129 @@ const ACTIONS: &[Action] = &[
     Action::DevTools,
 ];
 
+fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
+    let menu = Menu::new();
+    #[cfg(target_os = "macos")]
+    {
+        let app = Submenu::new("Rustle", true);
+        app.append(&MenuItem::with_id(
+            "rustleQuit",
+            "Завершить Rustle",
+            true,
+            Some(Accelerator::new(CMD_OR_CTRL, Code::KeyQ)),
+        ))?;
+        menu.append(&app)?;
+    }
+    let edit = Submenu::new("Правка", true);
+    edit.append_items(&[
+        &PredefinedMenuItem::undo(None),
+        &PredefinedMenuItem::redo(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::cut(None),
+        &PredefinedMenuItem::copy(None),
+        &PredefinedMenuItem::paste(None),
+        &PredefinedMenuItem::select_all(None),
+    ])?;
+    menu.append(&edit)?;
+    let nav = Submenu::new("Браузер", true);
+    for &action in ACTIONS {
+        let (id, title, mods, key) = binding(action);
+        let id = owner.map_or_else(|| id.to_owned(), |instance| format!("{instance}:{id}"));
+        nav.append(&MenuItem::with_id(
+            id,
+            title,
+            true,
+            Some(Accelerator::new(mods, key)),
+        ))?;
+    }
+    menu.append(&nav)?;
+    Ok(menu)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_menu_owner() -> Option<u64> {
+    // The process handler is always invoked on the AppKit main thread.
+    // Refuse dialogs/foreign/non-key windows rather than using the last one.
+    objc2_foundation::MainThreadMarker::new()?;
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: called on the AppKit main thread; these are documented selectors.
+    let window: Option<Retained<AnyObject>> = unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![&*app, keyWindow]
+    };
+    let key = (&*window? as *const AnyObject) as usize;
+    NS_WINDOWS.with(|windows| {
+        windows
+            .borrow()
+            .iter()
+            .find(|&&(handle, _)| handle == key)
+            .map(|&(_, instance)| instance)
+    })
+}
+
+impl ProcessMenu {
+    pub fn install(proxy: WindowProxy) -> crate::AppResult<Self> {
+        #[cfg(target_os = "macos")]
+        let menu = {
+            let menu = browser_menu(None)?;
+            menu.init_for_nsapp();
+            menu
+        };
+        MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+            #[cfg(target_os = "macos")]
+            if event.id.0 == "rustleQuit" {
+                proxy.quit();
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            let owner_and_action = mac_menu_owner().map(|owner| (owner, event.id.0.as_str()));
+            #[cfg(not(target_os = "macos"))]
+            let owner_and_action = event
+                .id
+                .0
+                .split_once(':')
+                .and_then(|(owner, action)| Some((owner.parse::<u64>().ok()?, action)));
+            if let Some((owner, id)) = owner_and_action
+                && let Some(action) = ACTIONS.iter().copied().find(|&a| binding(a).0 == id)
+            {
+                let _ = proxy.for_window(owner).send_event(Message::Native(action));
+            }
+        })));
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            _menu: menu,
+        })
+    }
+}
+
+impl Drop for ProcessMenu {
+    fn drop(&mut self) {
+        MenuEvent::set_event_handler(None);
+    }
+}
+
 impl NativeUi {
-    pub fn install(
-        _window: &Window,
-        callback: impl Fn(Action) + Send + Sync + 'static,
-    ) -> Result<Self, Box<dyn Error>> {
-        let menu = Menu::new();
+    pub fn install(_window: &Window, _instance: u64) -> crate::AppResult<Self> {
         #[cfg(target_os = "macos")]
         {
-            let app = Submenu::new("Rustle", true);
-            app.append(&PredefinedMenuItem::quit(Some("Завершить Rustle")))?;
-            menu.append(&app)?;
+            use tao::platform::macos::WindowExtMacOS;
+            let window = _window.ns_window() as usize;
+            NS_WINDOWS.with(|windows| windows.borrow_mut().push((window, _instance)));
+            Ok(Self { window })
         }
-        let edit = Submenu::new("Правка", true);
-        edit.append_items(&[
-            &PredefinedMenuItem::undo(None),
-            &PredefinedMenuItem::redo(None),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::cut(None),
-            &PredefinedMenuItem::copy(None),
-            &PredefinedMenuItem::paste(None),
-            &PredefinedMenuItem::select_all(None),
-        ])?;
-        menu.append(&edit)?;
-        let nav = Submenu::new("Браузер", true);
-        for &action in ACTIONS {
-            let (id, title, mods, key) = binding(action);
-            nav.append(&MenuItem::with_id(
-                id,
-                title,
-                true,
-                Some(Accelerator::new(mods, key)),
-            ))?;
-        }
-        menu.append(&nav)?;
-        #[cfg(target_os = "macos")]
-        menu.init_for_nsapp();
         #[cfg(target_os = "windows")]
         {
             use tao::platform::windows::WindowExtWindows;
             let hwnd = _window.hwnd();
-            // SAFETY: the application owns this live Tao window; NativeUi must be
-            // dropped before the window, without moving either to a different thread.
-            unsafe {
-                menu.init_for_hwnd(hwnd)?;
-            }
-            ACCEL.with(|slot| slot.set((hwnd, menu.haccel())));
+            let menu = browser_menu(Some(_instance))?;
+            // SAFETY: own HWND is live; NativeUi owns the registered table and
+            // unregisters it before App's native window drops on the UI thread.
+            unsafe { menu.init_for_hwnd(hwnd)? };
+            ACCEL.with(|entries| entries.borrow_mut().push((hwnd, menu.haccel())));
+            Ok(Self { hwnd, _menu: menu })
         }
-        MenuEvent::set_event_handler(Some(Arc::new(move |event| {
-            if let Some(action) = ACTIONS
-                .iter()
-                .copied()
-                .find(|&a| binding(a).0 == event.id.0)
-            {
-                callback(action);
-            }
-        })));
-        Ok(Self { _menu: menu })
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        Ok(Self {})
     }
 
     /// Shows a native snapshot (no document/script injection and no file actions).
@@ -277,9 +357,10 @@ fn label(input: &str) -> String {
 
 impl Drop for NativeUi {
     fn drop(&mut self) {
-        MenuEvent::set_event_handler(None);
+        #[cfg(target_os = "macos")]
+        NS_WINDOWS.with(|windows| windows.borrow_mut().retain(|&(id, _)| id != self.window));
         #[cfg(target_os = "windows")]
-        ACCEL.with(|slot| slot.set((0, 0)));
+        ACCEL.with(|entries| entries.borrow_mut().retain(|&(hwnd, _)| hwnd != self.hwnd));
     }
 }
 
