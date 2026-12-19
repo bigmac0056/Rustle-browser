@@ -148,6 +148,17 @@ impl AiSession {
             .ok_or("Слишком много действий. Перезапустите Rustle.")?;
         Ok(self.serial)
     }
+    pub(super) fn compare_provider(&self) -> Option<AiProfile> {
+        if self.active.is_some()
+            || self.capture.is_some()
+            || self.preview.is_some()
+            || self.checking.is_some()
+            || !self.workers.is_empty()
+        {
+            return None;
+        }
+        self.chosen(self.selected.as_deref()?)
+    }
     pub fn agent_profile(&self) -> Option<AiProfile> {
         self.selected
             .as_deref()

@@ -14,6 +14,8 @@ mod backend;
 mod blocker;
 mod bookmarks_html;
 mod browser_profile;
+#[allow(unsafe_code)]
+mod compare_view;
 mod downloads;
 mod llm;
 mod memory_benchmark;
@@ -61,6 +63,7 @@ enum Message {
     LibraryIo(u64, app::library::IoResult),
     AiCaptured(u64, String),
     AiValidate(u64, String),
+    CompareReply(app::ai_compare::Reply, Option<String>),
     AgentReply(u64, app::reviewed::Phase, Result<serde_json::Value, String>),
     AiWorker(u64, ai_session::WorkerEvent),
     BlockerWorker(adblock_engine::WorkerEvent),

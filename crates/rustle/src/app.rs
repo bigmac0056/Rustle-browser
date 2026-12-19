@@ -38,6 +38,8 @@ use url::Url;
 
 #[path = "adblock_replay.rs"]
 pub(crate) mod ad_replay;
+#[path = "ai_compare.rs"]
+pub(crate) mod ai_compare;
 #[path = "ai_smoke.rs"]
 pub(crate) mod ai_smoke;
 #[path = "ai_view.rs"]
@@ -214,6 +216,7 @@ pub struct App {
     appearance: bool,
     menu: NativeUi,
     ai_view: Option<WryView>,
+    compare: ai_compare::State,
     ai: AiSession,
     review: Option<reviewed::Review>,
     review_available: Option<bool>,
@@ -601,6 +604,7 @@ impl App {
             appearance: false,
             menu,
             ai_view: None,
+            compare: Default::default(),
             review: None,
             review_available: None,
             ai: AiSession::new(&dir, normal, ai_mock, browser_profile),
@@ -957,6 +961,8 @@ impl App {
             }
         }
         if ai {
+            // Match the shared revision, not only final equality after A→B→A.
+            self.compare_invalidate();
             if self.ai.refresh_shared_profiles(&self.dir) {
                 if let Some(event) = self.ai.cancel() {
                     self.ai_event(event)?;
@@ -1269,6 +1275,7 @@ impl App {
     }
 
     pub(crate) fn profile_focus_left(&mut self) -> AppResult<()> {
+        self.compare_invalidate();
         // The import receipt is valid only in the originating visible library.
         if self.library.visible.is_some() {
             self.library_hide()?;
@@ -2944,6 +2951,7 @@ impl App {
             }
             self.request_metadata(i, false)?;
         }
+        self.compare_tick()?;
         if self.dirty && !self.in_private() && self.last_save.elapsed() >= Duration::from_secs(1) {
             self.save()?;
         }
@@ -2968,6 +2976,7 @@ impl App {
                 | Message::AiShell(_)
                 | Message::AiCaptured(..)
                 | Message::AiValidate(..)
+                | Message::CompareReply(..)
                 | Message::AiWorker(..)
                 | Message::AgentReply(..)
                 | Message::FindResult(..)
@@ -3014,6 +3023,7 @@ impl App {
             Message::LibraryIo(serial, result) => self.library_io(*serial, result)?,
             Message::AiCaptured(id, raw) => self.ai_capture_result(*id, raw)?,
             Message::AiValidate(id, raw) => self.ai_validate_result(*id, raw)?,
+            Message::CompareReply(tag, raw) => self.compare_reply(*tag, raw.as_deref())?,
             Message::AgentReply(key, phase, result) => self.review_reply(*key, *phase, result)?,
             Message::AiWorker(id, event) => {
                 let parsed = self.review_completion(*id, event);

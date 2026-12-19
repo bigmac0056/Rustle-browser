@@ -60,6 +60,7 @@ impl App {
         let Some(pair) = self.split.get_mut().take() else {
             return false;
         };
+        self.compare_invalidate();
         let now = Instant::now();
         // Time spent displayed alongside the active pane is not idle time.
         // After leaving, ordinary offload policy starts from this transition.

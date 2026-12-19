@@ -43,6 +43,7 @@ impl App {
         Ok(())
     }
     pub(super) fn ai_close(&mut self) -> AppResult<()> {
+        self.compare_invalidate();
         self.review_clear("Панель закрыта.")?;
         if let Some(ui) = self.ai.cancel() {
             self.ai_event(ui)?;
@@ -83,6 +84,7 @@ impl App {
         self.ai_event(("notice", json!({"text":text})))
     }
     pub(super) fn ai_invalidate(&mut self, text: &str) {
+        self.compare_invalidate();
         let _ = self.review_clear(text);
         if self.ai.invalidate() {
             let _ = self.ai_notice(text);
@@ -127,10 +129,23 @@ impl App {
             if let Some(e) = &self.ai.profile_error {
                 self.ai_notice(e)?;
             }
-            return Ok(());
+            return self.compare_tick();
         }
         if !self.ai.ready {
             return Ok(());
+        }
+        if matches!(
+            action,
+            "aiComparePrepare" | "aiCompareApply" | "aiCompareCancel"
+        ) {
+            return self.compare_command(raw);
+        }
+        if matches!(
+            action,
+            "aiClear" | "aiStop" | "aiCancel" | "aiAsk" | "aiSaveProfile" | "aiDeleteProfile"
+        ) || action == "aiSelectProfile" && self.ai.chosen(field("profileId")).is_none()
+        {
+            self.compare_invalidate();
         }
         match action {
             "aiClose" => self.ai_close()?,
@@ -303,7 +318,7 @@ impl App {
             }
             _ => {}
         }
-        Ok(())
+        self.compare_tick()
     }
     pub(super) fn ai_capture_result(&mut self, id: u64, raw: &str) -> AppResult<()> {
         let scope = self.ai_scope();
