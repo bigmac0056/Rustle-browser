@@ -6,6 +6,7 @@ use crate::{
     ai_session::{AiSession, Ask, Scope, UiEvent},
     backend::{self, WryEngine, WryView},
     blocker::Blocker,
+    browser_profile::{Catalog, ProfileId, ProfileRequest},
     downloads::Downloads,
     native_ui::{Action, NativeUi, palette_window_active},
     storage::{
@@ -55,6 +56,7 @@ mod spaces;
 
 #[derive(Default)]
 pub(crate) struct ProfileRuntime {
+    id: ProfileId,
     blocker: OnceCell<Rc<RefCell<Blocker>>>,
     #[cfg(target_os = "macos")]
     normal_webstore: OnceCell<backend::NormalWebStore>,
@@ -71,6 +73,12 @@ enum ProfileChange {
 }
 
 impl ProfileRuntime {
+    pub(crate) fn new(id: ProfileId) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
     pub(crate) fn blocker_message(&self, message: &Message, proxy: &WindowProxy) -> bool {
         let Some(blocker) = self.blocker.get() else {
             return false;
@@ -96,6 +104,9 @@ impl ProfileRuntime {
 pub struct Launch<'a> {
     pub ephemeral: bool,
     pub profile: Rc<ProfileRuntime>,
+    pub browser_profile: ProfileId,
+    pub profile_dir: Option<PathBuf>,
+    pub catalog: Option<Rc<RefCell<Catalog>>>,
     pub profile_proxy: WindowProxy,
     pub session_id: i64,
     pub fresh: bool,
@@ -191,6 +202,9 @@ pub struct App {
     drag_origin: Option<tao::dpi::LogicalPosition<f64>>,
     pub exit_requested: bool,
     pub new_window_requested: bool,
+    pub(crate) browser_profile: ProfileId,
+    pub(crate) profile_request: Option<ProfileRequest>,
+    catalog: Option<Rc<RefCell<Catalog>>>,
     session_id: i64,
     profile: Rc<ProfileRuntime>,
     profile_revision: [u64; 5],
@@ -387,6 +401,9 @@ impl App {
         let Launch {
             ephemeral: testing,
             profile,
+            browser_profile,
+            profile_dir,
+            catalog,
             profile_proxy,
             session_id,
             fresh,
@@ -399,11 +416,19 @@ impl App {
             release_state,
             memory,
         } = opts;
+        if profile.id != browser_profile
+            || proxy.profile_id() != browser_profile
+            || profile_proxy.profile_id() != browser_profile
+        {
+            return Err("Несогласованная область профиля окна.".into());
+        }
         let release_test = release_state.is_some();
-        let dir = match (release_state, memory) {
-            (Some(dir), _) => dir,
-            (None, Some(benchmark)) => benchmark.dir.clone(),
-            (None, None) => crate::paths::state_dir()?,
+        let dir = match (release_state, memory, profile_dir) {
+            (Some(dir), _, _) if !browser_profile.named() => dir,
+            (None, Some(benchmark), _) if !browser_profile.named() => benchmark.dir.clone(),
+            (None, None, Some(dir)) => dir,
+            (None, None, None) if !browser_profile.named() => crate::paths::state_dir()?,
+            _ => return Err("Нет подтверждённого каталога профиля.".into()),
         };
         let (store, config, saved) = if testing {
             (
@@ -463,9 +488,16 @@ impl App {
             && replay.is_none()
             && ad_fixture.is_none()
             && library_fixture.is_none();
+        if browser_profile.named() && (!normal || !backend::supports_named_profiles()) {
+            return Err("Именованные профили недоступны в этом режиме.".into());
+        }
         #[cfg(target_os = "macos")]
         if normal && profile.normal_webstore.get().is_none() {
-            let _ = profile.normal_webstore.set(backend::NormalWebStore::new()?);
+            let site_store = match browser_profile {
+                ProfileId::Default => backend::NormalWebStore::new()?,
+                ProfileId::Named(bytes) => backend::NormalWebStore::named(bytes)?,
+            };
+            let _ = profile.normal_webstore.set(site_store);
         }
         let allow = store
             .as_ref()
@@ -489,7 +521,7 @@ impl App {
             .clone();
         let downloads = Rc::new(RefCell::new(Downloads::new(crate::paths::download_base(
             &dir,
-            release_test || memory.is_some(),
+            release_test || memory.is_some() || browser_profile.named(),
         ))));
         let menu = NativeUi::install(&window, proxy.instance())?;
         #[cfg(target_os = "macos")]
@@ -553,6 +585,9 @@ impl App {
         let mut app = Self {
             exit_requested: false,
             new_window_requested: false,
+            browser_profile,
+            profile_request: None,
+            catalog,
             session_id,
             profile_revision: profile.changed.get(),
             profile,
@@ -561,7 +596,7 @@ impl App {
             ai_view: None,
             review: None,
             review_available: None,
-            ai: AiSession::new(&dir, normal, ai_mock),
+            ai: AiSession::new(&dir, normal, ai_mock, browser_profile),
             shell,
             tabs,
             spaces,
@@ -1026,9 +1061,27 @@ impl App {
         }
         if !current.private {
             msg["spaces"] = self.spaces.snapshot();
+            if let Some(catalog) = &self.catalog {
+                msg["browserProfiles"] = catalog.borrow().snapshot(self.browser_profile);
+            }
         }
         self.shell_js(&format!("window.rustleUi?.tabs({msg})"))
     }
+    pub(crate) fn refresh_profile_catalog(&self) -> AppResult<()> {
+        if self.catalog.is_some() && !self.in_private() {
+            self.tabs_ui()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn profile_focus_left(&mut self) -> AppResult<()> {
+        // The import receipt is valid only in the originating visible library.
+        if self.library.visible.is_some() {
+            self.library_hide()?;
+        }
+        Ok(())
+    }
+
     // Only the two trusted UI views receive local styles, once on ready or mode change.
     fn shell_skin(&self) -> AppResult<()> {
         let css = if self.config.start_page.skin.neon() {
@@ -2020,6 +2073,10 @@ impl App {
                 self.focus_content()?;
             }
             "newWindow" if new_window_request(body) => self.native(Action::NewWindow)?,
+            "browserProfile" if self.catalog.is_some() && !self.in_private() => {
+                self.profile_request = ProfileRequest::decode(body);
+            }
+
             "space" => {
                 if let Some(command) = spaces::Command::decode(body) {
                     self.space_command(command)?;

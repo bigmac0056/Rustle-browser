@@ -94,7 +94,33 @@ impl FileGate {
     }
 }
 
-/// One session-only site store per ordinary profile. A fresh WebKit
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) fn supports_named_profiles() -> bool {
+    use objc2::{class, msg_send, runtime::Bool, sel};
+    use objc2_foundation::NSProcessInfo;
+    if NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        < 14
+    {
+        return false;
+    }
+    // SAFETY: only queries availability of Apple's public selectors.
+    unsafe {
+        let class = class!(WKWebsiteDataStore);
+        let constructor: Bool = msg_send![class, respondsToSelector: sel!(dataStoreForIdentifier:)];
+        let identifier: Bool = msg_send![class, instancesRespondToSelector: sel!(identifier)];
+        constructor.as_bool() && identifier.as_bool()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn supports_named_profiles() -> bool {
+    false
+}
+
+/// One site store per ordinary browser profile. A fresh WebKit
 /// configuration per content child keeps script controllers/IPC separate.
 #[cfg(target_os = "macos")]
 pub(crate) struct NormalWebStore(objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>);
@@ -109,6 +135,34 @@ impl NormalWebStore {
         Ok(Self(unsafe {
             objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm)
         }))
+    }
+
+    pub fn named(id: [u8; 16]) -> wry::Result<Self> {
+        let mtm = objc2_foundation::MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
+        let invalid = || {
+            wry::Error::Io(std::io::Error::other(
+                "Именованное хранилище WebKit недоступно или не подтвердило идентификатор.",
+            ))
+        };
+        if id == [0; 16] || !supports_named_profiles() {
+            return Err(invalid());
+        }
+        let uuid = objc2_foundation::NSUUID::from_bytes(id);
+        // SAFETY: only main-thread, available public methods and a nonzero UUID.
+        // Unlike the Wry convenience selector, this cannot fall back to default.
+        let store =
+            unsafe { objc2_web_kit::WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) };
+        // SAFETY: this is the just-created store on its owning main thread.
+        let valid = unsafe {
+            store.isPersistent()
+                && store
+                    .identifier()
+                    .is_some_and(|actual| actual.as_bytes() == id)
+        };
+        if !valid {
+            return Err(invalid());
+        }
+        Ok(Self(store))
     }
 
     fn configuration(

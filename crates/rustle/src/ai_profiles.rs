@@ -1,5 +1,6 @@
 //! Non-secret, local configuration and native system credentials. Never send an
 //! entire profile or a credential to a webview. No environment/JSON key fallback.
+use crate::browser_profile::ProfileId;
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -250,7 +251,7 @@ struct CredentialScope {
     account: String,
 }
 impl CredentialScope {
-    fn new(p: &AiProfile) -> Result<Self, String> {
+    fn new(p: &AiProfile, browser: ProfileId) -> Result<Self, String> {
         if !valid_id(&p.id) {
             return Err("Invalid profile id.".into());
         }
@@ -270,7 +271,10 @@ impl CredentialScope {
             write!(&mut account, "{b:02x}").expect("String write");
         }
         Ok(Self {
-            service: format!("browser-ai-profile-{}", p.id),
+            service: match browser {
+                ProfileId::Default => format!("browser-ai-profile-{}", p.id),
+                ProfileId::Named(_) => format!("rustle-browser-{browser}-ai-{}", p.id),
+            },
             account,
         })
     }
@@ -335,12 +339,16 @@ fn valid_secret(key: &str) -> bool {
     !key.is_empty() && key.len() <= 1280 && key.bytes().all(|b| b.is_ascii_graphic())
 }
 
-fn read_key(p: &AiProfile, store: &impl SecretStore) -> Result<Option<String>, String> {
+fn read_key(
+    p: &AiProfile,
+    browser: ProfileId,
+    store: &impl SecretStore,
+) -> Result<Option<String>, String> {
     let base = canonical_endpoint(p.provider_type, &p.base_url)?;
     if p.provider_type == ProviderType::Ollama || base.starts_with("http:") {
         return Ok(None);
     }
-    match store.read(&CredentialScope::new(p)?)? {
+    match store.read(&CredentialScope::new(p, browser)?)? {
         Some(key) if valid_secret(&key) => Ok(Some(key)),
         Some(_) => {
             Err("Invalid key in system credential store; replace it using --ai-key set.".into())
@@ -355,8 +363,8 @@ fn read_key(p: &AiProfile, store: &impl SecretStore) -> Result<Option<String>, S
 }
 
 /// Call from a Rust background worker only, never on a webview IPC key request.
-pub fn get_key(p: &AiProfile) -> Result<Option<String>, String> {
-    read_key(p, &NativeStore)
+pub fn get_key(p: &AiProfile, browser: ProfileId) -> Result<Option<String>, String> {
+    read_key(p, browser, &NativeStore)
 }
 
 pub fn requires_key(p: &AiProfile) -> bool {
@@ -373,23 +381,23 @@ pub fn requires_key(p: &AiProfile) -> bool {
         && Url::parse(&base).is_ok_and(|u| loopback(&u)))
 }
 
-pub fn has_key(p: &AiProfile) -> bool {
-    let Ok(scope) = CredentialScope::new(p) else {
+pub fn has_key(p: &AiProfile, browser: ProfileId) -> bool {
+    let Ok(scope) = CredentialScope::new(p, browser) else {
         return false;
     };
     matches!(NativeStore.read(&scope), Ok(Some(key)) if valid_secret(&key))
 }
 
-pub fn set_key(p: &AiProfile, key: &str) -> Result<(), String> {
-    let scope = CredentialScope::new(p)?;
+pub fn set_key(p: &AiProfile, browser: ProfileId, key: &str) -> Result<(), String> {
+    let scope = CredentialScope::new(p, browser)?;
     if !valid_secret(key) {
         return Err("Invalid key; nothing saved.".into());
     }
     NativeStore.write(&scope, key)
 }
 
-pub fn delete_key(p: &AiProfile) -> Result<(), String> {
-    let scope = CredentialScope::new(p)?;
+pub fn delete_key(p: &AiProfile, browser: ProfileId) -> Result<(), String> {
+    let scope = CredentialScope::new(p, browser)?;
     NativeStore.delete(&scope)
 }
 
@@ -409,7 +417,7 @@ pub fn run_key_command(args: &[String], state_dir: &Path) -> Result<bool, String
         .into_iter()
         .find(|p| p.id == *id)
         .ok_or("Unknown profile id.")?;
-    let scope = CredentialScope::new(&p)?;
+    let scope = CredentialScope::new(&p, ProfileId::Default)?;
     if cmd == "delete" {
         NativeStore.delete(&scope)?;
     } else {
@@ -563,17 +571,17 @@ mod tests {
     fn key_binds_to_profile_id_provider_and_exact_endpoint() {
         let store = Memory::default();
         let mut p = profile();
-        let scope = CredentialScope::new(&p).unwrap();
+        let scope = CredentialScope::new(&p, ProfileId::Default).unwrap();
         assert_eq!(scope.service, "browser-ai-profile-sample");
-        assert!(read_key(&p, &store).is_err());
+        assert!(read_key(&p, ProfileId::Default, &store).is_err());
         store.write(&scope, "fixture-only").unwrap();
         assert_eq!(
-            read_key(&p, &store).unwrap().as_deref(),
+            read_key(&p, ProfileId::Default, &store).unwrap().as_deref(),
             Some("fixture-only")
         );
         p.base_url = "https://AI.EXAMPLE:443/v1/".into();
         assert_eq!(
-            read_key(&p, &store).unwrap().as_deref(),
+            read_key(&p, ProfileId::Default, &store).unwrap().as_deref(),
             Some("fixture-only")
         );
         for endpoint in [
@@ -582,20 +590,54 @@ mod tests {
             "https://ai.example:8443/v1",
         ] {
             p.base_url = endpoint.into();
-            assert!(read_key(&p, &store).is_err());
+            assert!(read_key(&p, ProfileId::Default, &store).is_err());
         }
         p = profile();
         p.id = "other".into();
-        assert!(read_key(&p, &store).is_err());
+        assert!(read_key(&p, ProfileId::Default, &store).is_err());
         p = profile();
         p.base_url = "https://api.anthropic.com/v1".into();
         store
-            .write(&CredentialScope::new(&p).unwrap(), "other-fixture")
+            .write(
+                &CredentialScope::new(&p, ProfileId::Default).unwrap(),
+                "other-fixture",
+            )
             .unwrap();
         p.provider_type = ProviderType::Anthropic;
-        assert!(read_key(&p, &store).is_err());
+        assert!(read_key(&p, ProfileId::Default, &store).is_err());
         store.delete(&scope).unwrap();
-        assert!(read_key(&profile(), &store).is_err());
+        assert!(read_key(&profile(), ProfileId::Default, &store).is_err());
+    }
+
+    #[test]
+    fn named_browser_vault_namespaces_do_not_read_or_overwrite_each_other() {
+        let store = Memory::default();
+        let p = profile();
+        let a = ProfileId::Named([1; 16]);
+        let b = ProfileId::Named([2; 16]);
+        let defaults = CredentialScope::new(&p, ProfileId::Default).unwrap();
+        let left = CredentialScope::new(&p, a).unwrap();
+        let right = CredentialScope::new(&p, b).unwrap();
+        assert_eq!(defaults.service, "browser-ai-profile-sample");
+        assert_ne!(left.service, right.service);
+        assert_ne!(left.service, defaults.service);
+        assert_eq!(left.account, right.account);
+        store.write(&defaults, "old-fake").unwrap();
+        store.write(&left, "left-fake").unwrap();
+        assert!(read_key(&p, b, &store).is_err());
+        assert_eq!(
+            read_key(&p, a, &store).unwrap().as_deref(),
+            Some("left-fake")
+        );
+        assert_eq!(
+            read_key(&p, ProfileId::Default, &store).unwrap().as_deref(),
+            Some("old-fake")
+        );
+        store.delete(&right).unwrap();
+        assert_eq!(
+            read_key(&p, a, &store).unwrap().as_deref(),
+            Some("left-fake")
+        );
     }
 
     #[test]
@@ -608,14 +650,18 @@ mod tests {
                 ..profile()
             },
         ] {
-            assert!(read_key(&p, &store).unwrap().is_none());
-            assert!(CredentialScope::new(&p).is_err());
+            assert!(read_key(&p, ProfileId::Default, &store).unwrap().is_none());
+            assert!(CredentialScope::new(&p, ProfileId::Default).is_err());
         }
         assert_eq!(store.reads.get(), 0);
         let p = profile();
-        let scope = CredentialScope::new(&p).unwrap();
+        let scope = CredentialScope::new(&p, ProfileId::Default).unwrap();
         store.write(&scope, "test-secret\r\n").unwrap();
-        assert!(!read_key(&p, &store).unwrap_err().contains("test-secret"));
+        assert!(
+            !read_key(&p, ProfileId::Default, &store)
+                .unwrap_err()
+                .contains("test-secret")
+        );
         assert!(!valid_secret(""));
         assert!(!valid_secret(&"a".repeat(1281)));
         let args = ["--ai-key", "set", "sample", "test-secret"].map(String::from);

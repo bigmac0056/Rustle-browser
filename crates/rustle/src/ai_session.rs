@@ -1,6 +1,7 @@
 //! Stage-4 UI/session capability. Only trusted sidebar IPC can start it.
 //! Unapproved page bytes never leave this module or the preview.
 use crate::WindowProxy;
+use crate::browser_profile::ProfileId;
 use crate::{
     Message,
     ai_profiles::{self, AiProfile, ProviderType},
@@ -92,6 +93,7 @@ pub struct AiSession {
     pub open: bool,
     pub ready: bool,
     writable: bool,
+    browser_profile: ProfileId,
     profiles: Vec<AiProfile>,
     pub profile_error: Option<String>,
     selected: Option<String>,
@@ -106,7 +108,7 @@ pub struct AiSession {
     mock: Option<String>,
 }
 impl AiSession {
-    pub fn new(dir: &Path, load: bool, mock: Option<&str>) -> Self {
+    pub fn new(dir: &Path, load: bool, mock: Option<&str>, browser_profile: ProfileId) -> Self {
         let writable = load && mock.is_none();
         let loaded = if let Some(origin) = mock {
             Ok(qa_profiles(origin))
@@ -124,6 +126,7 @@ impl AiSession {
             open: false,
             ready: false,
             writable,
+            browser_profile,
             profiles,
             profile_error,
             selected,
@@ -181,7 +184,7 @@ impl AiSession {
                 .map(|p| {
                     let key_required = self.writable && ai_profiles::requires_key(p);
                     let has_key = if self.writable {
-                        !key_required || ai_profiles::has_key(p)
+                        !key_required || ai_profiles::has_key(p, self.browser_profile)
                     } else {
                         true
                     };
@@ -258,7 +261,7 @@ impl AiSession {
         let mut next = self.profiles.clone();
         let removed = next.remove(pos);
         let saved = ai_profiles::save_profiles(dir, &next)?;
-        let _ = ai_profiles::delete_key(&removed);
+        let _ = ai_profiles::delete_key(&removed, self.browser_profile);
         self.profiles = saved;
         self.history.remove(id);
         if self.selected.as_deref() == Some(id) {
@@ -277,7 +280,7 @@ impl AiSession {
             .iter()
             .find(|p| p.id == id)
             .ok_or("Сначала сохраните профиль.")?;
-        ai_profiles::set_key(p, key)
+        ai_profiles::set_key(p, self.browser_profile, key)
     }
     pub fn delete_profile_key(&self, id: &str) -> Result<(), String> {
         if !self.writable {
@@ -288,7 +291,7 @@ impl AiSession {
             .iter()
             .find(|p| p.id == id)
             .ok_or("Профиль не найден.")?;
-        ai_profiles::delete_key(p)
+        ai_profiles::delete_key(p, self.browser_profile)
     }
     pub fn chosen(&self, id: &str) -> Option<AiProfile> {
         (self.selected.as_deref() == Some(id))
@@ -549,6 +552,7 @@ impl AiSession {
         #[cfg(debug_assertions)]
         let mock = self.mock.clone();
         let profile_id = p.id.clone();
+        let browser_profile = self.browser_profile;
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let send = proxy.clone();
@@ -582,10 +586,24 @@ impl AiSession {
                         )
                     }
                 } else {
-                    send_real(&p, &req, review_request.as_ref(), &flag, &mut emit)
+                    send_real(
+                        &p,
+                        browser_profile,
+                        &req,
+                        review_request.as_ref(),
+                        &flag,
+                        &mut emit,
+                    )
                 };
                 #[cfg(not(debug_assertions))]
-                let result = send_real(&p, &req, review_request.as_ref(), &flag, &mut emit);
+                let result = send_real(
+                    &p,
+                    browser_profile,
+                    &req,
+                    review_request.as_ref(),
+                    &flag,
+                    &mut emit,
+                );
                 let _ = send.send_event(Message::AiWorker(id, WorkerEvent::Done(result)));
             })
             .map_err(|_| "Не удалось запустить запрос.")?;
@@ -672,6 +690,7 @@ impl Drop for AiSession {
 }
 fn send_real(
     p: &AiProfile,
+    browser_profile: ProfileId,
     r: &LlmRequest,
     reviewed: Option<&llm::AgentRequest>,
     cancel: &AtomicBool,
@@ -680,7 +699,7 @@ fn send_real(
     if cancel.load(Ordering::Acquire) {
         return Err("Запрос отменён.".into());
     }
-    let key = ai_profiles::get_key(p)
+    let key = ai_profiles::get_key(p, browser_profile)
         .map_err(|_| "Не удалось получить ключ профиля из системного хранилища.")?;
     if cancel.load(Ordering::Acquire) {
         return Err("Запрос отменён.".into());
@@ -761,7 +780,12 @@ fn qa_profiles(origin: &str) -> Vec<AiProfile> {
 mod tests {
     use super::*;
     fn context() -> (AiSession, Scope) {
-        let mut s = AiSession::new(Path::new("."), false, Some("http://127.0.0.1:1234"));
+        let mut s = AiSession::new(
+            Path::new("."),
+            false,
+            Some("http://127.0.0.1:1234"),
+            ProfileId::Default,
+        );
         s.open = true;
         s.ready = true;
         let scope = Scope {

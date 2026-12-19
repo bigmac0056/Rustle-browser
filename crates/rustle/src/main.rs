@@ -13,6 +13,7 @@ mod app;
 mod backend;
 mod blocker;
 mod bookmarks_html;
+mod browser_profile;
 mod downloads;
 mod llm;
 mod memory_benchmark;
@@ -27,11 +28,14 @@ mod view;
 mod wallpaper;
 
 use app::{App, Launch, ProfileRuntime};
+use browser_profile::{Catalog, ProfileId, ProfileRequest};
 use native_ui::Action;
 use rustle_core::{Surface, TabPlacement};
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     error::Error,
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -39,7 +43,9 @@ use tabs::ViewKey;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopClosed, EventLoopProxy},
+    event_loop::{
+        ControlFlow, EventLoopBuilder, EventLoopClosed, EventLoopProxy, EventLoopWindowTarget,
+    },
     window::{WindowBuilder, WindowId},
 };
 
@@ -85,7 +91,7 @@ enum Message {
 }
 pub(crate) enum Routed {
     Window(u64, Message),
-    Profile(Message),
+    Profile(ProfileId, Message),
     #[cfg(target_os = "macos")]
     Quit,
 }
@@ -93,6 +99,7 @@ pub(crate) enum Routed {
 #[derive(Clone)]
 pub(crate) struct WindowProxy {
     instance: Option<u64>,
+    profile: ProfileId,
     raw: EventLoopProxy<Routed>,
 }
 
@@ -100,13 +107,27 @@ impl WindowProxy {
     fn profile(raw: EventLoopProxy<Routed>) -> Self {
         Self {
             instance: None,
+            profile: ProfileId::Default,
             raw,
         }
+    }
+
+    fn for_profile(&self, profile: ProfileId) -> Self {
+        Self {
+            instance: None,
+            profile,
+            raw: self.raw.clone(),
+        }
+    }
+
+    pub(crate) fn profile_id(&self) -> ProfileId {
+        self.profile
     }
 
     pub(crate) fn for_window(&self, instance: u64) -> Self {
         Self {
             instance: Some(instance),
+            profile: self.profile,
             raw: self.raw.clone(),
         }
     }
@@ -123,7 +144,7 @@ impl WindowProxy {
     pub(crate) fn send_event(&self, message: Message) -> Result<(), EventLoopClosed<Routed>> {
         self.raw.send_event(match self.instance {
             Some(id) => Routed::Window(id, message),
-            None => Routed::Profile(message),
+            None => Routed::Profile(self.profile, message),
         })
     }
 }
@@ -236,28 +257,43 @@ fn run() -> AppResult<()> {
     let event_loop = builder.build();
     let proxy = WindowProxy::profile(event_loop.create_proxy());
     let menu = native_ui::ProcessMenu::install(proxy.clone())?;
-    let profile = Rc::new(ProfileRuntime::default());
     let allow_windows = args.is_empty();
-    let (ids, mut next_session) = if allow_windows {
-        let store = storage::BrowserStore::open(&paths::state_dir()?)?;
-        let ids = store.restore_windows()?;
-        let next_session = store
-            .next_window_id()?
-            .max(ids.last().copied().unwrap_or(0).saturating_add(1));
-        (ids, next_session)
+    let default_dir = if allow_windows {
+        Some(paths::state_dir()?)
+    } else {
+        None
+    };
+    let (ids, next_session) = if let Some(dir) = &default_dir {
+        profile_session_ids(dir)?
     } else {
         (vec![storage::FIRST_SESSION_WINDOW], 2)
     };
-    let mut next_instance = 1_u64;
-    let mut windows = BTreeMap::new();
+    let catalog = if backend::supports_named_profiles() {
+        default_dir.as_ref().and_then(|dir| match Catalog::load(dir.clone()) {
+            Ok(catalog) => Some(Rc::new(RefCell::new(catalog))),
+            Err(_) => {
+                eprintln!("Rustle: каталог браузерных профилей недоступен; открыт стандартный профиль.");
+                None
+            }
+        })
+    } else {
+        None
+    };
     let size = if memory_test {
         LogicalSize::new(memory_benchmark::WIDTH, memory_benchmark::HEIGHT)
     } else {
         LogicalSize::new(920., 580.)
     };
+    let mut host = ProfileHost::new(
+        proxy.clone(),
+        default_dir.clone(),
+        next_session,
+        catalog,
+        size,
+        placement,
+    );
     for (i, session_id) in ids.into_iter().enumerate() {
-        let id = next_instance;
-        next_instance += 1;
+        let id = host.allocate_instance()?;
         let window =
             browser_window(size, i == 0 && (!testing || memory_test)).build(&event_loop)?;
         let mut app = App::new(
@@ -265,7 +301,10 @@ fn run() -> AppResult<()> {
             proxy.for_window(id),
             Launch {
                 ephemeral: ephemeral || ai_mock.is_some() || memory_test,
-                profile: profile.clone(),
+                profile: host.profiles[&ProfileId::Default].runtime.clone(),
+                browser_profile: ProfileId::Default,
+                profile_dir: default_dir.clone(),
+                catalog: host.catalog.clone(),
                 profile_proxy: proxy.clone(),
                 session_id,
                 fresh: false,
@@ -282,7 +321,7 @@ fn run() -> AppResult<()> {
         if release_test {
             app.check_release_smoke()?;
         }
-        windows.insert(id, app);
+        host.windows.insert(id, app);
     }
     let primary = 1;
     let mut probe = probe_origin
@@ -295,7 +334,7 @@ fn run() -> AppResult<()> {
         let _menu = &menu;
         let result = (|| -> AppResult<()> {
             if Instant::now() >= wake {
-                for app in windows.values_mut() {
+                for app in host.windows.values_mut() {
                     if let Err(e) = app.tick() {
                         if testing {
                             return Err(e);
@@ -303,7 +342,7 @@ fn run() -> AppResult<()> {
                         log_app_error(app, e.as_ref());
                     }
                 }
-                if let Some(app) = windows.get_mut(&primary) {
+                if let Some(app) = host.windows.get_mut(&primary) {
                     if let Some(r) = &mut replay {
                         r.pulse(app)?;
                     }
@@ -330,11 +369,14 @@ fn run() -> AppResult<()> {
                 Event::WindowEvent {
                     window_id, event, ..
                 } => {
-                    let Some(id) = window_instance(&windows, window_id) else {
+                    let Some(id) = window_instance(&host.windows, window_id) else {
                         return Ok(());
                     };
-                    let last = windows.len() == 1;
-                    let app = windows.get_mut(&id).expect("live matching window");
+                    if matches!(event, WindowEvent::Focused(true)) {
+                        host.focus_changed(id);
+                    }
+                    let last = host.windows.len() == 1;
+                    let app = host.windows.get_mut(&id).expect("live matching window");
                     match event {
                         WindowEvent::CloseRequested => {
                             if testing
@@ -346,7 +388,7 @@ fn run() -> AppResult<()> {
                             }
                             match app.close_window(last, false) {
                                 Ok(()) => {
-                                    windows.remove(&id);
+                                    host.windows.remove(&id);
                                     if last {
                                         *flow = ControlFlow::Exit;
                                     }
@@ -368,8 +410,8 @@ fn run() -> AppResult<()> {
                     }
                 }
                 Event::UserEvent(Routed::Window(id, m)) => {
-                    let last = windows.len() == 1;
-                    let Some(app) = windows.get_mut(&id) else {
+                    let last = host.windows.len() == 1;
+                    let Some(app) = host.windows.get_mut(&id) else {
                         return Ok(());
                     };
                     if let Err(e) = app.message(&m) {
@@ -382,7 +424,7 @@ fn run() -> AppResult<()> {
                     if std::mem::take(&mut app.exit_requested) {
                         match app.close_window(last, true) {
                             Ok(()) => {
-                                windows.remove(&id);
+                                host.windows.remove(&id);
                                 if last {
                                     *flow = ControlFlow::Exit;
                                 }
@@ -393,6 +435,8 @@ fn run() -> AppResult<()> {
                         return Ok(());
                     }
                     let new_window = std::mem::take(&mut app.new_window_requested);
+                    let profile_request = app.profile_request.take();
+                    let origin_profile = app.browser_profile;
                     if id == primary && !allow_windows {
                         if let Some(r) = &mut memory {
                             r.page(&m, app);
@@ -436,9 +480,13 @@ fn run() -> AppResult<()> {
                             *flow = ControlFlow::Exit;
                         }
                     }
-                    // Other windows apply an actual committed shared edit
+                    // Other windows in this profile apply a committed shared edit
                     // before a subsequent command; local geometry is unchanged.
-                    for app in windows.values_mut() {
+                    for app in host
+                        .windows
+                        .values_mut()
+                        .filter(|a| a.browser_profile == origin_profile)
+                    {
                         if let Err(e) = app.sync_profile() {
                             if testing {
                                 return Err(e);
@@ -446,57 +494,35 @@ fn run() -> AppResult<()> {
                             log_app_error(app, e.as_ref());
                         }
                     }
-                    if new_window && allow_windows {
-                        if windows.len() >= storage::MAX_SESSION_WINDOWS {
-                            windows[&id].status("Достигнут предел открытых окон.")?;
-                            return Ok(());
-                        }
-                        let create = (|| -> AppResult<(u64, App)> {
-                            let instance = next_instance;
-                            next_instance = next_instance
-                                .checked_add(1)
-                                .ok_or("Too many native windows")?;
-                            let session_id = next_session;
-                            next_session = next_session
-                                .checked_add(1)
-                                .ok_or("Too many saved windows")?;
-                            let window = browser_window(size, true).build(target)?;
-                            let mut app = App::new(
-                                window,
-                                proxy.for_window(instance),
-                                Launch {
-                                    ephemeral: false,
-                                    profile: profile.clone(),
-                                    profile_proxy: proxy.clone(),
-                                    session_id,
-                                    fresh: true,
-                                    placement,
-                                    replay: None,
-                                    ad_fixture: None,
-                                    ai_mock: None,
-                                    library_fixture: None,
-                                    avoid_focus: false,
-                                    release_state: None,
-                                    memory: None,
-                                },
-                            )?;
-                            app.save()?;
-                            Ok((instance, app))
-                        })();
-                        match create {
-                            Ok((instance, app)) => {
-                                windows.insert(instance, app);
-                            }
-                            Err(e) => {
-                                log_app_error(&windows[&id], e.as_ref());
-                                let _ = windows[&id].status("Не удалось открыть новое окно.");
-                            }
-                        }
+                    if new_window
+                        && allow_windows
+                        && let Err(e) = host.new_window(target, origin_profile)
+                    {
+                        log_app_error(&host.windows[&id], e.as_ref());
+                        let message = if host.windows.len() >= storage::MAX_SESSION_WINDOWS {
+                            "Достигнут предел открытых окон."
+                        } else {
+                            "Не удалось открыть новое окно профиля."
+                        };
+                        let _ = host.windows[&id].status(message);
+                    }
+                    if let Some(request) = profile_request
+                        && allow_windows
+                    {
+                        host.profile_request(target, id, request);
                     }
                 }
-                Event::UserEvent(Routed::Profile(message)) => {
-                    if profile.blocker_message(&message, &proxy) {
-                        for app in windows.values_mut() {
+                Event::UserEvent(Routed::Profile(owner, message)) => {
+                    if let Some(profile) = host.profiles.get(&owner)
+                        && profile
+                            .runtime
+                            .blocker_message(&message, &proxy.for_profile(owner))
+                    {
+                        for app in host
+                            .windows
+                            .values_mut()
+                            .filter(|a| a.browser_profile == owner)
+                        {
                             if let Err(e) = app.blocker_updated() {
                                 if testing {
                                     return Err(e);
@@ -509,7 +535,7 @@ fn run() -> AppResult<()> {
                 #[cfg(target_os = "macos")]
                 Event::UserEvent(Routed::Quit) => {
                     let mut saved = true;
-                    for app in windows.values_mut() {
+                    for app in host.windows.values_mut() {
                         if let Err(e) = app.save() {
                             saved = false;
                             close_error(app, e.as_ref());
@@ -520,7 +546,7 @@ fn run() -> AppResult<()> {
                     }
                 }
                 Event::LoopDestroyed => {
-                    for app in windows.values_mut() {
+                    for app in host.windows.values_mut() {
                         if let Err(e) = app.save() {
                             log_app_error(app, e.as_ref());
                         }
@@ -531,7 +557,7 @@ fn run() -> AppResult<()> {
             Ok(())
         })();
         if let Err(e) = result {
-            if let Some(app) = windows.values().next() {
+            if let Some(app) = host.windows.values().next() {
                 log_app_error(app, e.as_ref());
             } else {
                 eprintln!("Rustle: {e}");
@@ -539,6 +565,253 @@ fn run() -> AppResult<()> {
             *flow = ControlFlow::ExitWithCode(1);
         }
     });
+}
+
+struct HostedProfile {
+    runtime: Rc<ProfileRuntime>,
+    directory: Option<PathBuf>,
+    next_session: i64,
+}
+
+struct ProfileHost {
+    proxy: WindowProxy,
+    catalog: Option<Rc<RefCell<Catalog>>>,
+    profiles: BTreeMap<ProfileId, HostedProfile>,
+    windows: BTreeMap<u64, App>,
+    next_instance: u64,
+    focused_instance: Option<u64>,
+    size: LogicalSize<f64>,
+    placement: TabPlacement,
+}
+
+fn profile_session_ids(dir: &std::path::Path) -> AppResult<(Vec<i64>, i64)> {
+    let store = storage::BrowserStore::open(dir)?;
+    let windows = store.restore_windows()?;
+    let next = store
+        .next_window_id()?
+        .max(windows.last().copied().unwrap_or(0).saturating_add(1));
+    Ok((windows, next))
+}
+
+impl ProfileHost {
+    fn new(
+        proxy: WindowProxy,
+        dir: Option<PathBuf>,
+        next_session: i64,
+        catalog: Option<Rc<RefCell<Catalog>>>,
+        size: LogicalSize<f64>,
+        placement: TabPlacement,
+    ) -> Self {
+        Self {
+            proxy,
+            catalog,
+            size,
+            placement,
+            next_instance: 1,
+            focused_instance: None,
+            windows: BTreeMap::new(),
+            profiles: BTreeMap::from([(
+                ProfileId::Default,
+                HostedProfile {
+                    runtime: Rc::new(ProfileRuntime::new(ProfileId::Default)),
+                    directory: dir,
+                    next_session,
+                },
+            )]),
+        }
+    }
+
+    fn focus_changed(&mut self, instance: u64) {
+        let Some(browser) = self.windows.get(&instance).map(|a| a.browser_profile) else {
+            return;
+        };
+        let previous = self.focused_instance.replace(instance);
+        if let Some(app) = previous.and_then(|owner| self.windows.get_mut(&owner))
+            && app.browser_profile != browser
+            && let Err(error) = app.profile_focus_left()
+        {
+            log_app_error(app, error.as_ref());
+        }
+    }
+
+    fn allocate_instance(&mut self) -> AppResult<u64> {
+        let next = self.next_instance;
+        self.next_instance = next.checked_add(1).ok_or("Too many native windows")?;
+        Ok(next)
+    }
+
+    fn launch(
+        &mut self,
+        target: &EventLoopWindowTarget<Routed>,
+        id: ProfileId,
+        session_id: i64,
+        fresh: bool,
+        focus: bool,
+    ) -> AppResult<(u64, App)> {
+        let instance = self.allocate_instance()?;
+        let context = self.profiles.get(&id).ok_or("Профиль не найден.")?;
+        let scope = self.proxy.for_profile(id);
+        let window = browser_window(self.size, focus).build(target)?;
+        let mut app = App::new(
+            window,
+            scope.for_window(instance),
+            Launch {
+                ephemeral: false,
+                profile: context.runtime.clone(),
+                profile_proxy: scope,
+                browser_profile: id,
+                profile_dir: context.directory.clone(),
+                catalog: self.catalog.clone(),
+                session_id,
+                fresh,
+                placement: self.placement,
+                replay: None,
+                ad_fixture: None,
+                ai_mock: None,
+                library_fixture: None,
+                avoid_focus: false,
+                release_state: None,
+                memory: None,
+            },
+        )?;
+        if fresh {
+            app.save()?;
+        }
+        Ok((instance, app))
+    }
+
+    fn new_window(
+        &mut self,
+        target: &EventLoopWindowTarget<Routed>,
+        owner: ProfileId,
+    ) -> AppResult<()> {
+        if self.windows.len() >= storage::MAX_SESSION_WINDOWS {
+            return Err("Достигнут предел открытых окон.".into());
+        }
+        let profile = self.profiles.get_mut(&owner).ok_or("Профиль не найден.")?;
+        let session_id = profile.next_session;
+        profile.next_session = session_id.checked_add(1).ok_or("Too many saved windows")?;
+        let (instance, app) = self.launch(target, owner, session_id, true, true)?;
+        self.windows.insert(instance, app);
+        Ok(())
+    }
+
+    fn open_profile(
+        &mut self,
+        target: &EventLoopWindowTarget<Routed>,
+        id: ProfileId,
+    ) -> AppResult<u64> {
+        // Native focus uses an already-owned instance, not a caller-supplied HWND.
+        let existing = self
+            .windows
+            .iter()
+            .filter(|(_, a)| a.browser_profile == id)
+            .min_by_key(|(i, a)| (a.in_private(), **i))
+            .map(|(&i, _)| i);
+        if let Some(existing) = existing {
+            return Ok(existing);
+        }
+        let dir = self
+            .catalog
+            .as_ref()
+            .ok_or("Профили недоступны.")?
+            .borrow()
+            .directory(id)?;
+        let (sessions, next) = profile_session_ids(&dir)?;
+        if self.windows.len() + sessions.len() > storage::MAX_SESSION_WINDOWS {
+            return Err("Не хватает места для восстановления окон профиля.".into());
+        }
+        let profile = self.profiles.entry(id).or_insert_with(|| HostedProfile {
+            runtime: Rc::new(ProfileRuntime::new(id)),
+            directory: Some(dir),
+            next_session: next,
+        });
+        profile.next_session = profile.next_session.max(next);
+        // Stage every restored window before registering/focusing any. A failed
+        // named datastore check cannot attach a default view or replace an old App.
+        let mut staged = Vec::new();
+        for session in sessions {
+            staged.push(self.launch(target, id, session, false, false)?);
+        }
+        let first = staged.first().map(|(i, _)| *i).ok_or("Нет окон профиля.")?;
+        self.windows.extend(staged);
+        Ok(first)
+    }
+
+    fn profile_request(
+        &mut self,
+        target: &EventLoopWindowTarget<Routed>,
+        source: u64,
+        request: ProfileRequest,
+    ) {
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
+        let Some(origin) = self.windows.get(&source).filter(|a| !a.in_private()) else {
+            return;
+        };
+        let current = origin.browser_profile;
+        if !backend::supports_named_profiles() {
+            let _ = origin.status("Именованные профили недоступны на этом движке.");
+            return;
+        }
+        if let ProfileRequest::Create(name) = &request {
+            if self.windows.len() >= storage::MAX_SESSION_WINDOWS {
+                let _ = origin.status("Закройте одно окно, чтобы открыть новый профиль.");
+                return;
+            }
+            if let Some(reason) = catalog.borrow().creation_denial(name) {
+                let _ = origin.status(reason);
+                return;
+            }
+        }
+        let mut created = false;
+        let resolve = (|| -> AppResult<ProfileId> {
+            match request {
+                ProfileRequest::Open(id) => Ok(id),
+                ProfileRequest::Create(name) => {
+                    let id = catalog.borrow_mut().create(&name)?;
+                    created = true;
+                    Ok(id)
+                }
+            }
+        })();
+        match resolve.and_then(|id| {
+            if id == current {
+                Ok(source)
+            } else {
+                self.open_profile(target, id)
+            }
+        }) {
+            Ok(destination) if destination != source => {
+                if let Some(app) = self.windows.get_mut(&source)
+                    && let Err(e) = app.profile_focus_left()
+                {
+                    log_app_error(app, e.as_ref());
+                }
+                let window = &self.windows[&destination].window;
+                window.set_minimized(false);
+                window.set_focus();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                log_app_error(&self.windows[&source], err.as_ref());
+                let message = if created {
+                    "Профиль создан, но открыть его окно не удалось."
+                } else {
+                    "Не удалось открыть или создать профиль. Проверьте имя и число открытых окон."
+                };
+                let _ = self.windows[&source].status(message);
+            }
+        }
+        if created {
+            for app in self.windows.values() {
+                if let Err(e) = app.refresh_profile_catalog() {
+                    log_app_error(app, e.as_ref());
+                }
+            }
+        }
+    }
 }
 
 fn browser_window(size: LogicalSize<f64>, focused: bool) -> WindowBuilder {
