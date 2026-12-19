@@ -1060,6 +1060,7 @@ impl App {
             msg["tabGroups"] = json!(groups);
         }
         if !current.private {
+            msg["downloadSummary"] = json!(self.downloads.borrow().summary());
             msg["spaces"] = self.spaces.snapshot();
             if let Some(catalog) = &self.catalog {
                 msg["browserProfiles"] = catalog.borrow().snapshot(self.browser_profile);
@@ -1950,9 +1951,15 @@ impl App {
                 }
                 // A native popup can spin a nested event loop. Don't keep a
                 // RefCell borrow alive across it; the rows are an owned snapshot.
-                let rows = self.downloads.borrow().rows();
+                if !self.accept_focus || !palette_window_active(&self.window) {
+                    return Ok(());
+                }
+                let (summary, rows) = {
+                    let downloads = self.downloads.borrow();
+                    (downloads.summary(), downloads.rows())
+                };
                 self.menu
-                    .show_downloads(&self.window, &rows, self.layout().shell)?;
+                    .show_downloads(&self.window, summary, &rows, self.layout().shell)?;
             }
             Action::NewWindow => {
                 if !self.memory {
@@ -2803,12 +2810,9 @@ impl App {
                     self.tabs[i].repaint = true;
                 }
             }
-            Message::DownloadChanged(k) if k.id == self.active && self.key_index(*k).is_some() => {
-                self.status(&format!(
-                    "Загрузки: {} готово",
-                    self.downloads.borrow().done()
-                ))?;
-            }
+            // The native callbacks already applied one owning window's journal
+            // rules. A background/completed renderer need not still be active.
+            Message::DownloadChanged if !self.in_private() => self.tabs_ui()?,
             Message::FindResult(k, n, s)
                 if k.id == self.active
                     && self.key_index(*k).is_some()

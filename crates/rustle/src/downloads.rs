@@ -24,6 +24,23 @@ enum State {
     Failed,
     Unclear,
 }
+/// Counts tracked records in one window, not files on disk or profile totals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DownloadSummary {
+    pub active: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub unclear: usize,
+}
+impl DownloadSummary {
+    pub fn label(self) -> String {
+        format!(
+            "Загружается: {} · Готово: {} · Ошибки: {} · Неоднозначно: {}",
+            self.active, self.done, self.failed, self.unclear
+        )
+    }
+}
+
 pub struct Downloads {
     entries: VecDeque<Entry>,
     serial: u64,
@@ -114,13 +131,13 @@ impl Downloads {
             .map(|e| {
                 format!(
                     "{} — {}",
-                    e.name,
                     match e.state {
                         State::Active => "загружается",
                         State::Done => "готово",
                         State::Failed => "ошибка",
                         State::Unclear => "статус неоднозначен",
-                    }
+                    },
+                    e.name,
                 )
             })
             .collect()
@@ -148,27 +165,38 @@ impl Downloads {
             e.state = State::Unclear;
         }
     }
-    pub fn done(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.state == State::Done)
-            .count()
+    pub fn summary(&self) -> DownloadSummary {
+        let mut summary = DownloadSummary::default();
+        for entry in &self.entries {
+            match entry.state {
+                State::Active => summary.active += 1,
+                State::Done => summary.done += 1,
+                State::Failed => summary.failed += 1,
+                State::Unclear => summary.unclear += 1,
+            }
+        }
+        summary
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn duplicate_names_never_overwrite_and_false_completion_never_passes() {
-        let root = crate::paths::project_root().join("target").join(format!(
+    fn fixture_root() -> PathBuf {
+        // Make Darwin's default /var alias canonical before applying the same
+        // non-symlink path checks used by the actual download journal.
+        std::env::temp_dir().canonicalize().unwrap().join(format!(
             "rustle-download-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        ))
+    }
+
+    #[test]
+    fn duplicate_names_never_overwrite_and_false_completion_never_passes() {
+        let root = fixture_root();
         let mut downloads = Downloads::new(root.clone());
         let url = "http://127.0.0.1/file.txt";
         let key = ViewKey {
@@ -185,9 +213,91 @@ mod tests {
         assert_ne!(first, second);
         assert!(!second.exists());
         downloads.finish(key, url, None, false);
-        assert_eq!(downloads.done(), 1);
+        assert_eq!(downloads.summary().done, 1);
         assert_eq!(fs::read(first).unwrap(), b"original");
         assert!(downloads.rows()[0].contains("ошибка"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn summary_distinguishes_all_outcomes_and_never_exports_file_metadata() {
+        let root = fixture_root();
+        let mut a = Downloads::new(root.clone());
+        let mut b = Downloads::new(root.clone());
+        let key = ViewKey {
+            id: 1,
+            generation: 1,
+        };
+        let other_generation = ViewKey {
+            generation: 2,
+            ..key
+        };
+        let url = "http://127.0.0.1/demo.txt";
+        let mut dest = PathBuf::new();
+        assert!(a.start(key, url, &mut dest));
+        let first = dest.clone();
+        fs::write(&first, b"test-only fixture").unwrap();
+        a.finish(key, url, Some(&first), true);
+        assert!(a.start(key, url, &mut dest));
+        // A reported success without a regular file is still a failure.
+        a.finish(key, url, Some(&dest), true);
+        assert!(a.start(key, url, &mut dest));
+        assert!(a.start(key, url, &mut dest));
+        // With no path, a success callback cannot tell these two apart.
+        a.finish(key, url, None, true);
+        assert!(a.start(other_generation, url, &mut dest));
+        assert_eq!(
+            serde_json::to_value(a.summary()).unwrap(),
+            serde_json::json!({"active":1,"done":1,"failed":1,"unclear":2})
+        );
+        let before = a.summary();
+        assert!(b.start(key, url, &mut dest));
+        b.view_closed(key);
+        b.finish(key, url, Some(&dest), false);
+        assert_eq!(b.summary().unclear, 1);
+        assert_eq!(b.summary().active, 0);
+        assert_eq!(b.summary().done, 0);
+        assert_eq!(a.summary(), before);
+        a.view_closed(key);
+        assert_eq!(a.summary(), before, "different renderer generation");
+        assert!(
+            a.rows()
+                .iter()
+                .any(|row| row.starts_with("статус неоднозначен — "))
+        );
+        assert!(a.matches_file(url, b"test-only fixture"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bounded_journal_does_not_turn_rejected_starts_into_active_rows() {
+        let root = fixture_root();
+        let mut d = Downloads::new(root.clone());
+        let url = "http://127.0.0.1/quiet.bin";
+        let key = ViewKey {
+            id: 1,
+            generation: 1,
+        };
+        let mut path = PathBuf::new();
+        assert!(!d.start(key, "about:blank", &mut path));
+        assert_eq!(d.summary(), DownloadSummary::default());
+        for _ in 0..LIMIT {
+            assert!(d.start(key, url, &mut path));
+        }
+        let keep = path.clone();
+        assert!(!d.start(key, url, &mut path));
+        assert_eq!(path, keep);
+        assert_eq!(d.summary().active, LIMIT);
+        d.finish(key, url, Some(&path), false);
+        assert_eq!(d.summary().failed, 1);
+        assert!(d.start(key, url, &mut path));
+        assert_eq!(
+            d.summary(),
+            DownloadSummary {
+                active: LIMIT,
+                ..DownloadSummary::default()
+            }
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

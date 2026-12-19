@@ -1,6 +1,6 @@
 //! Application accelerators and a read-only native downloads menu. All view and
 //! menu operations run on the UI thread; page JavaScript is not a shortcut source.
-use crate::{Message, WindowProxy};
+use crate::{Message, WindowProxy, downloads::DownloadSummary};
 use muda::{
     ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers},
@@ -300,11 +300,13 @@ impl NativeUi {
     pub fn show_downloads(
         &self,
         window: &Window,
+        summary: DownloadSummary,
         rows: &[String],
         shell: rustle_core::Bounds,
     ) -> Result<(), Box<dyn Error>> {
         let popup = Menu::new();
         popup.append(&MenuItem::new("Загрузки", false, None))?;
+        popup.append(&MenuItem::new(summary.label(), false, None))?;
         popup.append(&PredefinedMenuItem::separator())?;
         if rows.is_empty() {
             popup.append(&MenuItem::new("Пока нет загрузок", false, None))?;

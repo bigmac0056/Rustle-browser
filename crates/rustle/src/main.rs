@@ -78,7 +78,7 @@ enum Message {
     StartPainted(ViewKey),
     StartChecked(Instant, bool),
     Title(ViewKey),
-    DownloadChanged(ViewKey),
+    DownloadChanged,
     FindResult(ViewKey, u64, String),
     Metadata(ViewKey, u64, String),
     Tick,

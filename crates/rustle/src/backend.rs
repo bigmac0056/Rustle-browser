@@ -448,8 +448,15 @@ impl BrowserEngine for WryEngine<'_> {
                             return false;
                         }
                         let key = start_owner.pin();
-                        let ok = start.borrow_mut().start(key, &url, path);
-                        let _ = pd.send_event(Message::DownloadChanged(key));
+                        let (ok, changed) = {
+                            let mut downloads = start.borrow_mut();
+                            let before = downloads.summary();
+                            let allowed = downloads.start(key, &url, path);
+                            (allowed, downloads.summary() != before)
+                        };
+                        if changed {
+                            let _ = pd.send_event(Message::DownloadChanged);
+                        }
                         ok
                     })
                     .with_download_completed_handler(move |url, path, ok| {
@@ -457,8 +464,15 @@ impl BrowserEngine for WryEngine<'_> {
                             return;
                         }
                         let key = end_owner.pin();
-                        end.borrow_mut().finish(key, &url, path.as_deref(), ok);
-                        let _ = pe.send_event(Message::DownloadChanged(key));
+                        let changed = {
+                            let mut downloads = end.borrow_mut();
+                            let before = downloads.summary();
+                            downloads.finish(key, &url, path.as_deref(), ok);
+                            downloads.summary() != before
+                        };
+                        if changed {
+                            let _ = pe.send_event(Message::DownloadChanged);
+                        }
                     })
             }
         };
