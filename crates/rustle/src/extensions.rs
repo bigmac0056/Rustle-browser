@@ -1,4 +1,5 @@
-//! Shared test host and opt-in manager. Only used in a separate process.
+//! Shared test host and opt-in manager. Shared WebKit bridge for the standalone lab and normal tabs.
+#![allow(non_snake_case)]
 use std::path::Path;
 
 fn verified(root: &Path) -> bool {
@@ -40,195 +41,181 @@ fn verified(root: &Path) -> bool {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>()
-        == "ff6f8caf2f40cb972bc6d7676e39ae1ba25a794b3cb9a0884aaf5e09475dfff3"
+        == "a5a05abb27dc201cbcf97c1762b09304dda42ccf5a4401a9365fb639aa170a66"
 }
 
-pub fn launch() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static OPEN: AtomicBool = AtomicBool::new(false);
-    if OPEN.swap(true, Ordering::AcqRel) {
-        rfd::MessageDialog::new()
-            .set_description("Менеджер уже открыт в отдельном окне Rustle.")
-            .show();
-        return;
-    }
-    let result = std::env::current_exe().and_then(|exe| {
-        std::process::Command::new(exe)
-            .arg("--extension-manager")
-            .spawn()
-    });
-    if let Ok(mut child) = result {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            OPEN.store(false, Ordering::Release);
-        });
-    } else {
-        OPEN.store(false, Ordering::Release);
-        rfd::MessageDialog::new()
-            .set_description("Не удалось открыть менеджер расширений")
-            .show();
+use block2::RcBlock;
+use objc2::{DefinedClass, Message, define_class, msg_send, runtime::ProtocolObject};
+use objc2::{MainThreadOnly, rc::Retained};
+use objc2_foundation::{MainThreadMarker, NSError, NSString, NSURL};
+use objc2_foundation::{NSArray, NSObject, NSObjectProtocol};
+use objc2_web_kit::*;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use tao::{
+    event::Event,
+    event_loop::{ControlFlow, EventLoop},
+    window::WindowBuilder,
+};
+use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder, WebViewBuilderExtMacos};
+use wry::{WebViewBuilderExtDarwin, WebViewExtMacOS};
+type Tab = ProtocolObject<dyn WKWebExtensionTab>;
+type Window = ProtocolObject<dyn WKWebExtensionWindow>;
+type OpenResult = dyn Fn(*mut Window, *mut NSError);
+struct PromptRequest {
+    url: String,
+    origin: Option<String>,
+    done: RcBlock<OpenResult>,
+}
+struct State {
+    web: Retained<WKWebView>,
+    pending: RefCell<Option<PromptRequest>>,
+    closing: Cell<bool>,
+    parent: Option<Retained<WKWebView>>,
+}
+impl State {
+    fn new(web: Retained<WKWebView>, parent: Option<Retained<WKWebView>>) -> Self {
+        Self {
+            web,
+            pending: RefCell::new(None),
+            closing: Cell::new(false),
+            parent,
+        }
     }
 }
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = State]
+    struct RustleLabTab;
+    unsafe impl NSObjectProtocol for RustleLabTab {}
+    unsafe impl WKWebExtensionTab for RustleLabTab {
+        #[unsafe(method_id(webViewForWebExtensionContext:))]
+        unsafe fn webViewForWebExtensionContext(
+            &self,
+            _ctx: &WKWebExtensionContext,
+        ) -> Option<Retained<WKWebView>> {
+            Some(self.ivars().web.clone())
+        }
+        #[unsafe(method_id(windowForWebExtensionContext:))]
+        unsafe fn windowForWebExtensionContext(
+            &self,
+            _ctx: &WKWebExtensionContext,
+        ) -> Option<Retained<Window>> {
+            Some(Window::from_ref(self).retain())
+        }
+    }
+    unsafe impl WKWebExtensionControllerDelegate for RustleLabTab {
+        #[unsafe(method(webExtensionController:openNewWindowUsingConfiguration:forExtensionContext:completionHandler:))]
+        unsafe fn webExtensionController_openNewWindowUsingConfiguration_forExtensionContext_completionHandler(
+            &self,
+            _ctl: &WKWebExtensionController,
+            cfg: &WKWebExtensionWindowConfiguration,
+            ctx: &WKWebExtensionContext,
+            done: &block2::DynBlock<OpenResult>,
+        ) {
+            // Copy the callback before returning to WebKit. Tao owns native window creation.
+            let urls = unsafe { cfg.tabURLs() };
+            if urls.count() == 1 && self.ivars().pending.borrow().is_none() {
+                let base = unsafe { ctx.baseURL() }.absoluteString();
+                if let (Some(base), Some(url)) = (base, urls.objectAtIndex(0).absoluteString()) {
+                    let url = url.to_string();
+                    if passkey_popup(&base.to_string(), &url) {
+                        let origin = unsafe { self.ivars().web.URL() }
+                            .and_then(|u| u.absoluteString())
+                            .and_then(|u| https_origin(&u.to_string()));
+                        self.ivars().pending.replace(Some(PromptRequest {
+                            url,
+                            origin,
+                            done: done.copy(),
+                        }));
+                        return;
+                    }
+                }
+            }
+            done.call((std::ptr::null_mut(), std::ptr::null_mut()));
+        }
+    }
+    unsafe impl WKWebExtensionWindow for RustleLabTab {
+        // Bitwarden computes popup coordinates from both frames.
+        #[unsafe(method(frameForWebExtensionContext:))]
+        unsafe fn frameForWebExtensionContext(
+            &self,
+            _: &WKWebExtensionContext,
+        ) -> objc2_foundation::NSRect {
+            self.ivars()
+                .web
+                .window()
+                .map(|w| w.frame())
+                .unwrap_or_default()
+        }
+        #[unsafe(method(screenFrameForWebExtensionContext:))]
+        unsafe fn screenFrameForWebExtensionContext(
+            &self,
+            _: &WKWebExtensionContext,
+        ) -> objc2_foundation::NSRect {
+            self.ivars()
+                .web
+                .window()
+                .and_then(|w| w.screen())
+                .map(|s| s.frame())
+                .unwrap_or_default()
+        }
+        #[unsafe(method(focusForWebExtensionContext:completionHandler:))]
+        unsafe fn focusForWebExtensionContext_completionHandler(
+            &self,
+            _: &WKWebExtensionContext,
+            done: &block2::DynBlock<dyn Fn(*mut NSError)>,
+        ) {
+            if let Some(w) = self.ivars().web.window() {
+                w.makeKeyAndOrderFront(None);
+                w.makeFirstResponder(Some(&self.ivars().web));
+            }
+            done.call((std::ptr::null_mut(),));
+        }
+        #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
+        unsafe fn closeForWebExtensionContext_completionHandler(
+            &self,
+            _: &WKWebExtensionContext,
+            done: &block2::DynBlock<dyn Fn(*mut NSError)>,
+        ) {
+            if let Some(parent) = &self.ivars().parent {
+                // The extension can resolve WebAuthn as soon as we call done.
+                // Restore the requesting view before that callback, not on the next tick.
+                if let Some(w) = self.ivars().web.window() {
+                    w.orderOut(None);
+                }
+                if let Some(w) = parent.window() {
+                    w.makeKeyAndOrderFront(None);
+                    w.makeFirstResponder(Some(parent));
+                }
+                self.ivars().closing.set(true);
+            }
+            done.call((std::ptr::null_mut(),));
+        }
+        #[unsafe(method_id(tabsForWebExtensionContext:))]
+        unsafe fn tabsForWebExtensionContext(
+            &self,
+            _ctx: &WKWebExtensionContext,
+        ) -> Retained<NSArray<Tab>> {
+            NSArray::from_slice(&[Tab::from_ref(self)])
+        }
+        #[unsafe(method_id(activeTabForWebExtensionContext:))]
+        unsafe fn activeTabForWebExtensionContext(
+            &self,
+            _ctx: &WKWebExtensionContext,
+        ) -> Option<Retained<Tab>> {
+            Some(Tab::from_ref(self).retain())
+        }
+    }
+);
+include!("extension_panel.rs");
 
 #[allow(non_snake_case)]
 pub fn run(manager: bool, smoke: bool) {
-    use block2::RcBlock;
-    use objc2::{DefinedClass, Message, define_class, msg_send, runtime::ProtocolObject};
-    use objc2::{MainThreadOnly, rc::Retained};
-    use objc2_foundation::{MainThreadMarker, NSError, NSString, NSURL};
-    use objc2_foundation::{NSArray, NSObject, NSObjectProtocol};
-    use objc2_web_kit::*;
-    use std::{
-        cell::{Cell, RefCell},
-        rc::Rc,
-        time::{Duration, Instant},
-    };
-    use tao::{
-        event::Event,
-        event_loop::{ControlFlow, EventLoop},
-        window::WindowBuilder,
-    };
-    use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder, WebViewBuilderExtMacos};
-    use wry::{WebViewBuilderExtDarwin, WebViewExtMacOS};
-    type Tab = ProtocolObject<dyn WKWebExtensionTab>;
-    type Window = ProtocolObject<dyn WKWebExtensionWindow>;
-    type OpenResult = dyn Fn(*mut Window, *mut NSError);
-    struct State {
-        web: Retained<WKWebView>,
-        pending: RefCell<Option<(String, block2::RcBlock<OpenResult>)>>,
-        closing: Cell<bool>,
-        parent: Option<Retained<WKWebView>>,
-    }
-    impl State {
-        fn new(web: Retained<WKWebView>, parent: Option<Retained<WKWebView>>) -> Self {
-            Self {
-                web,
-                pending: RefCell::new(None),
-                closing: Cell::new(false),
-                parent,
-            }
-        }
-    }
-    define_class!(
-        #[unsafe(super(NSObject))]
-        #[thread_kind = MainThreadOnly]
-        #[ivars = State]
-        struct RustleLabTab;
-        unsafe impl NSObjectProtocol for RustleLabTab {}
-        unsafe impl WKWebExtensionTab for RustleLabTab {
-            #[unsafe(method_id(webViewForWebExtensionContext:))]
-            unsafe fn webViewForWebExtensionContext(
-                &self,
-                _ctx: &WKWebExtensionContext,
-            ) -> Option<Retained<WKWebView>> {
-                Some(self.ivars().web.clone())
-            }
-            #[unsafe(method_id(windowForWebExtensionContext:))]
-            unsafe fn windowForWebExtensionContext(
-                &self,
-                _ctx: &WKWebExtensionContext,
-            ) -> Option<Retained<Window>> {
-                Some(Window::from_ref(self).retain())
-            }
-        }
-        unsafe impl WKWebExtensionControllerDelegate for RustleLabTab {
-            #[unsafe(method(webExtensionController:openNewWindowUsingConfiguration:forExtensionContext:completionHandler:))]
-            unsafe fn webExtensionController_openNewWindowUsingConfiguration_forExtensionContext_completionHandler(
-                &self,
-                _ctl: &WKWebExtensionController,
-                cfg: &WKWebExtensionWindowConfiguration,
-                ctx: &WKWebExtensionContext,
-                done: &block2::DynBlock<OpenResult>,
-            ) {
-                // Copy the callback before returning to WebKit. Tao owns native window creation.
-                let urls = unsafe { cfg.tabURLs() };
-                if urls.count() == 1 && self.ivars().pending.borrow().is_none() {
-                    let base = unsafe { ctx.baseURL() }.absoluteString();
-                    if let (Some(base), Some(url)) = (base, urls.objectAtIndex(0).absoluteString())
-                    {
-                        let url = url.to_string();
-                        if passkey_popup(&base.to_string(), &url) {
-                            self.ivars().pending.replace(Some((url, done.copy())));
-                            return;
-                        }
-                    }
-                }
-                done.call((std::ptr::null_mut(), std::ptr::null_mut()));
-            }
-        }
-        unsafe impl WKWebExtensionWindow for RustleLabTab {
-            // Bitwarden computes popup coordinates from both frames.
-            #[unsafe(method(frameForWebExtensionContext:))]
-            unsafe fn frameForWebExtensionContext(
-                &self,
-                _: &WKWebExtensionContext,
-            ) -> objc2_foundation::NSRect {
-                self.ivars()
-                    .web
-                    .window()
-                    .map(|w| w.frame())
-                    .unwrap_or_default()
-            }
-            #[unsafe(method(screenFrameForWebExtensionContext:))]
-            unsafe fn screenFrameForWebExtensionContext(
-                &self,
-                _: &WKWebExtensionContext,
-            ) -> objc2_foundation::NSRect {
-                self.ivars()
-                    .web
-                    .window()
-                    .and_then(|w| w.screen())
-                    .map(|s| s.frame())
-                    .unwrap_or_default()
-            }
-            #[unsafe(method(focusForWebExtensionContext:completionHandler:))]
-            unsafe fn focusForWebExtensionContext_completionHandler(
-                &self,
-                _: &WKWebExtensionContext,
-                done: &block2::DynBlock<dyn Fn(*mut NSError)>,
-            ) {
-                if let Some(w) = self.ivars().web.window() {
-                    w.makeKeyAndOrderFront(None);
-                    w.makeFirstResponder(Some(&self.ivars().web));
-                }
-                done.call((std::ptr::null_mut(),));
-            }
-            #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
-            unsafe fn closeForWebExtensionContext_completionHandler(
-                &self,
-                _: &WKWebExtensionContext,
-                done: &block2::DynBlock<dyn Fn(*mut NSError)>,
-            ) {
-                if let Some(parent) = &self.ivars().parent {
-                    // The extension can resolve WebAuthn as soon as we call done.
-                    // Restore the requesting view before that callback, not on the next tick.
-                    if let Some(w) = self.ivars().web.window() {
-                        w.orderOut(None);
-                    }
-                    if let Some(w) = parent.window() {
-                        w.makeKeyAndOrderFront(None);
-                        w.makeFirstResponder(Some(parent));
-                    }
-                    self.ivars().closing.set(true);
-                }
-                done.call((std::ptr::null_mut(),));
-            }
-            #[unsafe(method_id(tabsForWebExtensionContext:))]
-            unsafe fn tabsForWebExtensionContext(
-                &self,
-                _ctx: &WKWebExtensionContext,
-            ) -> Retained<NSArray<Tab>> {
-                NSArray::from_slice(&[Tab::from_ref(self)])
-            }
-            #[unsafe(method_id(activeTabForWebExtensionContext:))]
-            unsafe fn activeTabForWebExtensionContext(
-                &self,
-                _ctx: &WKWebExtensionContext,
-            ) -> Option<Retained<Tab>> {
-                Some(Tab::from_ref(self).retain())
-            }
-        }
-    );
     if !objc2::available!(macos = 15.4) {
         if manager && !smoke {
             rfd::MessageDialog::new()
@@ -255,7 +242,7 @@ pub fn run(manager: bool, smoke: bool) {
     };
     let address = format!("http://localhost:{port}/");
     let path = root.join(if manager {
-        ".stage1-local/ext-qa/manager-v2"
+        ".stage1-local/ext-qa/manager-v3"
     } else if bit {
         ".stage1-local/ext-qa/compat"
     } else {
@@ -389,11 +376,7 @@ pub fn run(manager: bool, smoke: bool) {
           r.right <= innerWidth && r.bottom <= innerHeight &&
           el.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2));
       };
-      if ([...document.querySelectorAll('input[type=email]')].some(visible)) return true;
-      const login = [...document.querySelectorAll('button')].find(b =>
-        /^(Log in|Войти)$/i.test(b.innerText.trim()) && visible(b));
-      if (login) login.click();
-      return false;
+      return [...document.querySelectorAll('input[type=email]')].some(visible);
     })()"#;
     const CAPABILITY: &str = "(() => { void PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v=>window.labAvailable=v); return window.labAvailable === true; })()";
     const LOADED: &str = "document.documentElement.dataset.labScript==='loaded' && !window.ipc";
@@ -522,6 +505,7 @@ pub fn run(manager: bool, smoke: bool) {
                             &NSURL::URLWithString(&NSString::from_str(url)).unwrap()
                         ));
                     }
+                    check_site_access(&ctx);
                 }
                 let flag = background.clone();
                 let done = RcBlock::new(move |error: *mut NSError| {
@@ -626,7 +610,7 @@ pub fn run(manager: bool, smoke: bool) {
                     window.set_title("Rustle — Переход заблокирован · Расширения → Открыть мой аккаунт Google");
                 }
                 let request = _tab.ivars().pending.take();
-                if let Some((url, done)) = request {
+                if let Some(PromptRequest{url,done,..}) = request {
                     // Only a verified extension page may be opened here. Never add shell IPC.
                     let child = (|| {
                         if !granted.get() || confirmation.is_some() {

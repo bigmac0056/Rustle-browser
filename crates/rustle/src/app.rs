@@ -588,9 +588,11 @@ impl App {
         #[cfg(target_os = "macos")]
         if normal && profile.normal_webstore.get().is_none() {
             let site_store = match browser_profile {
-                ProfileId::Default => backend::NormalWebStore::new()?,
+                ProfileId::Default => backend::NormalWebStore::for_default_profile(&dir)?,
                 ProfileId::Named(bytes) => backend::NormalWebStore::named(bytes)?,
             };
+            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            site_store.prepare_extensions(&dir);
             let _ = profile.normal_webstore.set(site_store);
         }
         let allow = store
@@ -2802,12 +2804,21 @@ impl App {
             "back" => self.native(Action::Back)?,
             "forward" => self.native(Action::Forward)?,
             #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
-            "openExtensions"
-                if self.window.is_focused()
-                    && !self.in_private()
-                    && obj.as_object().is_some_and(|o| o.len() == 2) =>
-            {
-                crate::extensions::launch()
+            "openExtensions" if self.window.is_focused() && !self.in_private() => {
+                if !objc2::available!(macos = 15.4) {
+                    rfd::MessageDialog::new()
+                        .set_description("Для расширений нужна macOS 15.4 или новее")
+                        .show();
+                    return Ok(());
+                }
+                let r = self.layout().shell;
+                if let Some((x, y)) = crate::extensions::anchor(&obj, r.width, r.height)
+                    && let Some(panels) =
+                        self.profile.normal_webstore.get().and_then(|st| st.1.get())
+                {
+                    let (x, y) = (x + r.x, y + r.y);
+                    panels.open_menu(&self.window, &self.content().web, (x, y));
+                }
             }
             "downloads" => self.native(Action::Downloads)?,
             "splitView" => {
@@ -3537,6 +3548,12 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+        if let Some(panels) = self.profile.normal_webstore.get().and_then(|st| st.1.get()) {
+            let web = (!self.in_private()).then(|| &self.content().web);
+            panels.poll_menu(&self.window, web);
+            panels.tick(&self.window, web);
+        }
         if self.updates_enabled
             && self.shell_ready
             && !self.in_private()

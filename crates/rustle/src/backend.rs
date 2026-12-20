@@ -157,18 +157,32 @@ pub(crate) fn supports_named_profiles() -> bool {
 /// One site store per ordinary browser profile. A fresh WebKit
 /// configuration per content child keeps script controllers/IPC separate.
 #[cfg(target_os = "macos")]
-pub(crate) struct NormalWebStore(objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>);
+pub(crate) struct NormalWebStore(
+    objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>,
+    #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+    pub(crate)  std::cell::OnceCell<crate::extensions::Panels>,
+);
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 impl NormalWebStore {
-    pub fn new() -> wry::Result<Self> {
+    pub fn for_default_profile(dir: &std::path::Path) -> wry::Result<Self> {
+        if supports_named_profiles() {
+            // Never use WebKit's global default store. Each Rustle state directory
+            // has its own identity, separate from the extension controller.
+            let uuid =
+                crate::storage::profile_uuid(dir, "websites.uuid").map_err(wry::Error::Io)?;
+            return Self::named(uuid.as_bytes());
+        }
+        // macOS before 14 has no profile-specific persistent data stores.
         let mtm = objc2_foundation::MainThreadMarker::new().ok_or(wry::Error::NotMainThread)?;
         // SAFETY: only this main-thread, nonpersistent WebKit store is shared;
         // callers never supply native pointers or use it off the main thread.
-        Ok(Self(unsafe {
-            objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm)
-        }))
+        Ok(Self(
+            unsafe { objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm) },
+            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            Default::default(),
+        ))
     }
 
     pub fn named(id: [u8; 16]) -> wry::Result<Self> {
@@ -196,7 +210,19 @@ impl NormalWebStore {
         if !valid {
             return Err(invalid());
         }
-        Ok(Self(store))
+        Ok(Self(
+            store,
+            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            Default::default(),
+        ))
+    }
+
+    #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+    pub fn prepare_extensions(&self, dir: &std::path::Path) {
+        if objc2::available!(macos = 15.4) {
+            self.1
+                .get_or_init(|| crate::extensions::Panels::new(&self.0, dir));
+        }
     }
 
     fn configuration(
@@ -208,6 +234,10 @@ impl NormalWebStore {
         unsafe {
             let config = objc2_web_kit::WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(&self.0);
+            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            if let Some(panels) = self.1.get() {
+                config.setWebExtensionController(Some(&panels.ctl));
+            }
             Ok(config)
         }
     }

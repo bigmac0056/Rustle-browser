@@ -2471,7 +2471,11 @@ for (const action of ['back', 'forward', 'reload', 'newTab', 'newPrivateTab', 'r
 const downloadsButton = el('downloads');
 const showDownloads = () => { if (!activePrivate && !downloadsButton.disabled) send('downloads'); };
 downloadsButton.onclick = showDownloads;
-el('extensions').onclick = () => { if (!activePrivate && !el('extensions').hidden) send('openExtensions'); };
+el('extensions').onclick = () => {
+  if (activePrivate || el('extensions').hidden) return;
+  const r = el('extensions').getBoundingClientRect();
+  send('openExtensions', {x: Math.round(r.left + r.width / 2), y: Math.round(r.bottom)});
+};
 
 const downloadStates = [
   ['active','В процессе'], ['done','Готово'], ['failed','Ошибки'],

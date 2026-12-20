@@ -1,16 +1,26 @@
 //! Project-local preferences, normal-mode tabs, bookmarks and history. No document or credential storage.
+#[path = "private_file.rs"]
+mod private_file;
 use crate::tabs::groups::{
     Color, Group, MAX_GROUPS, NORMAL_END, contiguous_memberships, group_name,
 };
+#[cfg(target_os = "macos")]
+pub(crate) use private_file::profile_uuid;
+pub(crate) use private_file::{check_directory, check_file, create_private_file, save_private};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use rustle_core::TabPlacement;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
+use std::fs;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::{Host, Url};
@@ -164,6 +174,7 @@ const SPACES_SCHEMA: &str = "
     DROP TABLE legacy_space_tabs;
     DROP TABLE legacy_space_groups;
 ";
+#[cfg(test)]
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -605,25 +616,6 @@ impl Config {
         save_private(project_local_dir, CONFIG_FILE, &bytes)
     }
 }
-pub(crate) fn save_private(project_local_dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    check_directory(project_local_dir, true)?;
-    let path = project_local_dir.join(name);
-    check_file(&path)?;
-    let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let temp_path = project_local_dir.join(format!(".{name}-{}-{seq}.tmp", std::process::id()));
-    let mut temp = create_private_file(&temp_path)?;
-    let write = (|| -> io::Result<()> {
-        temp.write_all(bytes)?;
-        temp.sync_all()?;
-        drop(temp);
-        fs::rename(&temp_path, &path)
-    })();
-    if write.is_err() {
-        let _ = fs::remove_file(temp_path);
-    }
-    write
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub tabs: Vec<SessionTab>,
@@ -1851,84 +1843,6 @@ fn normalize_tab(input: &SessionTab) -> SessionTab {
     }
 }
 
-/// Refuse symlinked directories and explicit parent traversal. The profile is app-owned;
-/// this intentionally does not claim protection against a concurrent process with write access.
-pub(crate) fn check_directory(path: &Path, create: bool) -> io::Result<()> {
-    if path.as_os_str().is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "empty profile directory",
-        ));
-    }
-    let mut built = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "parent traversal in profile directory",
-                ));
-            }
-            Component::CurDir => continue,
-            _ => built.push(component),
-        }
-        if !matches!(component, Component::Normal(_)) {
-            continue;
-        }
-        match fs::symlink_metadata(&built) {
-            Ok(metadata) if metadata.file_type().is_dir() => (),
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "profile path contains a symlink or non-directory",
-                ));
-            }
-            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-                let builder = fs::DirBuilder::new();
-                #[cfg(unix)]
-                let builder = {
-                    use std::os::unix::fs::DirBuilderExt;
-                    let mut builder = builder;
-                    builder.mode(0o700);
-                    builder
-                };
-                match builder.create(&built) {
-                    Ok(()) => (),
-                    Err(error)
-                        if error.kind() == io::ErrorKind::AlreadyExists
-                            && fs::symlink_metadata(&built)?.file_type().is_dir() => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn check_file(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_file() => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "profile file is a symlink or not a regular file",
-        )),
-        Err(error) => Err(error),
-    }
-}
-
-pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2846,6 +2760,35 @@ mod tests {
         assert!(store.save_session(&next).is_err());
         assert_eq!(store.load_session().unwrap(), old);
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn website_store_id_survives_restart_and_is_isolated() {
+        let profile = TestProfile::new();
+        let other = TestProfile::new();
+        let id = profile_uuid(&profile.0, "websites.uuid")
+            .unwrap()
+            .as_bytes();
+        assert_ne!(id, [0; 16]);
+        assert_eq!(
+            id,
+            profile_uuid(&profile.0, "websites.uuid")
+                .unwrap()
+                .as_bytes()
+        );
+        assert_ne!(
+            id,
+            profile_uuid(&other.0, "websites.uuid").unwrap().as_bytes()
+        );
+        assert_ne!(
+            id,
+            profile_uuid(&profile.0, "extensions.uuid")
+                .unwrap()
+                .as_bytes()
+        );
+        fs::write(profile.0.join("websites.uuid"), [0; 16]).unwrap();
+        assert!(profile_uuid(&profile.0, "websites.uuid").is_err());
+    }
+
     struct TestProfile(PathBuf);
 
     impl TestProfile {

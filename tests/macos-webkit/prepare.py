@@ -10,7 +10,7 @@ digest = '598be98b9bcefe08f8b6f717608b6c3351f177edcaa0a013d4fc5aeb17103ef2'
 parser = argparse.ArgumentParser()
 parser.add_argument('--manager', action='store_true')
 manager = parser.parse_args().manager
-dest = base / ('manager-v2' if manager else 'compat')
+dest = base / ('manager-v3' if manager else 'compat')
 with archive.open('rb') as src:
     if hashlib.file_digest(src, 'sha256').hexdigest() != digest:
         raise SystemExit('Unexpected Bitwarden archive')
@@ -47,6 +47,15 @@ if manager:
     first = code.index(start)
     last = code.index(end, first)
     worker.write_bytes(code[:first] + b'return new pe(()=>{})' + code[last:])
+
+    # Default only the optional introduction to dismissed on a fresh install.
+    # Keep the normal login route and all authentication checks intact.
+    popup = dest / 'assets/popup/app.js'
+    source = popup.read_bytes()
+    intro = b'this.introCarouselState$=this.introCarouselState.state$.pipe((0,b.T)(e=>null!=e&&e))'
+    if source.count(intro) != 1:
+        raise SystemExit('Unexpected welcome carousel')
+    popup.write_bytes(source.replace(intro, intro.replace(b'null!=e&&e', b'null==e||e')))
 
     # TypeScript explicit resource management needs these symbols before
     # either bundle initializes. Never inject the polyfill into site scripts.

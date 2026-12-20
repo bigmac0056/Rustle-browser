@@ -166,7 +166,8 @@ test('private creation, row badges, disabled ordinary actions and clearing libra
   const tabs=[{id:'1',title:'Normal'},{id:'2',title:'Isolated',private:true}];
   ui.tabs(snapshot('1',tabs,{privateAvailable:true}));
   by('extensions').hidden=false;
-  click('extensions'); assert.deepEqual(last(),{v:1,action:'openExtensions'});
+  by('extensions').getBoundingClientRect=()=>({left:100,width:32,bottom:60});
+  click('extensions'); assert.deepEqual(last(),{v:1,action:'openExtensions',x:116,y:60});
   click('newPrivateTab'); assert.deepEqual(last(),{v:1,action:'newPrivateTab'});
   assert.equal(by('tabstrip').children[0].dataset.private,'false');
   assert.equal(by('tabstrip').children[1].dataset.private,'true');
