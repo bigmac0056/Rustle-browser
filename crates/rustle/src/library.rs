@@ -102,7 +102,7 @@ impl Kind {
 #[derive(Default)]
 pub(super) struct Library {
     pub visible: Option<Kind>,
-    pub bar: Vec<(String, String)>,
+    pub bar: Vec<(String, String, String)>,
     pub managed: bool,
     pub limit: usize,
     rows: Vec<(String, String)>,
@@ -122,7 +122,12 @@ pub(crate) enum IoResult {
 }
 
 fn on_bar(folder: &str, space: &str) -> bool {
-    folder == "Панель закладок" || folder == space
+    folder == "Панель закладок" || folder == space || subgroup(folder, space).is_some()
+}
+
+fn subgroup<'a>(folder: &'a str, space: &str) -> Option<&'a str> {
+    let name = folder.strip_prefix(space)?.strip_prefix('/')?;
+    (!name.trim().is_empty()).then_some(name)
 }
 
 #[test]
@@ -131,6 +136,9 @@ fn space_bar_includes_global_and_only_the_matching_folder() {
     assert!(on_bar("Работа", "Работа"));
     assert!(!on_bar("Учёба", "Работа"));
     assert!(!on_bar("", "Личное"));
+    assert_eq!(subgroup("Работа/Проекты", "Работа"), Some("Проекты"));
+    assert!(!on_bar("Работа/Проекты", "Учёба"));
+    assert!(!on_bar("Работа2/Проекты", "Работа"));
 }
 
 impl App {
@@ -142,7 +150,13 @@ impl App {
             db.list_bookmarks(MAX_BOOKMARKS)?
                 .into_iter()
                 .filter(|r| places.get(&r.url).is_some_and(|f| on_bar(f, space)))
-                .map(|r| (r.url, r.title))
+                .take(100)
+                .map(|r| {
+                    let group = subgroup(&places[&r.url], space)
+                        .unwrap_or_default()
+                        .to_owned();
+                    (r.url, r.title, group)
+                })
                 .collect()
         } else {
             Vec::new()
@@ -158,12 +172,24 @@ impl App {
                 .bar
                 .iter()
                 .take(100)
-                .map(|(u, t)| {
-                    if t.is_empty() {
+                .map(|(u, t, group)| {
+                    let label = if t.is_empty() {
                         storage::normalized_host(u).unwrap_or_default()
                     } else {
                         t.clone()
-                    }
+                    };
+                    let icon = self
+                        .store
+                        .as_ref()
+                        .and_then(|db| db.bookmark_icon(u))
+                        .as_deref()
+                        .and_then(icon_png);
+                    let folder = if group.is_empty() {
+                        None
+                    } else {
+                        Some(format!("{}/{group}", self.spaces.active_name()))
+                    };
+                    json!({"label":label,"group":group,"folder":folder,"icon":icon})
                 })
                 .collect()
         };
@@ -384,7 +410,12 @@ impl App {
         let mut packet = Vec::with_capacity(rows.len());
         for (index, (url, title, when)) in rows.into_iter().enumerate() {
             let id = format!("{}-{index}", self.library.generation);
-            packet.push(json!({"folder":places.get(&url),"id":id,"title":title,"url":url,"visitedAt":when/1000}));
+            let icon = if kind == Kind::Bookmarks && index < 200 {
+                db.bookmark_icon(&url).as_deref().and_then(icon_png)
+            } else {
+                None
+            };
+            packet.push(json!({"icon":icon,"folder":places.get(&url),"id":id,"title":title,"url":url,"visitedAt":when/1000}));
             self.library.rows.push((id, url));
         }
         let can_add = self.recordable_current().is_some();

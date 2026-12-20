@@ -894,6 +894,8 @@ impl BrowserStore {
         }
         db.execute_batch("CREATE TABLE IF NOT EXISTS bookmark_settings(id INTEGER PRIMARY KEY, hidden INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS bookmark_folders(name TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS bookmark_icons(url TEXT PRIMARY KEY, png TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS bookmark_icon_cleanup AFTER DELETE ON bookmarks BEGIN DELETE FROM bookmark_icons WHERE url=old.url; END;
             CREATE TABLE IF NOT EXISTS bookmark_places(url TEXT PRIMARY KEY, folder TEXT NOT NULL);
             CREATE TRIGGER IF NOT EXISTS bookmark_cleanup AFTER DELETE ON bookmarks BEGIN DELETE FROM bookmark_places WHERE url=old.url; END;")?;
         Ok(Self {
@@ -927,6 +929,22 @@ impl BrowserStore {
         }
         Ok(())
     }
+    pub fn cache_bookmark_icon(&self, url: &str, png: &str) -> StoreResult<bool> {
+        Ok(self.db.execute(
+            "INSERT INTO bookmark_icons(url,png) SELECT url,?2 FROM bookmarks WHERE url=?1
+             ON CONFLICT(url) DO UPDATE SET png=excluded.png WHERE png<>excluded.png",
+            params![url, png],
+        )? != 0)
+    }
+
+    pub fn bookmark_icon(&self, url: &str) -> Option<String> {
+        self.db
+            .prepare_cached("SELECT png FROM bookmark_icons WHERE url=?1 AND length(png)<=8192")
+            .ok()?
+            .query_row([url], |r| r.get(0))
+            .ok()
+    }
+
     pub fn places(&self) -> StoreResult<std::collections::HashMap<String, String>> {
         Ok(self
             .db
@@ -1855,6 +1873,7 @@ mod tests {
     fn bookmark_folders_and_atomic_edit() {
         let mut db = memory();
         db.add_folder("Reading").unwrap();
+        assert!(!db.cache_bookmark_icon("https://example.org/", "x").unwrap());
         let a = "https://example.org/";
         let b = "https://example.com/";
         assert!(!db.save_link(None, "javascript:void(0)", "x", "").unwrap());
@@ -1862,9 +1881,13 @@ mod tests {
         assert!(db.save_link(None, b, "Two", "").unwrap());
         assert!(!db.save_link(Some(a), b, "Duplicate", "").unwrap());
         assert_eq!(db.places().unwrap()[a], "Reading");
+        assert!(db.cache_bookmark_icon(a, "png").unwrap());
+        assert!(!db.cache_bookmark_icon(a, "png").unwrap());
+        assert_eq!(db.bookmark_icon(a).as_deref(), Some("png"));
         assert!(db.save_link(Some(a), a, "Edit", "Панель закладок").unwrap());
         db.remove_bookmark(a).unwrap();
         assert!(!db.places().unwrap().contains_key(a));
+        assert!(db.bookmark_icon(a).is_none());
     }
 
     #[test]

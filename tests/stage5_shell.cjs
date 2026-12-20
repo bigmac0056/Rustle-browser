@@ -2421,3 +2421,28 @@ test('bookmark manager reopens on all folders and a space change clears old bar 
   assert.equal(strip.hidden,true);
   assert.equal(strip.children.length,0);
 });
+
+test('bookmark folders preserve original indices, discard stale choices and accept only raster icons',()=>{
+  const {ui,by,last}=setup();
+  ui.tabs(snapshot('1',[{id:'1',title:'A'}],{nativePopup:true,managerEnabled:true}));
+  const icon='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAJUlEQVR4nGMoXbrgPy0xw6gFoxaMWjBqwagFoxaMWjBqwdCwAACBviCbEr7taAAAAABJRU5ErkJggg==';
+  const rows=[{label:'A',group:'Projects'},{label:'Home',icon},{label:'B',group:'Projects'},{label:'Blocked',icon:'https://example.org/icon.png'}];
+  ui.bar(rows);
+  const strip=by('bookmark-bar');
+  assert.equal(strip.children.length,3);
+  assert.equal(strip.children[1].children[0].src,icon);
+  assert.equal(strip.children[2].children.length,0);
+  strip.children[0].click();
+  const popup=last();
+  assert.deepEqual(popup.labels,['A','B']);
+  ui.tabChoice(popup.serial,1);
+  assert.deepEqual(last(),{v:1,action:'barOpen',index:2});
+  strip.children[0].click();
+  ui.tabChoice(last().serial,0);
+  assert.deepEqual(last(),{v:1,action:'barOpen',index:0});
+  strip.children[0].click();
+  const stale=last();
+  ui.bar([]);
+  ui.tabChoice(stale.serial,0);
+  assert.equal(last(),stale);
+});

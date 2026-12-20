@@ -2742,7 +2742,7 @@ impl App {
             }
             "saveLink" | "newFolder" => self.edit_link(&obj)?,
             "barOpen" if !self.in_private() => {
-                if let Some((url, _)) = obj["index"]
+                if let Some((url, _, _)) = obj["index"]
                     .as_u64()
                     .and_then(|n| self.library.bar.get(n as usize))
                     .cloned()
@@ -3419,6 +3419,7 @@ impl App {
         };
         self.tabs[i].pending = None;
         let (i, navigation_changed) = self.sync_url(i)?;
+        let mut refresh_icons = false;
         let mut update = navigation_changed;
         let mut valid_capture = false;
         if let Ok(data) = serde_json::from_str::<Value>(message) {
@@ -3437,6 +3438,13 @@ impl App {
                         self.dirty = true;
                     }
                     t.state.title = title;
+                    if !t.private
+                        && t.icon != icon
+                        && let Some(png) = &icon
+                        && let Some(db) = &self.store
+                    {
+                        refresh_icons = db.cache_bookmark_icon(t.url(), png).unwrap_or(false);
+                    }
                     t.icon = icon;
                     update = true;
                 }
@@ -3508,6 +3516,9 @@ impl App {
             } else if key.id != self.active {
                 self.tabs[i].inactive_since = Instant::now();
             }
+        }
+        if refresh_icons {
+            self.publish_bar()?;
         }
         if update {
             if key.id == self.active {

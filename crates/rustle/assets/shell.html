@@ -1794,7 +1794,10 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
 
 #bookmark-bar { display:flex; flex:0 0 26px; gap:4px; align-items:center; overflow:auto; scrollbar-width:none }
 #bookmark-bar button { font-size:12px; max-width:165px; flex:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:4px 9px; background:transparent }
-#bookmark-bar button { unicode-bidi:plaintext; }
+#bookmark-bar button { unicode-bidi:plaintext; line-height:18px; padding-block:3px }
+.book-icon { width:15px; height:15px; vertical-align:-3px; margin-right:6px; object-fit:contain }
+#bookmark-bar .book-group::before { content:""; display:inline-block; width:15px; height:10px; border-radius:2px; margin-right:6px; background:#639bcf; box-shadow:-3px -4px 0 -2px #639bcf }
+#bookmark-bar .book-group::after { content:"⌄"; margin-left:5px; opacity:.7 }
 #bookmark-bar button:hover { background:var(--accent-soft) }
 body[data-placement=bottom] #bookmark-bar { order:-1 }
 #library[data-page=true] {
@@ -3391,23 +3394,70 @@ el('site-permissions-close').onclick = () => closeSitePermissions(true);
 const libraryKinds = new Set(['bookmarks','history']);
 const libraryRowId = id => typeof id === 'string' && /^[A-Za-z0-9:_-]{1,80}(?![\s\S])/.test(id);
 let nativePopup=false, popupSerial=0, managerEnabled=false, managed=false, pendingKind=null;
+let bookPopup=null, requestedFolder=null;
 function tabChoice(serial,index) {
+  if (bookPopup && serial===bookPopup.serial) {
+    const choice=bookPopup;
+    bookPopup=null;
+    if (!activePrivate && serial===popupSerial && Number.isInteger(index) && choice.items[index])
+      send('barOpen',{index:choice.items[index].index});
+    return;
+  }
   if (!menuTarget || serial!==popupSerial) return;
   const choice=Number.isInteger(index) && menuChoices[index];
   if (choice && !choice.disabled && !choice.hidden) choice.click();
   else dismissTabMenu(true);
 }
+function bookLabel(button,text,icon) {
+  const src=raster(icon);
+  button.textContent=text;
+  if (!src) return;
+  const image=make('img','book-icon');
+  image.alt='';
+  image.onerror=()=>image.remove();
+  image.src=src;
+  button.textContent='';
+  button.append(image,make('span','',text));
+}
 function bar(labels) {
-  const strip=el('bookmark-bar');
+  const strip=el('bookmark-bar'), groups=new Map();
+  bookPopup=null;
+  const scroll=strip.scrollLeft;
+  const previous=strip.textContent;
   strip.replaceChildren();
-  labels.forEach((text,index)=>{
-    const b=make('button','',text); b.title=text;
-    b.onclick=()=>send('barOpen',{index});
+  labels.forEach((entry,index)=>{
+    const {label,group,icon}=typeof entry==='string'?{label:entry}:entry;
+    if (group && groups.has(group)) {
+      groups.get(group).push({label,index});
+      return;
+    }
+    const b=make('button',group?'book-group':'');
+    b.title=group||label;
+    if (group) {
+      const items=[{label,index}];
+      groups.set(group,items);
+      b.textContent=group;
+      b.setAttribute('aria-haspopup','menu');
+      b.onclick=()=>{
+        if (activePrivate) return;
+        if (!nativePopup) {
+          openLibrary('bookmarks');
+          requestedFolder=entry.folder;
+          return;
+        }
+        dismissTabMenu();
+        bookPopup={serial:++popupSerial,items};
+        send('tabPopup',{serial:popupSerial,labels:items.map(item=>item.label)});
+      };
+    } else {
+      bookLabel(b,label,icon);
+      b.onclick=()=>send('barOpen',{index});
+    }
     b.oncontextmenu=e=>{e.preventDefault();openLibrary('bookmarks')};
     strip.append(b);
   });
   strip.hidden=!labels.length;
-  strip.scrollLeft=0;
+  strip.scrollLeft=previous===strip.textContent?scroll:0;
 }
 function managerBounds(areas) {
   ['chrome','library'].forEach((key,i)=>{
@@ -3470,10 +3520,12 @@ function managerState(value){
         const option=make('option','',name==='*'?'Все закладки':name||'Другие закладки');
         option.value=name; select.append(option);
       }
-      if (select.dataset.ready && entries.includes(old)) select.value = old;
+      if (key==='folder-filter' && requestedFolder && entries.includes(requestedFolder)) select.value=requestedFolder;
+      else if (select.dataset.ready && entries.includes(old)) select.value = old;
       else select.value = entries[0];
       select.dataset.ready='1';
     }
+    requestedFolder=null;
   }
 }
 const libraryRowCap = 200;
@@ -3629,7 +3681,9 @@ function renderLibraryRows(offset=0) {
     open.disabled = !libraryCanOpen;
     const label = queriesOnly ? row.query : row.title;
     open.setAttribute('aria-label', 'Открыть: ' + label + ' (' + row.url + ')');
-    open.append(make('span','lib-title',label), make('span','lib-url',managed || queriesOnly ? new URL(row.url).hostname : row.url));
+    const caption=make('span','lib-title',label);
+    if (libraryKind==='bookmarks') bookLabel(caption,label,row.icon);
+    open.append(caption, make('span','lib-url',managed || queriesOnly ? new URL(row.url).hostname : row.url));
     if (row.time) open.append(make('span','lib-time',row.time));
     const kind = libraryKind;
     open.onclick = () => {
@@ -3683,7 +3737,7 @@ function library(value) {
       ? new Date(timestamp * 1000).toLocaleString()
       : typeof timestamp === 'string' ? title(timestamp).slice(0,40) : '';
     seen.add(row.id);
-    libraryRows.push({id:row.id,folder:row.folder||"", query:libraryKind === 'history' ? searchQuery(url) : '', title:title(row.title) || url, url, time});
+    libraryRows.push({id:row.id,icon:row.icon,folder:row.folder||"", query:libraryKind === 'history' ? searchQuery(url) : '', title:title(row.title) || url, url, time});
   }
   libraryLoading = false;
   libraryCanAdd = value.canAdd === true;
