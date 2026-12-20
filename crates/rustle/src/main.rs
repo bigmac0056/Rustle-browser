@@ -23,6 +23,8 @@ mod extensions;
 #[cfg(target_os = "macos")]
 mod external_links;
 mod llm;
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+mod local_panel;
 mod memory_benchmark;
 #[allow(unsafe_code)]
 mod native_ui;
@@ -85,6 +87,8 @@ enum Message {
     #[cfg(target_os = "macos")]
     RecentPage(String),
     Native(Action),
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    PanelChoice(String),
     PaletteOpened(u64, bool),
     #[cfg(target_os = "windows")]
     NativeFrom(ViewKey, Action),

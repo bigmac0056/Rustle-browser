@@ -1,0 +1,8 @@
+body { margin: 0; background: #182222; color: #f5f6ef; font: 16px system-ui; text-align: center }
+main { min-height: 100vh; display: grid; align-content: center; gap: 24px }
+h1 { font-size: 18px; font-weight: 500; margin: 0 }
+output { font-size: clamp(36px, 20vw, 80px); font-variant-numeric: tabular-nums; color: #bbefc4 }
+div { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap }
+button { background: #354641; color: inherit; border: 0; border-radius: 10px; padding: 10px; font: inherit; min-width: 42px; cursor: pointer }
+button:hover { background: #50655d }
+#more { background: #bbefc4; color: #182222 }

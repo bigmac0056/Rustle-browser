@@ -31,7 +31,11 @@ use wry::{
 fn shell_html() -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut html = include_str!("../assets/shell.html").to_owned();
-    #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "linux",
+        all(target_os = "macos", debug_assertions, feature = "webkit-lab")
+    ))]
     {
         html = html.replacen(r#"id="extensions" hidden"#, r#"id="extensions""#, 1);
     }
@@ -583,6 +587,94 @@ pub struct WryView {
     pub(crate) blocker: crate::adblock_native::GtkAttachment,
     pub(crate) web: WebView,
 }
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) struct PanelView {
+    _web: WebView,
+    pub closed: Rc<Cell<bool>>,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[allow(unsafe_code)]
+pub(crate) fn panel_view(
+    #[cfg(target_os = "windows")] parent: &Window,
+    #[cfg(target_os = "windows")] dir: &std::path::Path,
+    #[cfg(target_os = "linux")] host: &GtkHost,
+    bounds: Bounds,
+    html: &str,
+) -> wry::Result<PanelView> {
+    let closed = Rc::new(Cell::new(false));
+    let close = closed.clone();
+    #[cfg(target_os = "windows")]
+    let mut context = {
+        let path = dir.join("webview2");
+        crate::storage::check_directory(&path, true).map_err(wry::Error::Io)?;
+        wry::WebContext::new(Some(path))
+    };
+    #[cfg(target_os = "windows")]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        WebViewBuilder::new_with_web_context(&mut context)
+            .with_profile_name("RustleLocalPanels")
+            .with_download_started_handler(|_, _| false)
+    };
+    #[cfg(target_os = "linux")]
+    let builder = WebViewBuilder::new();
+    // No IPC, content scripts, filesystem URL or shared browsing context.
+    let builder = builder
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_clipboard(false)
+        .with_bounds(rect(bounds))
+        .with_visible(false)
+        .with_focused(false)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_navigation_handler(|url| matches!(url.as_str(), "about:blank" | "about:srcdoc"))
+        .with_document_title_changed_handler(move |title| {
+            if title == "rustle-close" {
+                close.set(true);
+            }
+        });
+    let lost = closed.clone();
+    #[cfg(target_os = "linux")]
+    let web = {
+        use gtk::prelude::*;
+        use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+        let context = gtk_host::sandboxed_context()?;
+        let web = builder
+            .with_related_view(gtk_host::context_anchor(&context))
+            .build_gtk(&host.fixed)?;
+        gtk_host::bind_context(&context, &web, None)?;
+        web.webview().connect_focus_out_event(move |_, _| {
+            lost.set(true);
+            gtk::glib::Propagation::Proceed
+        });
+        web
+    };
+    #[cfg(target_os = "windows")]
+    let web = {
+        use wry::WebViewExtWindows;
+        let web = builder.build_as_child(parent)?;
+        if !private_store(&web) {
+            return Err(wry::Error::Io(std::io::Error::other(
+                "Изолированное окно расширения недоступно",
+            )));
+        }
+        let handler = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+            lost.set(true);
+            Ok(())
+        }));
+        // SAFETY: the live STA controller retains the handler. It only sets a flag.
+        unsafe { web.controller().add_LostFocus(&handler, &mut 0) }
+            .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
+        web
+    };
+    web.load_html(html)?;
+    web.set_visible(true)?;
+    web.focus()?;
+    Ok(PanelView { _web: web, closed })
+}
+
 fn rect(b: Bounds) -> Rect {
     Rect {
         position: LogicalPosition::new(b.x, b.y).into(),
@@ -1429,10 +1521,14 @@ mod tests {
         }
         assert_eq!(
             shell_html().contains(r#"id="extensions" hidden"#),
-            !cfg!(all(
-                target_os = "macos",
-                debug_assertions,
-                feature = "webkit-lab"
+            !cfg!(any(
+                target_os = "windows",
+                target_os = "linux",
+                all(
+                    target_os = "macos",
+                    debug_assertions,
+                    feature = "webkit-lab"
+                )
             ))
         );
         assert!(!shell_html().contains("@@"));

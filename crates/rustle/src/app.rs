@@ -50,6 +50,9 @@ mod app_split;
 pub(crate) mod library;
 #[path = "library_smoke.rs"]
 pub(crate) mod library_smoke;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[path = "panel_ui.rs"]
+mod panel_ui;
 #[path = "tab_replay.rs"]
 pub(crate) mod replay;
 #[path = "reviewed.rs"]
@@ -222,6 +225,8 @@ pub struct App {
     profile_revision: [u64; 6],
     appearance: bool,
     menu: NativeUi,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    panel: panel_ui::State,
     ai_view: Option<WryView>,
     compare: ai_compare::State,
     ai: AiSession,
@@ -721,6 +726,8 @@ impl App {
             drag_origin: None,
             #[cfg(target_os = "linux")]
             gtk_host,
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            panel: Default::default(),
             window,
             downloads,
             active,
@@ -913,6 +920,8 @@ impl App {
         before != self.caption
     }
     pub fn window_resized(&mut self) -> AppResult<()> {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        self.panel.dismiss();
         #[cfg(target_os = "windows")]
         if self.sync_caption() {
             self.tabs_ui()?;
@@ -2820,6 +2829,12 @@ impl App {
                     panels.open_menu(&self.window, &self.content().web, (x, y));
                 }
             }
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            "openExtensions" if palette_window_active(&self.window) && !self.in_private() => {
+                if let Some(at) = crate::local_panel::anchor(&obj, self.layout().shell) {
+                    self.panel_menu(at)?;
+                }
+            }
             "downloads" => self.native(Action::Downloads)?,
             "splitView" => {
                 if let Some(command) = crate::split_view::Command::decode(body) {
@@ -3548,6 +3563,8 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        self.panel_tick();
         #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
         if let Some(panels) = self.profile.normal_webstore.get().and_then(|st| st.1.get()) {
             let web = (!self.in_private()).then(|| &self.content().web);
@@ -3738,6 +3755,8 @@ impl App {
             Message::RecentPage(url) if self.window.is_focused() && !self.in_private() => {
                 self.navigate(url)?
             }
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            Message::PanelChoice(choice) => self.panel_choice(choice)?,
             Message::Native(a) => self.native(*a)?,
             Message::PaletteOpened(serial, opening) => self.palette_opened(*serial, *opening)?,
             #[cfg(target_os = "windows")]
