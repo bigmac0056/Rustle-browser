@@ -256,6 +256,8 @@ pub struct App {
     split: RefCell<Option<crate::split_view::Pair>>,
     split_published: RefCell<Option<crate::split_view::LayoutState>>,
     poll_stamp: u64,
+    #[cfg(target_os = "macos")]
+    browser_prompt: crate::default_browser::Prompt,
     pub shell_ready: bool,
     last_page: Option<PageUi>,
     store: Option<BrowserStore>,
@@ -596,7 +598,7 @@ impl App {
                 ProfileId::Default => backend::NormalWebStore::for_default_profile(&dir)?,
                 ProfileId::Named(bytes) => backend::NormalWebStore::named(bytes)?,
             };
-            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            #[cfg(feature = "macos-bitwarden")]
             site_store.prepare_extensions(&dir);
             let _ = profile.normal_webstore.set(site_store);
         }
@@ -752,6 +754,8 @@ impl App {
             split: Default::default(),
             split_published: Default::default(),
             poll_stamp: 0,
+            #[cfg(target_os = "macos")]
+            browser_prompt: crate::default_browser::Prompt::new(normal && memory.is_none()),
             shell_ready: false,
             last_page: None,
             has_wallpaper: !testing
@@ -2812,7 +2816,7 @@ impl App {
             "reload" => self.native(Action::Reload)?,
             "back" => self.native(Action::Back)?,
             "forward" => self.native(Action::Forward)?,
-            #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+            #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
             "openExtensions" if self.window.is_focused() && !self.in_private() => {
                 if !objc2::available!(macos = 15.4) {
                     rfd::MessageDialog::new()
@@ -3563,9 +3567,17 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(message) = self.browser_prompt.poll(
+            &self.window,
+            self.layout(),
+            self.shell_ready && !self.in_private(),
+        ) {
+            self.status(message)?;
+        }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         self.panel_tick();
-        #[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+        #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
         if let Some(panels) = self.profile.normal_webstore.get().and_then(|st| st.1.get()) {
             let web = (!self.in_private()).then(|| &self.content().web);
             panels.poll_menu(&self.window, web);

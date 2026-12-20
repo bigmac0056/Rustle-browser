@@ -34,7 +34,7 @@ webkit2gtk = { version = "=3.1.0", features = ["v2_40"] }
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
-objc2-app-kit = {version="=0.3.2",default-features=false, features=["std","NSButton","NSButtonCell","NSControl","NSScrollView","NSPopover","NSViewController","NSResponder","NSView","NSWindow"], optional=true}
+objc2-app-kit = {version="=0.3.2",default-features=false, features=["std","NSButton","NSButtonCell","NSControl","NSScrollView","NSPopover","NSViewController","NSResponder","NSView","NSWindow","NSWorkspace","NSTextField","NSFont","block2"]}
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSError", "NSArray", "NSFileManager", "NSPathUtilities"] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKUserScript", "WKContentWorld", "WKFrameInfo", "block2"] }
 
@@ -46,8 +46,8 @@ windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_UI_
 webview2-com = "=0.39.1"
 
 [features]
-webkit-lab = [
-    "dep:objc2-app-kit",
+webkit-lab = ["macos-bitwarden"]
+macos-bitwarden = [
     "objc2-web-kit/objc2-core-foundation",
     "objc2-web-kit/WKWebExtensionControllerDelegate",
     "objc2-web-kit/WKWebExtensionWindowConfiguration",

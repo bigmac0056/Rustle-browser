@@ -16,8 +16,11 @@ mod bookmarks_html;
 mod browser_profile;
 #[allow(unsafe_code)]
 mod compare_view;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod default_browser;
 mod downloads;
-#[cfg(all(target_os = "macos", debug_assertions, feature = "webkit-lab"))]
+#[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
 #[allow(unsafe_code)]
 mod extensions;
 #[cfg(target_os = "macos")]

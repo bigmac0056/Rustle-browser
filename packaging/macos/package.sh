@@ -5,7 +5,7 @@ export LC_ALL=C
 umask 077
 
 fail() { printf 'macOS package: %s\n' "$*" >&2; exit 1; }
-[[ $# -eq 3 ]] || fail 'usage: package.sh <version> <release-binary> <output-dir>'
+[[ $# -eq 3 || ( $# -eq 4 && ${4:-} == --bitwarden ) ]] || fail 'usage: package.sh <version> <release-binary> <output-dir> [--bitwarden]'
 version=$1
 [[ ${#version} -le 64 && "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
   fail 'version must be bare MAJOR.MINOR.PATCH with no leading zeroes'
@@ -33,6 +33,9 @@ notices="$repo/THIRD_PARTY_NOTICES.md"
 /bin/mkdir -p -- "$3"
 out=$(cd -- "$3" && pwd -P)
 name="Rustle-${version}-macos-arm64.dmg"
+if [[ ${4:-} == --bitwarden ]]; then
+  name="Rustle-${version}-Bitwarden-macos-arm64.dmg"
+fi
 [[ ! -e "$out/$name" && ! -L "$out/$name" ]] || fail "refusing to replace $out/$name"
 work=$(/usr/bin/mktemp -d "$out/.rustle-macos.XXXXXXXX")
 volume="$work/stage"
@@ -71,6 +74,9 @@ export TMPDIR="$scratch"
 if [[ -s "$notices" && -f "$notices" ]]; then
   /usr/bin/install -m 0644 "$notices" "$volume/THIRD_PARTY_NOTICES.md"
   /usr/bin/install -m 0644 "$notices" "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
+fi
+if [[ ${4:-} == --bitwarden ]]; then
+  python3 -I "$here/bundle_bitwarden.py" "$repo/.stage1-local/ext-qa/manager-v3" "$app/Contents/Resources/Bitwarden"
 fi
 # Drag-and-drop destination only; no files are installed on this machine.
 /bin/ln -s /Applications "$volume/Applications"

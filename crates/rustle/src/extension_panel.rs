@@ -406,8 +406,19 @@ impl Access {
         }
     }
 }
-fn manager_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.stage1-local/ext-qa/manager-v3")
+fn manager_dir() -> Option<std::path::PathBuf> {
+    #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+    return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.stage1-local/ext-qa/manager-v3"));
+    #[cfg(not(all(debug_assertions, feature = "webkit-lab")))]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let mac = exe.parent()?;
+        let contents = mac.parent()?;
+        if !mac.ends_with("MacOS") || !contents.ends_with("Contents") { return None; }
+        let resources = contents.join("Resources");
+        if resources.is_symlink() { return None; }
+        Some(resources.join("Bitwarden"))
+    }
 }
 const SERVICES: [&str; 4] = [
     "https://api.bitwarden.com/",
@@ -428,14 +439,12 @@ impl Panels {
         };
         if panels.storage_available
             && let Some(access) = Access::read(dir)
+            && let Some(root) = manager_dir().filter(|p| verified(p))
         {
-            let root = manager_dir();
-            if verified(&root) {
-                let mut s = panels.session.borrow_mut();
-                s.access = access;
-                s.restoring = true;
-                panels.start(&mut s, &root, None);
-            }
+            let mut s = panels.session.borrow_mut();
+            s.access = access;
+            s.restoring = true;
+            panels.start(&mut s, &root, None);
         }
         panels
     }
@@ -647,12 +656,11 @@ impl Panels {
                 );
             }
             Command::Vault if s.bw.is_none() => {
-                let root = manager_dir();
-                if !verified(&root) {
+                let Some(root) = manager_dir().filter(|p| verified(p)) else {
                     return warn(
-                        "Проверьте локальную сборку Bitwarden через prepare.py --manager.",
+                        "Bitwarden отсутствует или изменён. Установите сборку Rustle с проверенным расширением.",
                     );
-                }
+                };
                 self.start(&mut s, &root, None);
             }
             Command::Load => {
@@ -1014,6 +1022,7 @@ fn bitwarden_profile_permissions() {
     std::fs::remove_dir(dir).unwrap();
 }
 
+#[cfg(feature = "webkit-lab")]
 fn check_site_access(ctx: &WKWebExtensionContext) {
     let injected = |origin| unsafe {
         let url = NSURL::URLWithString(&NSString::from_str(origin)).unwrap();

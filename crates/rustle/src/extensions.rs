@@ -55,13 +55,16 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+#[cfg(feature = "webkit-lab")]
 use tao::{
     event::Event,
     event_loop::{ControlFlow, EventLoop},
     window::WindowBuilder,
 };
+#[cfg(feature = "webkit-lab")]
+use wry::WebViewBuilderExtDarwin;
+use wry::WebViewExtMacOS;
 use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder, WebViewBuilderExtMacos};
-use wry::{WebViewBuilderExtDarwin, WebViewExtMacOS};
 type Tab = ProtocolObject<dyn WKWebExtensionTab>;
 type Window = ProtocolObject<dyn WKWebExtensionWindow>;
 type OpenResult = dyn Fn(*mut Window, *mut NSError);
@@ -214,6 +217,7 @@ define_class!(
 );
 include!("extension_panel.rs");
 
+#[cfg(feature = "webkit-lab")]
 #[allow(non_snake_case)]
 pub fn run(manager: bool, smoke: bool) {
     if !objc2::available!(macos = 15.4) {
@@ -889,9 +893,12 @@ pub fn run(manager: bool, smoke: bool) {
     });
 }
 
+#[cfg(any(feature = "webkit-lab", test))]
 const LOGIN_ORIGIN: &str = "https://accounts.google.com/";
+#[cfg(any(feature = "webkit-lab", test))]
 const ACCOUNT_ORIGIN: &str = "https://myaccount.google.com/";
 
+#[cfg(any(feature = "webkit-lab", test))]
 fn google_host(input: &str) -> Option<&'static str> {
     let u = url::Url::parse(input).ok()?;
     if u.scheme() != "https"
@@ -908,6 +915,7 @@ fn google_host(input: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(any(feature = "webkit-lab", test))]
 fn manager_navigation(input: &str, granted: bool) -> bool {
     input == "about:blank" || (granted && google_host(input).is_some())
 }

@@ -34,7 +34,7 @@ fn shell_html() -> String {
     #[cfg(any(
         target_os = "windows",
         target_os = "linux",
-        all(target_os = "macos", debug_assertions, feature = "webkit-lab")
+        all(target_os = "macos", feature = "macos-bitwarden")
     ))]
     {
         html = html.replacen(r#"id="extensions" hidden"#, r#"id="extensions""#, 1);
@@ -163,8 +163,7 @@ pub(crate) fn supports_named_profiles() -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) struct NormalWebStore(
     objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>,
-    #[cfg(all(debug_assertions, feature = "webkit-lab"))]
-    pub(crate)  std::cell::OnceCell<crate::extensions::Panels>,
+    #[cfg(feature = "macos-bitwarden")] pub(crate) std::cell::OnceCell<crate::extensions::Panels>,
 );
 
 #[cfg(target_os = "macos")]
@@ -184,7 +183,7 @@ impl NormalWebStore {
         // callers never supply native pointers or use it off the main thread.
         Ok(Self(
             unsafe { objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm) },
-            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            #[cfg(feature = "macos-bitwarden")]
             Default::default(),
         ))
     }
@@ -216,12 +215,12 @@ impl NormalWebStore {
         }
         Ok(Self(
             store,
-            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            #[cfg(feature = "macos-bitwarden")]
             Default::default(),
         ))
     }
 
-    #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+    #[cfg(feature = "macos-bitwarden")]
     pub fn prepare_extensions(&self, dir: &std::path::Path) {
         if objc2::available!(macos = 15.4) {
             self.1
@@ -238,7 +237,7 @@ impl NormalWebStore {
         unsafe {
             let config = objc2_web_kit::WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(&self.0);
-            #[cfg(all(debug_assertions, feature = "webkit-lab"))]
+            #[cfg(feature = "macos-bitwarden")]
             if let Some(panels) = self.1.get() {
                 config.setWebExtensionController(Some(&panels.ctl));
             }
@@ -1524,11 +1523,7 @@ mod tests {
             !cfg!(any(
                 target_os = "windows",
                 target_os = "linux",
-                all(
-                    target_os = "macos",
-                    debug_assertions,
-                    feature = "webkit-lab"
-                )
+                all(target_os = "macos", feature = "macos-bitwarden")
             ))
         );
         assert!(!shell_html().contains("@@"));

@@ -32,3 +32,27 @@ Neither the app nor the image has a Developer ID signature or a notarization
 ticket; a downloaded copy can be blocked by Gatekeeper. The packaging script
 does not change system security settings. Public distribution without those
 warnings requires [Developer ID signing and notarization](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution).
+
+## Local Bitwarden build
+
+For personal use on Apple Silicon with macOS 15.4 or newer. Use Python 3.11+
+and GitHub CLI. The normal CI package keeps its existing feature set.
+Prepare the pinned archive once per checkout. If the manager directory already
+exists, skip the preparation step. Packaging checks its complete file digest.
+
+```sh
+export CARGO_HOME="$PWD/.stage1-local/cargo" TMPDIR="$PWD/.stage1-local/tmp"
+export CARGO_TARGET_DIR="$PWD/.stage1-local/ext-target"
+mkdir -p "$TMPDIR" .stage1-local/ext-qa
+gh release download browser-v2026.11.2 -R bitwarden/clients -p bit-dist-chrome-2026.11.2.zip -D .stage1-local/ext-qa --skip-existing
+test -d .stage1-local/ext-qa/manager-v3 || python3 tests/macos-webkit/prepare.py --manager
+cargo build --release --locked -p rustle --features macos-bitwarden
+bash packaging/macos/package.sh 0.1.0 "$CARGO_TARGET_DIR/release/rustle" dist --bitwarden
+```
+
+The DMG includes the adapted Bitwarden 2026.11.2 extension in
+`Rustle.app/Contents/Resources/Bitwarden`. Release builds load only the bundled
+copy and verify its digest before enabling or restoring it. The WebKit adaptation
+disables live SignalR updates. Use manual sync when needed. See the
+[compatibility notes](../../tests/macos-webkit/README.md). The image uses a
+local ad hoc signature and has no notarization or automatic extension updates.
