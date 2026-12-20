@@ -350,6 +350,10 @@ impl App {
             before.restore(self);
             return Err(e);
         }
+        // The bar belongs to the committed space, including a rename in place.
+        if before.spaces.active_name() != self.spaces.active_name() {
+            self.refresh_bar()?;
+        }
         self.last_page = None;
         let split_left = self.retire_invisible_split();
         // A pending compositor fallback or pristine check may refer to a

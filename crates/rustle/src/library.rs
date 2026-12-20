@@ -121,15 +121,27 @@ pub(crate) enum IoResult {
     Export(Result<(), String>),
 }
 
+fn on_bar(folder: &str, space: &str) -> bool {
+    folder == "Панель закладок" || folder == space
+}
+
+#[test]
+fn space_bar_includes_global_and_only_the_matching_folder() {
+    assert!(on_bar("Панель закладок", "Работа"));
+    assert!(on_bar("Работа", "Работа"));
+    assert!(!on_bar("Учёба", "Работа"));
+    assert!(!on_bar("", "Личное"));
+}
+
 impl App {
     pub(super) fn refresh_bar(&mut self) -> AppResult<()> {
         let Some(db) = &self.store else { return Ok(()) };
         let places = db.places()?;
-        self.library.bar = if !db.bar_hidden()? && places.values().any(|s| s == "Панель закладок")
-        {
+        let space = self.spaces.active_name();
+        self.library.bar = if !db.bar_hidden()? && places.values().any(|s| on_bar(s, space)) {
             db.list_bookmarks(MAX_BOOKMARKS)?
                 .into_iter()
-                .filter(|r| places.get(&r.url).is_some_and(|f| f == "Панель закладок"))
+                .filter(|r| places.get(&r.url).is_some_and(|f| on_bar(f, space)))
                 .map(|r| (r.url, r.title))
                 .collect()
         } else {

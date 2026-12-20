@@ -1794,6 +1794,7 @@ body:is([data-placement="top"],[data-placement="bottom"]) #pins .split-pane-mark
 
 #bookmark-bar { display:flex; flex:0 0 26px; gap:4px; align-items:center; overflow:auto; scrollbar-width:none }
 #bookmark-bar button { font-size:12px; max-width:165px; flex:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:4px 9px; background:transparent }
+#bookmark-bar button { unicode-bidi:plaintext; }
 #bookmark-bar button:hover { background:var(--accent-soft) }
 body[data-placement=bottom] #bookmark-bar { order:-1 }
 #library[data-page=true] {
@@ -3406,6 +3407,7 @@ function bar(labels) {
     strip.append(b);
   });
   strip.hidden=!labels.length;
+  strip.scrollLeft=0;
 }
 function managerBounds(areas) {
   ['chrome','library'].forEach((key,i)=>{
@@ -3468,7 +3470,8 @@ function managerState(value){
         const option=make('option','',name==='*'?'Все закладки':name||'Другие закладки');
         option.value=name; select.append(option);
       }
-      if(entries.includes(old) && select.dataset.ready)select.value=old;
+      if (select.dataset.ready && entries.includes(old)) select.value = old;
+      else select.value = entries[0];
       select.dataset.ready='1';
     }
   }
@@ -3729,7 +3732,10 @@ function closeLibrary(restoreFocus = true, notify = true) {
     el('chrome').removeAttribute('style');el('library').removeAttribute('style');
     el('link-editor').hidden=true;
     el('link-title').value=el('link-url').value=el('library-search').value='';
-    el('folder-filter').replaceChildren();el('link-folder').replaceChildren();
+    for (const key of ['folder-filter','link-folder']) {
+      el(key).replaceChildren();
+      delete el(key).dataset.ready;
+    }
   }
   resetBookmarkImport();
   libraryVisible = false;

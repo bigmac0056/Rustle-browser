@@ -2400,3 +2400,24 @@ test('update controls only send fixed operations, never links or paths',()=>{
   click('release-apply');click('release-check');
   assert.equal(messages.length,n);
 });
+
+test('bookmark manager reopens on all folders and a space change clears old bar buttons',()=>{
+  const {ui,by,last}=setup();
+  ui.tabs(snapshot('1',[{id:'1',title:'A'}],{managerEnabled:true}));
+  const books={...state('bookmarks',[{...row('1-1','Project'),folder:'Work'}]),managed:true,folders:['Work']};
+  ui.library(books);
+  by('folder-filter').value='';
+  ui.library({...books,visible:false,rows:[]});
+  ui.library(books);
+  assert.equal(by('folder-filter').value,'*');
+  assert.equal(by('library-list').children.length,1);
+  ui.bar(['School']);
+  ui.bar(['Project','Docs']);
+  const strip=by('bookmark-bar');
+  assert.equal(strip.children.length,2);
+  strip.children[1].click();
+  assert.deepEqual(last(),{v:1,action:'barOpen',index:1});
+  ui.bar([]);
+  assert.equal(strip.hidden,true);
+  assert.equal(strip.children.length,0);
+});
