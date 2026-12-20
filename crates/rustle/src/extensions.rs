@@ -88,8 +88,8 @@ pub fn run(manager: bool, smoke: bool) {
         event_loop::{ControlFlow, EventLoop},
         window::WindowBuilder,
     };
-    use wry::WebViewExtMacOS;
     use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder, WebViewBuilderExtMacos};
+    use wry::{WebViewBuilderExtDarwin, WebViewExtMacOS};
     type Tab = ProtocolObject<dyn WKWebExtensionTab>;
     type Window = ProtocolObject<dyn WKWebExtensionWindow>;
     type OpenResult = dyn Fn(*mut Window, *mut NSError);
@@ -295,6 +295,8 @@ pub fn run(manager: bool, smoke: bool) {
         false,
         None,
     );
+    let show_prompt = MenuItem::with_id("prompt", "Показать запрос ключа", false, None);
+    let cancel_prompt = MenuItem::with_id("cancel-prompt", "Отменить запрос ключа", false, None);
     let close = MenuItem::with_id("close", "Выключить и закрыть", true, None);
     if manager {
         menu.append(
@@ -314,10 +316,20 @@ pub fn run(manager: bool, smoke: bool) {
             .unwrap(),
         )
         .unwrap();
-        menu.append(&Submenu::with_items("Расширения", true, &[&open, &google, &close]).unwrap())
-            .unwrap();
+        menu.append(
+            &Submenu::with_items(
+                "Расширения",
+                true,
+                &[&open, &google, &show_prompt, &cancel_prompt, &close],
+            )
+            .unwrap(),
+        )
+        .unwrap();
         menu.init_for_nsapp();
     }
+    let blocked = Rc::new(Cell::new(false));
+    let mut prompt_failed = Rc::new(Cell::new(false));
+    let mut prompt_started = None;
     let granted = Rc::new(Cell::new(false));
     let mut opened = false;
     let mut vault: Option<(wry::WebView, tao::window::Window)> = None;
@@ -508,6 +520,7 @@ pub fn run(manager: bool, smoke: bool) {
                 config.setWebExtensionController(Some(&ctl));
                 let allowed = address.clone();
                 let gate = granted.clone();
+                let denied = blocked.clone();
                 let builder = WebViewBuilder::new();
                 let view = if manager {
                     builder.with_html(include_str!("../assets/extensions.html"))
@@ -517,7 +530,11 @@ pub fn run(manager: bool, smoke: bool) {
                 .with_webview_configuration(config)
                 .with_navigation_handler(move |url| {
                     if manager {
-                        url == "about:blank" || (gate.get() && google_login(&url))
+                        let allow = url == "about:blank" || (gate.get() && google_login(&url));
+                        if gate.get() && !allow {
+                            denied.set(true);
+                        }
+                        allow
                     } else {
                         url == allowed
                     }
@@ -548,14 +565,19 @@ pub fn run(manager: bool, smoke: bool) {
             if manager {
                 if confirmation
                     .as_ref()
-                    .is_some_and(|(_, _, tab)| tab.ivars().closing.get())
+                    .is_some_and(|(_, _, tab)| tab.ivars().closing.get() || prompt_failed.get())
                     && let Some((win, _prompt, tab)) = confirmation.take()
                 {
+                    show_prompt.set_enabled(false);
+                    cancel_prompt.set_enabled(false);
+                    prompt_started = None;
                     unsafe {
                         win.set_visible(false);
                         window.set_focus();
                         let _ = view.focus();
-                        window.set_title(if window.is_focused() {
+                        window.set_title(if prompt_failed.get() {
+                            "Rustle — Сбой окна Bitwarden · Перезапустите менеджер"
+                        } else if window.is_focused() {
                             "Rustle — accounts.google.com · Фокус возвращён"
                         } else {
                             "Rustle — accounts.google.com · Окно без фокуса"
@@ -564,6 +586,15 @@ pub fn run(manager: bool, smoke: bool) {
                         ctl.didCloseWindow(Window::from_ref(&*tab));
                         ctl.didFocusWindow(Some(Window::from_ref(&**_tab)));
                     }
+                }
+                if let Some(started) = prompt_started
+                    && Instant::now().duration_since(started) >= Duration::from_secs(15)
+                {
+                    prompt_started = None;
+                    window.set_title("Rustle — Расширения → Показать запрос ключа");
+                }
+                if confirmation.is_none() && blocked.replace(false) {
+                    window.set_title("Rustle — Переход за пределы accounts.google.com заблокирован");
                 }
                 let request = _tab.ivars().pending.take();
                 if let Some((url, done)) = request {
@@ -578,9 +609,12 @@ pub fn run(manager: bool, smoke: bool) {
                             .with_inner_size(tao::dpi::LogicalSize::new(430., 610.))
                             .build(target)
                             .ok()?;
+                        prompt_failed = Rc::new(Cell::new(false));
+                        let failed = prompt_failed.clone();
                         let allowed = url.clone();
                         let web = WebViewBuilder::new()
                             .with_webview_configuration(cfg)
+                            .with_on_web_content_process_terminate_handler(move || failed.set(true))
                             .with_url(&url)
                             .with_navigation_handler(move |u| u == allowed)
                             .with_permission_handler(|_| PermissionResponse::Deny)
@@ -592,7 +626,13 @@ pub fn run(manager: bool, smoke: bool) {
                         let tab: Retained<RustleLabTab> = unsafe { msg_send![super(obj), init] };
                         Some((win, web, tab))
                     })();
-                    if let Some((_, _, tab)) = &child {
+                    if let Some((win, web, tab)) = &child {
+                        blocked.set(false);
+                        show_prompt.set_enabled(true);
+                        cancel_prompt.set_enabled(true);
+                        prompt_started = Some(Instant::now());
+                        win.set_focus();
+                        let _ = web.focus();
                         let w = Window::from_ref(&**tab);
                         unsafe {
                             ctl.didOpenWindow(w);
@@ -622,6 +662,19 @@ pub fn run(manager: bool, smoke: bool) {
                 }
                 let cmd = MenuEvent::receiver().try_recv().ok().map(|e| e.id.0);
                 match cmd.as_deref() {
+                    Some("prompt") => {
+                        if let Some((win, web, _)) = &confirmation {
+                            win.set_minimized(false);
+                            win.set_visible(true);
+                            win.set_focus();
+                            let _ = web.focus();
+                        }
+                    }
+                    Some("cancel-prompt") => {
+                        if let Some((_, _, tab)) = &confirmation {
+                            tab.ivars().closing.set(true);
+                        }
+                    }
                     Some("close") => {
                         *flow = ControlFlow::Exit;
                         return;
@@ -657,7 +710,7 @@ pub fn run(manager: bool, smoke: bool) {
                             let page=format!("{base}popup/index.html?uilocation=popout");
                             let cfg=unsafe{ctx.webViewConfiguration()}?;
                             let win=WindowBuilder::new()
-                                .with_title("Rustle — Bitwarden · Тест 2")
+                                .with_title("Rustle — Bitwarden · Тест 3")
                                 .with_inner_size(tao::dpi::LogicalSize::new(460.,680.))
                                 .with_min_inner_size(tao::dpi::LogicalSize::new(380.,530.))
                                 .build(target).ok()?;
