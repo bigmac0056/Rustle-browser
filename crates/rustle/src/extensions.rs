@@ -295,6 +295,7 @@ pub fn run(manager: bool, smoke: bool) {
         false,
         None,
     );
+    let account = MenuItem::with_id("account", "Открыть мой аккаунт Google", false, None);
     let google = MenuItem::with_id(
         "google",
         "Разрешить на accounts.google.com и открыть",
@@ -330,6 +331,7 @@ pub fn run(manager: bool, smoke: bool) {
                     &open,
                     &refresh,
                     &google,
+                    &account,
                     &show_prompt,
                     &cancel_prompt,
                     &close,
@@ -340,6 +342,7 @@ pub fn run(manager: bool, smoke: bool) {
         .unwrap();
         menu.init_for_nsapp();
     }
+    let loaded_host = Rc::new(Cell::new(None));
     let blocked = Rc::new(Cell::new(false));
     let mut prompt_failed = Rc::new(Cell::new(false));
     let mut prompt_started = None;
@@ -510,7 +513,8 @@ pub fn run(manager: bool, smoke: bool) {
                     );
                 } else if smoke {
                     for url in [
-                        "https://accounts.google.com/",
+                        LOGIN_ORIGIN,
+                        ACCOUNT_ORIGIN,
                         "http://localhost/",
                         "https://example.invalid/",
                     ] {
@@ -535,6 +539,7 @@ pub fn run(manager: bool, smoke: bool) {
                 let allowed = address.clone();
                 let gate = granted.clone();
                 let denied = blocked.clone();
+                let current = loaded_host.clone();
                 let builder = WebViewBuilder::new();
                 let view = if manager {
                     builder.with_html(include_str!("../assets/extensions.html"))
@@ -542,9 +547,14 @@ pub fn run(manager: bool, smoke: bool) {
                     builder.with_url(&address)
                 }
                 .with_webview_configuration(config)
+                .with_on_page_load_handler(move |event, url| {
+                    if manager && matches!(event, wry::PageLoadEvent::Finished) {
+                        current.set(google_host(&url));
+                    }
+                })
                 .with_navigation_handler(move |url| {
                     if manager {
-                        let allow = url == "about:blank" || (gate.get() && google_login(&url));
+                        let allow = manager_navigation(&url, gate.get());
                         if gate.get() && !allow {
                             denied.set(true);
                         }
@@ -607,8 +617,13 @@ pub fn run(manager: bool, smoke: bool) {
                     prompt_started = None;
                     window.set_title("Rustle — Расширения → Показать запрос ключа");
                 }
+                if let Some(host) = loaded_host.take()
+                    && confirmation.is_none()
+                {
+                    window.set_title(&format!("Rustle — {host}"));
+                }
                 if confirmation.is_none() && blocked.replace(false) {
-                    window.set_title("Rustle — Переход за пределы accounts.google.com заблокирован");
+                    window.set_title("Rustle — Переход заблокирован · Расширения → Открыть мой аккаунт Google");
                 }
                 let request = _tab.ivars().pending.take();
                 if let Some((url, done)) = request {
@@ -699,15 +714,38 @@ pub fn run(manager: bool, smoke: bool) {
                         *flow = ControlFlow::Exit;
                         return;
                     }
-                    Some("google") if reloaded && !smoke => {
-                        let target = "https://accounts.google.com/";
+                    Some("account") if granted.get() && !smoke && confirmation.is_none() => {
+                        window.set_minimized(false);
+                        window.set_focus();
+                        if view.load_url(ACCOUNT_ORIGIN).is_err() {
+                            window.set_title("Rustle — Не удалось открыть myaccount.google.com");
+                        }
+                    }
+                    Some("google") if reloaded && !smoke && !granted.get() => {
+                        let target = LOGIN_ORIGIN;
+                        // Navigation and extension host permissions are intentionally distinct.
+                        let login = NSURL::URLWithString(&NSString::from_str(target)).unwrap();
+                        let destination = NSURL::URLWithString(&NSString::from_str(ACCOUNT_ORIGIN)).unwrap();
                         unsafe {
                             ctx.setPermissionStatus_forURL(
-                                WKWebExtensionContextPermissionStatus::GrantedExplicitly,
-                                &NSURL::URLWithString(&NSString::from_str(target)).unwrap(),
+                                WKWebExtensionContextPermissionStatus::DeniedExplicitly,
+                                &destination,
                             );
+                            ctx.setPermissionStatus_forURL(
+                                WKWebExtensionContextPermissionStatus::GrantedExplicitly,
+                                &login,
+                            );
+                            if !ctx.hasAccessToURL(&login) || ctx.hasAccessToURL(&destination) {
+                                ctx.setPermissionStatus_forURL(
+                                    WKWebExtensionContextPermissionStatus::DeniedExplicitly,
+                                    &login,
+                                );
+                                window.set_title("Rustle — Не удалось ограничить доступ Bitwarden");
+                                return;
+                            }
                         }
                         granted.set(true);
+                        account.set_enabled(true);
                         google.set_enabled(false);
                         vault=None;
                         refresh.set_enabled(false);
@@ -731,7 +769,7 @@ pub fn run(manager: bool, smoke: bool) {
                             let page=format!("{base}popup/index.html?uilocation=popout");
                             let cfg=unsafe{ctx.webViewConfiguration()}?;
                             let win=WindowBuilder::new()
-                                .with_title("Rustle — Bitwarden · Тест 4")
+                                .with_title("Rustle — Bitwarden · Тест 5")
                                 .with_inner_size(tao::dpi::LogicalSize::new(460.,680.))
                                 .with_min_inner_size(tao::dpi::LogicalSize::new(380.,530.))
                                 .build(target).ok()?;
@@ -867,25 +905,53 @@ pub fn run(manager: bool, smoke: bool) {
     });
 }
 
-fn google_login(input: &str) -> bool {
-    url::Url::parse(input).is_ok_and(|u| {
-        u.scheme() == "https"
-            && u.host_str() == Some("accounts.google.com")
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.port().is_none()
-    })
+const LOGIN_ORIGIN: &str = "https://accounts.google.com/";
+const ACCOUNT_ORIGIN: &str = "https://myaccount.google.com/";
+
+fn google_host(input: &str) -> Option<&'static str> {
+    let u = url::Url::parse(input).ok()?;
+    if u.scheme() != "https"
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.port().is_some()
+    {
+        return None;
+    }
+    match u.host_str()? {
+        "accounts.google.com" => Some("accounts.google.com"),
+        "myaccount.google.com" => Some("myaccount.google.com"),
+        _ => None,
+    }
 }
+
+fn manager_navigation(input: &str, granted: bool) -> bool {
+    input == "about:blank" || (granted && google_host(input).is_some())
+}
+
 #[test]
 fn login_scope() {
-    assert!(google_login("https://accounts.google.com/signin"));
+    assert!(manager_navigation("about:blank", false));
+    for target in [
+        LOGIN_ORIGIN,
+        ACCOUNT_ORIGIN,
+        "https://accounts.google.com/signin",
+        "https://myaccount.google.com/u/0/?test=1",
+    ] {
+        assert!(!manager_navigation(target, false));
+        assert!(manager_navigation(target, true));
+    }
     for bad in [
         "https://accounts.google.com.invalid",
+        "https://myaccount.google.com.invalid",
+        "https://www.google.com/",
         "http://accounts.google.com/",
+        "http://myaccount.google.com/",
         "https://accounts.google.com:1234/",
+        "https://myaccount.google.com:1234/",
         "https://accounts.google.com@evil.invalid/",
+        "https://evil.invalid@myaccount.google.com/",
     ] {
-        assert!(!google_login(bad));
+        assert!(!manager_navigation(bad, true));
     }
 }
 
