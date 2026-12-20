@@ -87,8 +87,20 @@ fi
 /usr/bin/codesign --verify --strict --verbose=2 "$app"
 
 image="$work/$name"
-/usr/bin/hdiutil create -srcfolder "$volume" -fs HFS+ -volname "Rustle $version" \
-  -format UDZO -imagekey zlib-level=9 "$image" </dev/null
+# macOS runners occasionally report a busy volume while creating a DMG.
+for attempt in 1 2 3; do
+  candidate="$work/attempt-$attempt.dmg"
+  if /usr/bin/hdiutil create -srcfolder "$volume" -fs HFS+ -volname "Rustle $version" \
+      -format UDZO -imagekey zlib-level=9 "$candidate" </dev/null 2>"$work/create.err"; then
+    /bin/mv "$candidate" "$image"
+    break
+  fi
+  cat "$work/create.err" >&2
+  if [[ "$attempt" == 3 ]] || ! grep -q 'Resource busy' "$work/create.err"; then
+    fail 'could not create DMG'
+  fi
+  sleep "$((attempt * 3))"
+done
 /usr/bin/hdiutil verify "$image" </dev/null
 /usr/bin/hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$image" </dev/null
 attached=1
