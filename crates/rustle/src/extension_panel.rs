@@ -66,7 +66,81 @@ fn detach(ctl: &WKWebExtensionController, tab: Host) {
         }
     }
 }
+// Only the verified vault popup gets this check. Never inspect a site,
+// a local extension, or a passkey confirmation window.
+struct VaultLoad {
+    started: Instant,
+    retried: bool,
+    result: Option<Shared<AtomicU8>>,
+}
+
+impl VaultLoad {
+    fn stalled(&mut self, web: &wry::WebView) -> bool {
+        // Decide and reload in one JS turn so a newly rendered form cannot
+        // appear between the check and the reload. Return no vault content.
+        const EMPTY: &str = r#"!document.querySelector('input, textarea, button, select, a[href], [contenteditable], [role="button"]') &&
+            (!document.body || !document.body.innerText.trim())"#;
+        let elapsed = self.started.elapsed();
+        if !self.retried && elapsed >= Duration::from_secs(6) {
+            self.retried = true;
+            self.started = Instant::now();
+            let _ = web.evaluate_script(&format!(
+                "if (document.readyState === 'complete' && ({EMPTY})) {{ location.reload(); }}"
+            ));
+        } else if let Some(result) = &self.result {
+            return match result.load(MemoryOrder::Relaxed) {
+                0 => elapsed >= Duration::from_secs(5),
+                1 => false,
+                _ => true,
+            };
+        } else if self.retried && elapsed >= Duration::from_secs(9) {
+            let result = Shared::new(AtomicU8::new(0));
+            self.result = Some(result.clone());
+            self.started = Instant::now();
+            let _ = web.evaluate_script_with_callback(&format!("!!({EMPTY})"), move |value| {
+                result.store(if value == "false" { 1 } else { 2 }, MemoryOrder::Relaxed);
+            });
+        }
+        false
+    }
+}
+
+const BITWARDEN_APP: &str = "/Applications/Bitwarden.app";
+
+pub fn open_bitwarden_desktop() {
+    if !Path::new(BITWARDEN_APP).is_dir() {
+        return warn("Установите Bitwarden в папку «Программы» или откройте расширение через меню 🧩.");
+    }
+    if !std::process::Command::new("/usr/bin/open")
+        .arg(BITWARDEN_APP)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        warn("Не удалось открыть приложение Bitwarden.");
+    }
+}
+
+fn vault_unavailable() {
+    let message = "Панель Bitwarden не загрузилась. Закройте её и попробуйте снова.";
+    if !Path::new(BITWARDEN_APP).is_dir() {
+        return warn(message);
+    }
+    let open = "Открыть приложение Bitwarden";
+    let choice = rfd::MessageDialog::new()
+        .set_title("Bitwarden в Rustle")
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            open.into(),
+            "Закрыть".into(),
+        ))
+        .show();
+    if choice == rfd::MessageDialogResult::Custom(open.into()) {
+        open_bitwarden_desktop();
+    }
+}
+
 struct Popup {
+    vault_load: Option<VaultLoad>,
     pop: Retained<NSPopover>,
     web: wry::WebView,
     prompt: Option<(Host, String)>,
@@ -85,7 +159,6 @@ fn popup(
     let page = url.split('#').next()?.to_owned();
     let web = WebViewBuilder::new()
         .with_webview_configuration(unsafe { ctx.webViewConfiguration() }?)
-        .with_url(url)
         .with_navigation_handler(move |u| u.split('#').next() == Some(&page))
         .with_permission_handler(|_| PermissionResponse::Deny)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -97,14 +170,19 @@ fn popup(
         .inner_size()
         .to_logical::<f64>(win.scale_factor())
         .height;
-    let pop = present(
-        win,
-        at,
-        &wk,
-        NSSize::new(392., (h - 110.).clamp(320., 570.)),
-    )?;
+    // Wry creates fixed-size child views. This one now belongs to AppKit.
+    use objc2_app_kit::NSAutoresizingMaskOptions as Mask;
+    let size = NSSize::new(392., (h - 110.).clamp(320., 570.));
+    wk.setFrameSize(size);
+    wk.setAutoresizingMask(Mask::ViewWidthSizable | Mask::ViewHeightSizable);
+    let pop = present(win, at, &wk, size)?;
+    if web.load_url(&url).is_err() {
+        pop.close();
+        return None;
+    }
     let _ = web.focus();
     Some(Popup {
+        vault_load: None,
         pop,
         web,
         prompt: None,
@@ -271,6 +349,7 @@ struct Session {
     local: Option<Local>,
     pending: Option<Pending>,
     startup: Option<(Instant, Rc<Cell<Option<bool>>>)>,
+    vault_wake: Option<(Instant, Rc<Cell<Option<bool>>>)>,
     access: Access,
     restoring: bool,
 }
@@ -601,6 +680,7 @@ impl Panels {
         v
     }
     fn close(&self, s: &mut Session) {
+        s.vault_wake = None;
         if let Some(mut p) = s.panel.take()
             && let Some((tab, _)) = p.prompt.take()
         {
@@ -735,9 +815,20 @@ impl Panels {
                 s.access = Access::default();
                 s.bw = None;
             }
-            Command::Vault | Command::Local => {
-                self.show(&mut s, win, matches!(cmd, Command::Local))
-            }
+            Command::Vault => self.wake_vault(&mut s),
+            Command::Local => self.show(&mut s, win, true),
+        }
+    }
+    fn wake_vault(&self, s: &mut Session) {
+        let Some(ctx) = &s.bw else { return };
+        // The MV3 worker can suspend after initial installation. Keep its
+        // completion scoped to this request, independently of profile startup.
+        let ready = Rc::new(Cell::new(None));
+        s.vault_wake = Some((Instant::now(), ready.clone()));
+        unsafe {
+            ctx.loadBackgroundContentWithCompletionHandler(&RcBlock::new(
+                move |err: *mut NSError| ready.set(Some(err.is_null())),
+            ));
         }
     }
     fn show(&self, s: &mut Session, win: &BrowserWindow, local: bool) {
@@ -750,6 +841,15 @@ impl Panels {
         };
         if let Some(base) = unsafe { ctx.baseURL() }.absoluteString() {
             s.panel = popup(win, s.at, ctx, format!("{base}{page}"));
+            if !local
+                && let Some(panel) = &mut s.panel
+            {
+                panel.vault_load = Some(VaultLoad {
+                    started: Instant::now(),
+                    retried: false,
+                    result: None,
+                });
+            }
         }
         if s.panel.is_none() {
             warn("Не удалось открыть панель расширения.")
@@ -843,6 +943,14 @@ impl Panels {
         }) {
             self.close(&mut s);
         }
+        if let Some(panel) = &mut s.panel
+            && let Some(load) = &mut panel.vault_load
+            && load.stalled(&panel.web)
+        {
+            panel.vault_load = None;
+            drop(s);
+            return vault_unavailable();
+        }
         if let Some((start, probe)) = &s.probe {
             let result = probe.load(MemoryOrder::Relaxed);
             if result != 0 || start.elapsed() > Duration::from_secs(3) {
@@ -906,6 +1014,20 @@ impl Panels {
                 }
             }
         }
+        if let Some((start, ready)) = &s.vault_wake {
+            if !win.is_focused() || s.panel.is_some() {
+                s.vault_wake = None;
+            } else if let Some(ok) = ready.get().or_else(|| {
+                (start.elapsed() >= Duration::from_secs(8)).then_some(false)
+            }) {
+                s.vault_wake = None;
+                if !ok {
+                    drop(s);
+                    return vault_unavailable();
+                }
+                show = Some(false);
+            }
+        }
         if let Some(local) = show {
             self.show(&mut s, win, local);
         }
@@ -951,6 +1073,9 @@ fn puzzle_bounds() {
     assert_eq!(anchor(&item, 160., 80.), Some((116., 60.)));
     assert_eq!(anchor(&item, 110., 80.), None);
     let mut bad = item;
+    bad["action"]=json!("openBitwarden");
+    assert_eq!(anchor(&bad,160.,80.),Some((116.,60.)));
+    assert_eq!(anchor(&bad,160.,50.),None);
     bad["path"] = json!("/tmp");
     assert_eq!(anchor(&bad, 160., 80.), None);
 }

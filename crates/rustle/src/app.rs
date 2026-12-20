@@ -2817,7 +2817,9 @@ impl App {
             "back" => self.native(Action::Back)?,
             "forward" => self.native(Action::Forward)?,
             #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
-            "openExtensions" if self.window.is_focused() && !self.in_private() => {
+            "openExtensions" | "openBitwarden"
+                if self.window.is_focused() && !self.in_private() =>
+            {
                 if !objc2::available!(macos = 15.4) {
                     rfd::MessageDialog::new()
                         .set_description("Для расширений нужна macOS 15.4 или новее")
@@ -2825,12 +2827,14 @@ impl App {
                     return Ok(());
                 }
                 let r = self.layout().shell;
-                if let Some((x, y)) = crate::extensions::anchor(&obj, r.width, r.height)
-                    && let Some(panels) =
+                if let Some((x, y)) = crate::extensions::anchor(&obj, r.width, r.height) {
+                    if action == "openBitwarden" {
+                        crate::extensions::open_bitwarden_desktop();
+                    } else if let Some(panels) =
                         self.profile.normal_webstore.get().and_then(|st| st.1.get())
-                {
-                    let (x, y) = (x + r.x, y + r.y);
-                    panels.open_menu(&self.window, &self.content().web, (x, y));
+                    {
+                        panels.open_menu(&self.window, &self.content().web, (x + r.x, y + r.y));
+                    }
                 }
             }
             #[cfg(any(target_os = "windows", target_os = "linux"))]

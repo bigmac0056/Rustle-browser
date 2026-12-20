@@ -39,6 +39,10 @@ fn shell_html() -> String {
     {
         html = html.replacen(r#"id="extensions" hidden"#, r#"id="extensions""#, 1);
     }
+    #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
+    if objc2::available!(macos = 15.4) {
+        html = html.replacen(r#"id="vault-key" hidden"#, r#"id="vault-key""#, 1);
+    }
     #[cfg(target_os = "windows")]
     {
         html = html.replacen(
@@ -1526,6 +1530,11 @@ mod tests {
                 all(target_os = "macos", feature = "macos-bitwarden")
             ))
         );
+        #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
+        let vault = objc2::available!(macos = 15.4);
+        #[cfg(not(all(target_os = "macos", feature = "macos-bitwarden")))]
+        let vault = false;
+        assert_eq!(shell_html().contains(r#"id="vault-key" hidden"#), !vault);
         assert!(!shell_html().contains("@@"));
         assert!(!shell_html().contains(include_str!("../assets/glass-shell.css")));
         assert!(!include_str!("../assets/ai.html").contains(include_str!("../assets/day-ai.css")));

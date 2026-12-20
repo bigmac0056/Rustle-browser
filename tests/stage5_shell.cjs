@@ -165,6 +165,12 @@ test('private creation, row badges, disabled ordinary actions and clearing libra
   const {ui,by,click,last,messages}=setup();
   const tabs=[{id:'1',title:'Normal'},{id:'2',title:'Isolated',private:true}];
   ui.tabs(snapshot('1',tabs,{privateAvailable:true}));
+  by('vault-key').hidden=true;
+  const count=messages.length;
+  click('vault-key'); assert.equal(messages.length,count);
+  by('vault-key').hidden=false;
+  by('vault-key').getBoundingClientRect=()=>({left:60,width:32,bottom:60});
+  click('vault-key'); assert.deepEqual(last(),{v:1,action:'openBitwarden',x:76,y:60});
   by('extensions').hidden=false;
   by('extensions').getBoundingClientRect=()=>({left:100,width:32,bottom:60});
   click('extensions'); assert.deepEqual(last(),{v:1,action:'openExtensions',x:116,y:60});
@@ -178,7 +184,7 @@ test('private creation, row badges, disabled ordinary actions and clearing libra
   ui.tabs(snapshot('2',tabs,{activePrivate:true}));
   assert.equal(by('library').hidden,true); assert.equal(by('private-state').hidden,false);
   assert.equal(by('library-list').children.length,0); assert.equal(by('site').hidden,true);
-  for(const id of ['library-open','ai-open','downloads','extensions','bookmark-add','shield','reopenTab']) {
+  for(const id of ['library-open','ai-open','downloads','extensions','vault-key','bookmark-add','shield','reopenTab']) {
     assert.equal(by(id).disabled,true,id); click(id);
   }
   assert.equal(messages.length,before);
