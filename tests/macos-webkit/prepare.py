@@ -10,7 +10,7 @@ digest = '598be98b9bcefe08f8b6f717608b6c3351f177edcaa0a013d4fc5aeb17103ef2'
 parser = argparse.ArgumentParser()
 parser.add_argument('--manager', action='store_true')
 manager = parser.parse_args().manager
-dest = base / ('manager' if manager else 'compat')
+dest = base / ('manager-v2' if manager else 'compat')
 with archive.open('rb') as src:
     if hashlib.file_digest(src, 'sha256').hexdigest() != digest:
         raise SystemExit('Unexpected Bitwarden archive')
@@ -30,6 +30,13 @@ for world, expected in [(b'ISOLATED', 2), (b'MAIN', 1)]:
 worker.write_bytes(code)
 
 if manager:
+    # WebKit exposes DOM windows via getViews even in the MV3 worker.
+    # Reading their location on its timer crashes WebContent. Use Bitwarden's
+    # existing no-getViews fallback in the worker only, as on Chromium MV3.
+    views = b'void 0===chrome.extension.getViews?[]:chrome.extension.getViews(e)'
+    if code.count(views) != 1:
+        raise SystemExit('Unexpected worker view lookup')
+    code = code.replace(views, b'[]')
     # In this WebKit build, starting SignalR in an MV3 worker blocks the
     # extension process in WorkerThreadableWebSocketChannel. Leave manual
     # sync enabled. This observable never reports a connection or a message.

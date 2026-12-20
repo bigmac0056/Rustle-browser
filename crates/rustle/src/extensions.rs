@@ -40,7 +40,7 @@ fn verified(root: &Path) -> bool {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>()
-        == "f4139899a5cdaf2eb191d3125580ced112f1a8019ea9d8d2a9f6ee1a21e024ce"
+        == "ff6f8caf2f40cb972bc6d7676e39ae1ba25a794b3cb9a0884aaf5e09475dfff3"
 }
 
 pub fn launch() {
@@ -97,15 +97,15 @@ pub fn run(manager: bool, smoke: bool) {
         web: Retained<WKWebView>,
         pending: RefCell<Option<(String, block2::RcBlock<OpenResult>)>>,
         closing: Cell<bool>,
-        child: bool,
+        parent: Option<Retained<WKWebView>>,
     }
     impl State {
-        fn new(web: Retained<WKWebView>, child: bool) -> Self {
+        fn new(web: Retained<WKWebView>, parent: Option<Retained<WKWebView>>) -> Self {
             Self {
                 web,
                 pending: RefCell::new(None),
                 closing: Cell::new(false),
-                child,
+                parent,
             }
         }
     }
@@ -199,7 +199,16 @@ pub fn run(manager: bool, smoke: bool) {
                 _: &WKWebExtensionContext,
                 done: &block2::DynBlock<dyn Fn(*mut NSError)>,
             ) {
-                if self.ivars().child {
+                if let Some(parent) = &self.ivars().parent {
+                    // The extension can resolve WebAuthn as soon as we call done.
+                    // Restore the requesting view before that callback, not on the next tick.
+                    if let Some(w) = self.ivars().web.window() {
+                        w.orderOut(None);
+                    }
+                    if let Some(w) = parent.window() {
+                        w.makeKeyAndOrderFront(None);
+                        w.makeFirstResponder(Some(parent));
+                    }
                     self.ivars().closing.set(true);
                 }
                 done.call((std::ptr::null_mut(),));
@@ -246,7 +255,7 @@ pub fn run(manager: bool, smoke: bool) {
     };
     let address = format!("http://localhost:{port}/");
     let path = root.join(if manager {
-        ".stage1-local/ext-qa/manager"
+        ".stage1-local/ext-qa/manager-v2"
     } else if bit {
         ".stage1-local/ext-qa/compat"
     } else {
@@ -518,7 +527,7 @@ pub fn run(manager: bool, smoke: bool) {
                 .build(&window)
                 .unwrap();
                 let obj = RustleLabTab::alloc(mtm)
-                    .set_ivars(State::new(view.webview().into_super(), false));
+                    .set_ivars(State::new(view.webview().into_super(), None));
                 let tab: Retained<RustleLabTab> = msg_send![super(obj), init];
                 if manager {
                     ctl.setDelegate(Some(ProtocolObject::from_ref(&*tab)));
@@ -540,9 +549,17 @@ pub fn run(manager: bool, smoke: bool) {
                 if confirmation
                     .as_ref()
                     .is_some_and(|(_, _, tab)| tab.ivars().closing.get())
-                    && let Some((_win, _web, tab)) = confirmation.take()
+                    && let Some((win, _prompt, tab)) = confirmation.take()
                 {
                     unsafe {
+                        win.set_visible(false);
+                        window.set_focus();
+                        let _ = view.focus();
+                        window.set_title(if window.is_focused() {
+                            "Rustle — accounts.google.com · Фокус возвращён"
+                        } else {
+                            "Rustle — accounts.google.com · Окно без фокуса"
+                        });
                         ctl.didCloseTab_windowIsClosing(Tab::from_ref(&*tab), true);
                         ctl.didCloseWindow(Window::from_ref(&*tab));
                         ctl.didFocusWindow(Some(Window::from_ref(&**_tab)));
@@ -571,7 +588,7 @@ pub fn run(manager: bool, smoke: bool) {
                             .build(&win)
                             .ok()?;
                         let obj = RustleLabTab::alloc(mtm)
-                            .set_ivars(State::new(web.webview().into_super(), true));
+                            .set_ivars(State::new(web.webview().into_super(), Some(_tab.ivars().web.clone())));
                         let tab: Retained<RustleLabTab> = unsafe { msg_send![super(obj), init] };
                         Some((win, web, tab))
                     })();
@@ -583,6 +600,7 @@ pub fn run(manager: bool, smoke: bool) {
                             ctl.didFocusWindow(Some(w));
                         }
                         done.call((std::ptr::from_ref(w).cast_mut(), std::ptr::null_mut()));
+                        window.set_title("Rustle — accounts.google.com · Открыт запрос Bitwarden");
                         confirmation = child;
                     } else {
                         done.call((std::ptr::null_mut(), std::ptr::null_mut()));
@@ -639,7 +657,7 @@ pub fn run(manager: bool, smoke: bool) {
                             let page=format!("{base}popup/index.html?uilocation=popout");
                             let cfg=unsafe{ctx.webViewConfiguration()}?;
                             let win=WindowBuilder::new()
-                                .with_title("Rustle — Bitwarden")
+                                .with_title("Rustle — Bitwarden · Тест 2")
                                 .with_inner_size(tao::dpi::LogicalSize::new(460.,680.))
                                 .with_min_inner_size(tao::dpi::LogicalSize::new(380.,530.))
                                 .build(target).ok()?;
