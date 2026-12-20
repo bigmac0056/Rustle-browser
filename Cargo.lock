@@ -2277,7 +2277,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "wry",
 ]
 
