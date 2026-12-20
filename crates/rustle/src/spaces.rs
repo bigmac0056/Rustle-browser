@@ -341,7 +341,7 @@ impl App {
         // hidden. Only after the transaction commits is any view made active.
         let commit = (|| {
             if new_active {
-                self.load(self.active)?;
+                self.load(self.active, true)?;
             }
             self.dirty = true;
             self.save()

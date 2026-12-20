@@ -23,7 +23,7 @@ Intel Mac, Windows ARM64 и Linux в этот выпуск не входят. П
 установки на запись. Rustle получает пользовательский путь у системы:
 `~/Library/Application Support/Rustle/` на [macOS](https://developer.apple.com/documentation/foundation/url/applicationsupportdirectory)
 и `%LOCALAPPDATA%\Rustle\` на [Windows](https://learn.microsoft.com/en-us/windows/win32/shell/known-folders).
-В нём хранятся SQLite, настройки, кэш адблока и `downloads/`. Переносимый EXE
+В нём хранятся SQLite, настройки и кэш адблока. Готовые загрузки на macOS сохраняются в системной папке «Загрузки», в Windows — в `downloads/` каталога данных. Переносимый EXE
 означает «без установки Rustle», а не «хранение профиля рядом с EXE».
 Старые каталоги разработки не мигрируют автоматически. API-ключи остаются
 в системном хранилище и не включаются в пакеты. DevTools есть в debug,

@@ -1,4 +1,4 @@
-//! Project-local destinations. Wry requires a path which does not already exist.
+//! Per-transfer staging. Wry requires a path which does not already exist.
 //! Atomically reserve a private directory rather than racing a filename check.
 use crate::tabs::ViewKey;
 use rustle_core::safe_download_name;
@@ -51,16 +51,77 @@ impl DownloadSummary {
 pub struct Downloads {
     entries: VecDeque<Entry>,
     serial: u64,
-    root: PathBuf,
+    directory: PathBuf,
+    flatten: bool,
 }
+// Link on the same volume to publish without overwriting even a racing
+// download or a dangling symlink. If linking fails, keep the staged file
+// and report its actual path in the menu.
+fn publish(path: &Path, dir: &Path) -> io::Result<PathBuf> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    for n in 0..100_000 {
+        let name = if n == 0 {
+            format!("{stem}{ext}")
+        } else {
+            format!("{stem} ({n}){ext}")
+        };
+        let dest = dir.join(name);
+        match fs::hard_link(path, &dest) {
+            Ok(()) => {
+                if fs::remove_file(path).is_ok()
+                    && let Some(folder) = path.parent()
+                {
+                    let _ = fs::remove_dir(folder);
+                }
+                return Ok(dest);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("no free download name"))
+}
+
 impl Downloads {
     pub fn new(root: PathBuf) -> Self {
         Self {
             entries: VecDeque::new(),
             serial: 0,
-            root,
+            directory: root.join("downloads"),
+            flatten: false,
         }
     }
+    #[cfg(target_os = "macos")]
+    pub fn with_flat_layout(mut self) -> Self {
+        self.flatten = true;
+        self
+    }
+
+    #[cfg(all(target_os = "macos", not(debug_assertions)))]
+    pub fn into_system_downloads(mut self) -> Self {
+        use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask};
+        let urls = NSFileManager::defaultManager().URLsForDirectory_inDomains(
+            NSSearchPathDirectory::DownloadsDirectory,
+            NSSearchPathDomainMask::UserDomainMask,
+        );
+        if let Some(path) = urls.firstObject().and_then(|url| url.path()) {
+            let dir = PathBuf::from(path.to_string());
+            if dir.is_absolute() && dir.parent().is_some() {
+                self.directory = dir;
+                return self.with_flat_layout();
+            }
+        }
+        self
+    }
+
     pub fn start(&mut self, key: ViewKey, url: &str, destination: &mut PathBuf) -> bool {
         if !super::backend::is_network(url) {
             return false;
@@ -72,14 +133,21 @@ impl Downloads {
                 return false;
             }
         }
-        let root = &self.root;
-        let name = safe_download_name(url);
+        let dir = &self.directory;
+        // WebKit may supply a better name than the last URL component.
+        // Never accept its directory or skip our filename sanitizer.
+        let name = destination
+            .file_name()
+            .filter(|_| self.flatten)
+            .and_then(|name| url::Url::from_file_path(Path::new("/").join(name)).ok())
+            .map(|file| safe_download_name(file.as_str()))
+            .unwrap_or_else(|| safe_download_name(url));
         let result = (|| -> io::Result<PathBuf> {
-            let dir = root.join("downloads");
-            crate::storage::check_directory(&dir, true)?;
+            crate::storage::check_directory(dir, true)?;
             for _ in 0..100_000 {
                 self.serial += 1;
-                let folder = dir.join(format!("item-{:06}", self.serial));
+                let prefix = if self.flatten { "Rustle" } else { "item" };
+                let folder = dir.join(format!("{prefix}-{:06}", self.serial));
                 match fs::create_dir(&folder) {
                     Ok(()) => return Ok(folder.join(&name)),
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -124,8 +192,20 @@ impl Downloads {
             }
         } else if let Some(e) = candidates.into_iter().next() {
             e.state = if success {
-                file_size(&e.path).map_or(State::Failed, State::Done)
+                file_size(&e.path).map_or(State::Failed, |size| {
+                    if self.flatten
+                        && let Ok(path) = publish(&e.path, &self.directory)
+                    {
+                        e.path = path;
+                    }
+                    State::Done(size)
+                })
             } else {
+                if self.flatten
+                    && let Some(folder) = e.path.parent()
+                {
+                    let _ = fs::remove_dir(folder);
+                }
                 State::Failed
             };
         }
@@ -205,6 +285,33 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn system_downloads_publish_only_completed_files_and_preserve_duplicates() {
+        let root = fixture_root();
+        let mut d = Downloads::new(root.clone());
+        d.flatten = true;
+        let key = ViewKey {
+            id: 1,
+            generation: 1,
+        };
+        let url = "https://example.test/download";
+        for n in 0..3 {
+            let mut path = root.join("ignored/report.pdf");
+            assert!(d.start(key, url, &mut path));
+            assert!(path.starts_with(&d.directory));
+            if n < 2 {
+                fs::write(&path, [n]).unwrap();
+            }
+            d.finish(key, url, None, n < 2);
+            assert!(!path.parent().unwrap().exists());
+        }
+        assert_eq!(fs::read(d.directory.join("report.pdf")).unwrap(), [0]);
+        assert_eq!(fs::read(d.directory.join("report (1).pdf")).unwrap(), [1]);
+        assert_eq!(d.menu_snapshot().0.done, 2);
+        assert_eq!(d.summary().failed, 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

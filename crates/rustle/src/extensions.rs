@@ -483,7 +483,6 @@ pub fn run(manager: bool, smoke: bool) {
                 if bit {
                     permissions.extend([
                         WKWebExtensionPermissionAlarms,
-                        WKWebExtensionPermissionTabs,
                         WKWebExtensionPermissionContextMenus,
                         WKWebExtensionPermissionWebNavigation,
                         WKWebExtensionPermissionWebRequest,
@@ -557,19 +556,12 @@ pub fn run(manager: bool, smoke: bool) {
                 .with_permission_handler(|_| PermissionResponse::Deny)
                 .build(&window)
                 .unwrap();
-                let obj = RustleLabTab::alloc(mtm)
-                    .set_ivars(State::new(view.webview().into_super(), None));
-                let tab: Retained<RustleLabTab> = msg_send![super(obj), init];
-                if manager {
-                    ctl.setDelegate(Some(ProtocolObject::from_ref(&*tab)));
-                }
-                ctl.didOpenWindow(Window::from_ref(&*tab));
-                ctl.didOpenTab(Tab::from_ref(&*tab));
-                if manager {
-                    ctl.didFocusWindow(Some(Window::from_ref(&*tab)));
-                }
+                let tab = attach(&ctl, &view, None);
                 if bit && !manager {
                     let action = ctx.actionForTab(Some(Tab::from_ref(&*tab))).unwrap();
+                    assert!(action.presentsPopup());
+                    let pop = action.popupPopover().expect("no native popover");
+                    position(&window, (460., 42.), pop).expect("present Bitwarden");
                     popup = Some(action.popupWebView().expect("no popup"));
                 }
                 host = Some((view, ctx, ctl, tab));

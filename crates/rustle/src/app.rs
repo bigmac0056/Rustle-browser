@@ -257,6 +257,8 @@ pub struct App {
     split_published: RefCell<Option<crate::split_view::LayoutState>>,
     poll_stamp: u64,
     #[cfg(target_os = "macos")]
+    budget: crate::memory_saver::Budget,
+    #[cfg(target_os = "macos")]
     browser_prompt: crate::default_browser::Prompt,
     pub shell_ready: bool,
     last_page: Option<PageUi>,
@@ -265,6 +267,8 @@ pub struct App {
     start_html: OnceCell<String>,
     start_check: Option<StartCheck>,
     opening_start: Option<OpeningStart>,
+    #[cfg(target_os = "macos")]
+    closing: Option<(Instant, ViewKey, ViewKey)>,
     wallpaper_job: Option<(ViewKey, &'static str, Skin)>,
     has_wallpaper: bool,
     dir: PathBuf,
@@ -622,10 +626,24 @@ impl App {
                 )))
             })
             .clone();
-        let downloads = Rc::new(RefCell::new(Downloads::new(crate::paths::download_base(
+        let downloads = Downloads::new(crate::paths::download_base(
             &dir,
             release_test || memory.is_some() || browser_profile.named(),
-        ))));
+        ));
+        #[cfg(all(target_os = "macos", not(debug_assertions)))]
+        let downloads = if normal && memory.is_none() {
+            downloads.into_system_downloads()
+        } else {
+            downloads
+        };
+        // Exercise macOS publication in smoke tests without touching ~/Downloads.
+        #[cfg(target_os = "macos")]
+        let downloads = if testing {
+            downloads.with_flat_layout()
+        } else {
+            downloads
+        };
+        let downloads = Rc::new(RefCell::new(downloads));
         let menu = NativeUi::install(&window, &proxy)?;
         #[cfg(target_os = "macos")]
         if config.placement != TabPlacement::Top {
@@ -755,6 +773,8 @@ impl App {
             split_published: Default::default(),
             poll_stamp: 0,
             #[cfg(target_os = "macos")]
+            budget: Default::default(),
+            #[cfg(target_os = "macos")]
             browser_prompt: crate::default_browser::Prompt::new(normal && memory.is_none()),
             shell_ready: false,
             last_page: None,
@@ -767,6 +787,8 @@ impl App {
             start_html: OnceCell::new(),
             start_check: None,
             opening_start: None,
+            #[cfg(target_os = "macos")]
+            closing: None,
             wallpaper_job: None,
             dir,
             dirty: true,
@@ -785,12 +807,12 @@ impl App {
             // Materialize every actual native view; only the first is shown
             // and focused, after all initially hidden children were created.
             for i in 0..app.tabs.len() {
-                app.load(app.tabs[i].id)?;
+                app.load(app.tabs[i].id, false)?;
             }
             app.resize()?;
             app.focus_content()?;
         } else {
-            app.load(active)?;
+            app.load(active, true)?;
             app.resize()?;
             // GTK children start unfocused. A restored tab never goes through
             // select(), so give it keyboard focus once its view is visible.
@@ -1011,6 +1033,12 @@ impl App {
                     .is_some_and(|o| o.target == self.tabs[self.current()].key()),
         );
         let behind = self.opening_start.and_then(|o| o.backdrop);
+        #[cfg(target_os = "macos")]
+        let behind = behind.or_else(|| {
+            self.closing
+                .filter(|(_, old, _)| self.tabs[self.current()].key() == *old)
+                .map(|(_, _, next)| next)
+        });
         let pair_ref = self.split.borrow();
         for t in &self.tabs {
             if let Some(v) = &t.view {
@@ -1034,7 +1062,31 @@ impl App {
                 if let Some(bounds) = target {
                     v.set_bounds(child_frame(bounds))?;
                     #[cfg(target_os = "macos")]
-                    v.prepare_start_frame(waiting, waiting && behind.is_none());
+                    v.prepare_start_frame(
+                        waiting
+                            || self.closing.is_some_and(|(_, old, next)| {
+                                old.id == self.active && next == t.key()
+                            }),
+                        waiting && behind.is_none(),
+                    );
+                }
+                // WebKit defers the native PiP return button until its source
+                // document is visible. Park only confirmed PiP beyond the window,
+                // keeping the original viewport and excluding all pointer hits.
+                #[cfg(target_os = "macos")]
+                if target.is_none()
+                    && t.pip_watch.visible
+                    && t.id != self.active
+                    && t.private == self.in_private()
+                    && self.tab_visible(t)
+                    && page.has_area()
+                {
+                    let mut parked = page;
+                    parked.x =
+                        self.window.inner_size().width as f64 / self.window.scale_factor() + 2.;
+                    v.set_bounds(parked)?;
+                    v.set_visible(true)?;
+                    continue;
                 }
                 v.set_visible(target.is_some())?;
             }
@@ -1828,7 +1880,9 @@ impl App {
         t.view = Some(view);
         Ok(true)
     }
-    fn load(&mut self, id: u64) -> AppResult<()> {
+    fn load(&mut self, id: u64, activating: bool) -> AppResult<()> {
+        #[cfg(not(all(target_os = "macos", feature = "macos-bitwarden")))]
+        let _ = activating;
         let i = self.idx(id).ok_or("Unknown tab")?;
         if self.tabs[i].view.is_some() {
             return Ok(());
@@ -1867,6 +1921,14 @@ impl App {
         t.blocker_applied = !self.memory
             && allow_platform_blocker(t.private)
             && apply_blocker(&self.blocker.borrow(), &self.config, &mut view);
+        #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
+        if activating
+            && !t.private
+            && !self.memory
+            && let Some(panels) = self.profile.normal_webstore.get().and_then(|st| st.1.get())
+        {
+            panels.activate(&self.window, &view.web, false);
+        }
         let starting_network = url.is_some();
         if let Some(url) = url {
             view.load_url(&url)?;
@@ -2045,7 +2107,7 @@ impl App {
             false
         };
         if !reused {
-            self.load(id)?;
+            self.load(id, true)?;
         }
         if self.active != id {
             self.retire_split();
@@ -2053,6 +2115,7 @@ impl App {
             self.cancel_palette_focus();
             self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
             let old = self.current();
+            self.tabs[old].inactive_since = Instant::now();
             if self.tabs[old].private == self.tabs[index].private {
                 for (idx, action) in [(old, "leave"), (index, "return")] {
                     let tab = &self.tabs[idx];
@@ -2071,14 +2134,23 @@ impl App {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            {
+                self.tabs[index].pip_watch = Default::default();
+                if self.tabs[old].media.video || self.tabs[old].media.pip {
+                    self.tabs[old].pip_watch.started = Some(Instant::now());
+                }
+            }
             let pending = &mut self.tabs[old];
-            pending.inactive_since = Instant::now();
+
             // A scroll may have started between idle samples. Let the normal
             // background queue take one final snapshot without delaying focus.
             if pending.idle_poll.take().is_some() || pending.url() != ABOUT {
                 pending.repaint = true;
             }
             self.active = id;
+            #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
+            self.activate_extension_tab(false);
             if self.library.managed {
                 self.library_hide()?;
             }
@@ -2232,6 +2304,68 @@ impl App {
             }
         }
         self.tabs_ui()
+    }
+
+    // Only user-initiated closes need to wait for a painted neighbour.
+    fn request_close(&mut self, id: u64) -> AppResult<()> {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some((when, old, _)) = self.closing {
+                self.finish_close(when)?;
+                if old.id == id {
+                    return Ok(());
+                }
+            }
+            let i = self.current();
+            let current = &self.tabs[i];
+            // An older sibling is normally below the outgoing child. Keep
+            // that order explicit even if the user reordered the tab strip.
+            if id == current.id
+                && !current.private
+                && current.manager.is_none()
+                && !self.appearance
+                && self.split.borrow().is_none()
+                && self.start_check.is_none()
+                && self.opening_start.is_none()
+                && !self.tabs[i + 1..].iter().any(|t| self.tab_visible(t))
+                && let Some(next) = self.tabs[..i].iter().rev().find(|t| self.tab_visible(t))
+                && !next.private
+                && next.manager.is_none()
+                && !next.busy
+                && (next.view.is_some() || backend::is_network(next.url()))
+            {
+                let old = current.key();
+                let next_id = next.id;
+                self.load(next_id, false)?;
+                let Some(next) = self.tabs.iter().find(|t| t.id == next_id) else {
+                    return self.close(id);
+                };
+                let Some(view) = &next.view else {
+                    return self.close(id);
+                };
+                let when = Instant::now();
+                let bounds = self.layout().with_sidebar(self.ai.open).0;
+                view.set_bounds(bounds)?;
+                view.prepare_start_frame(true, false);
+                view.set_visible(true)?;
+                self.closing = Some((when, old, next.key()));
+                view.after_frame(next.key(), self.proxy.clone(), Some(when));
+                return Ok(());
+            }
+        }
+        self.close(id)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn finish_close(&mut self, when: Instant) -> AppResult<()> {
+        let Some((_, old, _)) = self.closing.filter(|(start, _, _)| *start == when) else {
+            return Ok(());
+        };
+        self.closing = None;
+        if self.key_index(old).is_some() && self.idx_visible(old.id).is_some() {
+            self.close(old.id)?;
+        }
+        self.resize()
     }
 
     fn close(&mut self, id: u64) -> AppResult<()> {
@@ -2578,8 +2712,12 @@ impl App {
             }
             Action::NewPrivateTab => self.create_tab(SessionTab::default(), true, true, false)?,
             Action::CloseTab => {
+                #[cfg(target_os = "macos")]
+                if let Some((when, _, _)) = self.closing {
+                    self.finish_close(when)?;
+                }
                 let id = self.start_check.map_or(self.active, |c| c.target);
-                self.close(id)?;
+                self.request_close(id)?;
             }
             Action::ReopenTab => self.reopen()?,
             #[cfg(target_os = "linux")]
@@ -2608,6 +2746,15 @@ impl App {
         }
         Ok(())
     }
+    #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
+    fn activate_extension_tab(&self, loading_changed: bool) {
+        if !self.in_private()
+            && !self.memory
+            && let Some(panels) = self.profile.normal_webstore.get().and_then(|st| st.1.get())
+        {
+            panels.activate(&self.window, &self.content().web, loading_changed);
+        }
+    }
     pub fn navigate(&mut self, text: &str) -> AppResult<()> {
         let engine = self.tabs[self.current()].private_search.unwrap_or_else(|| {
             SearchEngine::from_name(&self.config.start_page.search_engine).unwrap_or_default()
@@ -2625,6 +2772,8 @@ impl App {
         self.tabs[i].history_skip_load = false;
         self.tabs[i].history_pending = None;
         self.tabs[i].files.borrow_mut().grant(&u);
+        #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
+        self.activate_extension_tab(false);
         self.content().load_url(u.as_str())?;
         self.focus_content()?;
         self.status("Загрузка…")
@@ -2778,6 +2927,10 @@ impl App {
                     _ => return Ok(()),
                 };
                 if let Some(v) = &t.view {
+                    #[cfg(target_os = "macos")]
+                    if op == "pip" && t.id != self.active && !t.media.pip {
+                        t.pip_watch.started = Some(Instant::now());
+                    }
                     v.evaluate_script(&format!(
                         "{}('{}');void 0",
                         include_str!("../assets/media.js"),
@@ -2926,7 +3079,7 @@ impl App {
             }
             "closeTab" => {
                 if let Some(id) = id {
-                    self.close(id)?;
+                    self.request_close(id)?;
                 }
             }
             #[cfg(target_os = "macos")]
@@ -3300,6 +3453,8 @@ impl App {
             return Ok(());
         };
         if key.id == self.active && event_url != ABOUT {
+            #[cfg(all(target_os = "macos", feature = "macos-bitwarden"))]
+            self.activate_extension_tab(true);
             self.set_appearance(false)?;
         }
         let (i, _) = self.sync_url(i)?;
@@ -3332,6 +3487,10 @@ impl App {
         t.pending = None;
         t.repaint = true;
         if started {
+            #[cfg(target_os = "macos")]
+            {
+                t.pip_watch = Default::default();
+            }
             t.media = Default::default();
             t.history_pending = None;
         } else if event_url == ABOUT {
@@ -3393,10 +3552,13 @@ impl App {
         let capture = include_str!("../assets/metadata.js");
         let guarded;
         let script = if offload {
-            guarded = format!(
-                "({}) && ({capture})",
-                include_str!("../assets/cold-safe.js")
-            );
+            let guard =
+                if cfg!(target_os = "macos") && t.url().starts_with("https://www.youtube.com/") {
+                    include_str!("../assets/youtube-cold.js")
+                } else {
+                    include_str!("../assets/cold-safe.js")
+                };
+            guarded = format!("({guard}) && ({capture})");
             &guarded
         } else {
             capture
@@ -3431,6 +3593,10 @@ impl App {
             if data["url"].as_str() == Some(t.url()) {
                 let media = <crate::tabs::Media as serde::Deserialize>::deserialize(&data)
                     .unwrap_or_default();
+                #[cfg(target_os = "macos")]
+                if media.pip && !t.media.pip && t.id != self.active {
+                    t.pip_watch.started = Some(Instant::now());
+                }
                 if t.media != media {
                     t.media = media;
                     update = true;
@@ -3536,8 +3702,18 @@ impl App {
     // Check again after the asynchronous metadata read. Neither a stale
     // callback nor a missing response should cause a renderer to be dropped.
     fn cold_due(&self, t: &Tab) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.closing.is_some_and(|(_, _, next)| next == t.key()) {
+            return false;
+        }
+        let delay = self.config.inactivity_seconds;
+        #[cfg(target_os = "macos")]
+        let delay = self.budget.delay(delay, t.space != self.spaces.active);
         if t.id == self.active
-            || !t.eligible(self.config.inactivity_seconds)
+            || !t.eligible(delay)
+            || self
+                .opening_start
+                .is_some_and(|o| o.backdrop == Some(t.key()))
             || !backend::is_network(t.url())
             || t.state.pinned
             || t.manager.is_some()
@@ -3582,6 +3758,37 @@ impl App {
         Ok(())
     }
     pub fn tick(&mut self) -> AppResult<()> {
+        #[cfg(target_os = "macos")]
+        for t in &mut self.tabs {
+            if t.id == self.active || t.busy {
+                continue;
+            }
+            let Some(view) = &t.view else {
+                continue;
+            };
+            let Some(started) = t.pip_watch.started else {
+                continue;
+            };
+            if !t.pip_watch.visible && started.elapsed() > Duration::from_secs(5) {
+                t.pip_watch = Default::default();
+                continue;
+            }
+            if t.pip_watch
+                .pending
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            {
+                continue;
+            }
+            let stamp = Instant::now();
+            t.pip_watch.pending = Some(stamp);
+            view.watch_pip(t.key(), t.navigation, stamp, self.proxy.clone());
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((start, _, _)) = self.closing
+            && start.elapsed() >= Duration::from_millis(100)
+        {
+            self.finish_close(start)?;
+        }
         #[cfg(target_os = "macos")]
         if let Some(message) = self.browser_prompt.poll(
             &self.window,
@@ -3655,13 +3862,31 @@ impl App {
             self.request_metadata(current, false)?;
         }
         #[cfg(target_os = "macos")]
-        self.sample_blocker()?;
+        {
+            self.sample_blocker()?;
+            self.budget.update(
+                self.tabs
+                    .iter()
+                    .filter(|t| {
+                        t.id != self.active
+                            && !t.private
+                            && t.view.is_some()
+                            && backend::is_network(t.url())
+                    })
+                    .count(),
+            );
+        }
         if let Some((i, _)) = self
             .tabs
             .iter()
             .enumerate()
             .filter(|(_, t)| t.pending.is_none() && self.cold_due(t))
-            .min_by_key(|(_, t)| t.inactive_since)
+            .min_by_key(|(_, t)| {
+                (
+                    cfg!(target_os = "macos") && t.space == self.spaces.active,
+                    t.inactive_since,
+                )
+            })
         {
             let (i, _) = self.sync_url(i)?;
             if self.cold_due(&self.tabs[i]) {
@@ -3816,6 +4041,36 @@ impl App {
             Message::Page(k, started, url) => self.page_event(*k, *started, url)?,
             #[cfg(target_os = "macos")]
             Message::StartPainted(key) => self.reveal_start(*key)?,
+            #[cfg(target_os = "macos")]
+            Message::ClosePainted(when) => self.finish_close(*when)?,
+            #[cfg(target_os = "macos")]
+            Message::PipSample(key, navigation, stamp, state) => {
+                if let Some(i) = self.key_index(*key)
+                    && self.active != key.id
+                    && self.tabs[i].navigation == *navigation
+                    && self.tabs[i].pip_watch.pending == Some(*stamp)
+                    && !self.tabs[i].busy
+                {
+                    let watch = &mut self.tabs[i].pip_watch;
+                    watch.pending = None;
+                    let was_visible = watch.visible;
+                    watch.visible = *state == "pip";
+                    if was_visible && !watch.visible {
+                        *watch = Default::default();
+                        if *state == "return"
+                            && self.tabs[i].private == self.in_private()
+                            && self.tab_visible(&self.tabs[i])
+                            && self.split.borrow().is_none()
+                        {
+                            self.select(key.id, false)?;
+                        } else {
+                            self.resize()?;
+                        }
+                    } else if !was_visible && watch.visible {
+                        self.resize()?;
+                    }
+                }
+            }
             Message::StartChecked(stamp, clear) => self.start_checked(*stamp, *clear)?,
             Message::Title(k) => {
                 if let Some(i) = self.key_index(*k) {

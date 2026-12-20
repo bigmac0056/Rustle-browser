@@ -1633,7 +1633,7 @@ body[data-dragging-tab="true"] :is(#pins,#tabstrip,.tabname) {
 /* Bound the bordered button, not just its label's min-content width. */
 body:is([data-placement="left"],[data-placement="right"]) #tabactions:has(#space-open:not([hidden])) {
   display:grid; grid-template-columns:minmax(0,1fr) auto auto; width:100%;
-  position:sticky; top:0; right:auto; z-index:2; background:var(--bg-elevated);
+  position:sticky; top:0; right:auto; z-index:2; background:transparent;
 }
 body:is([data-placement="left"],[data-placement="right"]) #space-open { width:100%; max-width:100%; }
 body:is([data-placement="left"],[data-placement="right"]) #space-active-label { flex:1 1 0; text-align:left; }

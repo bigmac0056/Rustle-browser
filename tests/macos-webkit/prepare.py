@@ -77,9 +77,14 @@ if manager:
         file.write_bytes(poly + file.read_bytes())
     raise SystemExit(0)
 
-# Test instrumentation after the manifest content script; does not inspect forms or credentials.
-with (dest / 'content/trigger-autofill-script-injection.js').open('ab') as script:
-    script.write(b"""
+# Test the worker's dynamic injection, not just the manifest's trigger.
+# This branch is used only by the disposable loopback fixture.
+scripts = list((dest / 'content').glob('bootstrap-autofill*.js'))
+if not scripts:
+    raise SystemExit('No autofill bootstrap scripts')
+for path in scripts:
+    with path.open('ab') as script:
+        script.write(b"""
 if (location.hostname === 'localhost') {
   const mark = () => { document.documentElement.dataset.labScript = 'loaded'; };
   if (document.documentElement) mark();

@@ -16,7 +16,7 @@ class Page(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/html')
         self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'")
         self.end_headers()
-        self.wfile.write(b'<!doctype html><title>Disposable extension test</title>Loopback')
+        self.wfile.write(b'<!doctype html><title>Disposable extension test</title><form><input autocomplete="username"><input type="password" autocomplete="current-password"></form>')
 
 
 with HTTPServer(('127.0.0.1',0),Page) as server:

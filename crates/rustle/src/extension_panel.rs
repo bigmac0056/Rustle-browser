@@ -50,6 +50,7 @@ fn attach(ctl: &WKWebExtensionController, web: &wry::WebView, parent: Option<&Ho
         }
         ctl.didOpenWindow(Window::from_ref(&*tab));
         ctl.didOpenTab(Tab::from_ref(&*tab));
+        ctl.didActivateTab_previousActiveTab(Tab::from_ref(&*tab), None);
         ctl.didFocusWindow(Some(Window::from_ref(&*tab)));
         tab
     }
@@ -142,7 +143,7 @@ fn vault_unavailable() {
 struct Popup {
     vault_load: Option<VaultLoad>,
     pop: Retained<NSPopover>,
-    web: wry::WebView,
+    web: Option<wry::WebView>,
     prompt: Option<(Host, String)>,
 }
 impl Drop for Popup {
@@ -184,7 +185,7 @@ fn popup(
     Some(Popup {
         vault_load: None,
         pop,
-        web,
+        web: Some(web),
         prompt: None,
     })
 }
@@ -202,11 +203,15 @@ fn present(
     let vc = NSViewController::new(mtm);
     vc.setView(content);
     pop.setContentViewController(Some(&vc));
+    pop.setContentSize(size);
+    position(win, at, pop)
+}
+
+fn position(win: &BrowserWindow, at:(f64, f64), pop:Retained<NSPopover>) -> Option<Retained<NSPopover>> {
     // Tao owns the positioning view throughout the call. AppKit owns the popup content.
     let view = unsafe { &*win.ns_view().cast::<NSView>() };
     let h = view.bounds().size.height;
     let y = if view.isFlipped() { at.1 } else { h - at.1 };
-    pop.setContentSize(size);
     pop.showRelativeToRect_ofView_preferredEdge(
         NSRect::new(NSPoint::new(at.0, y), NSSize::new(1., 1.)),
         view,
@@ -839,6 +844,18 @@ impl Panels {
             let Some(b) = &s.bw else { return };
             (b, "popup/index.html?uilocation=popout")
         };
+        // The verified action owns its popup, including extension origin,
+        // tab association and dismissal. Never use it for a local panel or prompt.
+        if !local && let Some(tab) = &s.host {
+            // SAFETY: both objects belong to this live controller on the UI thread.
+            let action = unsafe { ctx.actionForTab(Some(Tab::from_ref(&**tab))) };
+            if let Some(action) = action && unsafe { action.presentsPopup() }
+                && let Some(pop) = unsafe { action.popupPopover() }
+                && let Some(pop) = position(win, s.at, pop) {
+                s.panel = Some(Popup { pop, web:None, vault_load:None, prompt:None });
+                return;
+            }
+        }
         if let Some(base) = unsafe { ctx.baseURL() }.absoluteString() {
             s.panel = popup(win, s.at, ctx, format!("{base}{page}"));
             if !local
@@ -908,6 +925,41 @@ impl Panels {
         }
         true
     }
+    fn bind(&self, s: &mut Session, win: &BrowserWindow, web: &wry::WebView) {
+        if s.tab_id.as_deref().is_some_and(|id| id != web.id())
+            || s.host.as_ref().is_some_and(|host| {
+                Retained::as_ptr(&host.ivars().web).cast::<()>()
+                    != Retained::as_ptr(&web.webview()).cast::<()>()
+            })
+            || s.owner.is_some_and(|id| id != win.id())
+        {
+            self.reset(s);
+        }
+        s.owner = Some(win.id());
+        s.tab_id.get_or_insert_with(|| web.id().to_owned());
+        if s.bw.is_some() && s.host.is_none() {
+            s.host = Some(attach(&self.ctl, web, None));
+        }
+    }
+
+    // Bitwarden's document_start script needs sender.tab before the first
+    // background message. Don't defer this binding to the next UI tick.
+    pub fn activate(&self, win: &BrowserWindow, web: &wry::WebView, loading_changed: bool) {
+        let Ok(mut s) = self.session.try_borrow_mut() else {return;};
+        if s.bw.is_none() || (!win.is_focused() && s.owner != Some(win.id())) {
+            return;
+        }
+        self.bind(&mut s, win, web);
+        if loading_changed && let Some(tab) = &s.host {
+            // SAFETY: live registered host on its controller's AppKit thread.
+            unsafe {
+                self.ctl.didChangeTabProperties_forTab(
+                    WKWebExtensionTabChangedProperties::Loading | WKWebExtensionTabChangedProperties::URL,
+                    Tab::from_ref(&**tab),
+                );
+            }
+        }
+    }
     pub fn tick(&self, win: &BrowserWindow, web: Option<&wry::WebView>) {
         let Ok(mut s) = self.session.try_borrow_mut() else {
             return;
@@ -924,17 +976,7 @@ impl Panels {
             }
             return;
         };
-        if s.tab_id.as_deref().is_some_and(|id| id != web.id())
-            || s.host.as_ref().is_some_and(|host| {
-                Retained::as_ptr(&host.ivars().web).cast::<()>()
-                    != Retained::as_ptr(&web.webview()).cast::<()>()
-            })
-            || s.owner.is_some_and(|id| id != win.id())
-        {
-            self.reset(&mut s);
-        }
-        s.owner = Some(win.id());
-        s.tab_id.get_or_insert_with(|| web.id().to_owned());
+        self.bind(&mut s, win, web);
         if s.panel.as_ref().is_some_and(|p| {
             !p.pop.isShown()
                 || p.prompt.as_ref().is_some_and(|(t, origin)| {
@@ -945,7 +987,8 @@ impl Panels {
         }
         if let Some(panel) = &mut s.panel
             && let Some(load) = &mut panel.vault_load
-            && load.stalled(&panel.web)
+            && let Some(web) = &panel.web
+            && load.stalled(web)
         {
             panel.vault_load = None;
             drop(s);
@@ -1050,8 +1093,9 @@ impl Panels {
                 && let Some(origin) = origin
                 && let Some(ctx) = &s.bw
                 && let Some(mut p) = popup(win, s.at, ctx, url)
+                && let Some(prompt_web) = &p.web
             {
-                let tab = attach(&self.ctl, &p.web, s.host.as_ref());
+                let tab = attach(&self.ctl, prompt_web, s.host.as_ref());
                 let ptr = std::ptr::from_ref(Window::from_ref(&*tab)).cast_mut();
                 p.prompt = Some((tab, origin));
                 s.stage = PromptStage::Displayed;

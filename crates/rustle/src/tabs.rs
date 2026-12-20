@@ -36,7 +36,16 @@ pub struct Media {
     pub video: bool,
     pub pip: bool,
 }
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct PipWatch {
+    pub started: Option<Instant>,
+    pub pending: Option<Instant>,
+    pub visible: bool,
+}
 pub struct Tab {
+    #[cfg(target_os = "macos")]
+    pub pip_watch: PipWatch,
     pub manager: Option<&'static str>,
     pub media: Media,
     pub media_check: Instant,
@@ -69,6 +78,8 @@ impl Tab {
         Self {
             id,
             manager: None,
+            #[cfg(target_os = "macos")]
+            pip_watch: Default::default(),
             media: Media::default(),
             media_check: Instant::now(),
             generation: 0,
@@ -134,6 +145,10 @@ impl Tab {
     }
 
     pub fn reset_document(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.pip_watch = Default::default();
+        }
         self.media = Media::default();
         self.idle_poll = None;
         self.icon = None;
@@ -157,6 +172,10 @@ impl Tab {
             && self.inactive_since.elapsed() >= Duration::from_secs(after)
     }
     pub fn release(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.pip_watch = Default::default();
+        }
         self.media = Media::default();
         self.idle_poll = None;
         self.view = None;

@@ -837,6 +837,14 @@ impl BrowserEngine for WryEngine<'_> {
                 #[cfg(target_os = "macos")]
                 let builder = {
                     use wry::WebViewBuilderExtDarwin;
+                    let builder = if memory {
+                        builder
+                    } else {
+                        builder.with_initialization_script_for_main_only(
+                            include_str!("../assets/youtube-window.js"),
+                            true,
+                        )
+                    };
                     let terminate = owner.clone();
                     builder
                         .with_back_forward_navigation_gestures(!memory)
@@ -1371,11 +1379,70 @@ impl WryView {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn watch_pip(
+        &self,
+        key: ViewKey,
+        navigation: u64,
+        since: std::time::Instant,
+        proxy: WindowProxy,
+    ) {
+        use block2::RcBlock;
+        use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
+        use objc2_foundation::{NSError, NSString};
+        use objc2_web_kit::WKContentWorld;
+        use wry::WebViewExtMacOS;
+
+        let mtm = MainThreadMarker::new().expect("WebView on UI thread");
+        let finished = RcBlock::new(move |object: *mut AnyObject, error: *mut NSError| {
+            // SAFETY: WebKit supplies a live object or nil during this callback.
+            let state = if error.is_null() {
+                unsafe { Retained::retain(object) }
+                    .and_then(|o| o.downcast::<NSString>().ok())
+                    .map(|s| s.to_string())
+            } else {
+                None
+            };
+            let result = match state.as_deref() {
+                Some("pip") => "pip",
+                Some("return") => "return",
+                Some("idle") => "idle",
+                _ => "dismiss",
+            };
+            let _ = proxy.send_event(Message::PipSample(key, navigation, since, result));
+        });
+        // SAFETY: live main-thread WebView, main frame, fixed isolated script.
+        // WebKit copies the block. Only native state identifies the source.
+        unsafe {
+            let world = WKContentWorld::defaultClientWorld(mtm);
+            self.web
+                .webview()
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(include_str!("../assets/pip-return.js")),
+                    None,
+                    &world,
+                    Some(&finished),
+                );
+        }
+    }
+
     // didFinishNavigation is a load notification, not a compositing fence.
     // Give WebKit a rendering pass between callbacks in its isolated world.
     #[cfg(target_os = "macos")]
     #[allow(unsafe_code)]
     pub fn after_start_frame(&self, key: ViewKey, proxy: WindowProxy) {
+        self.after_frame(key, proxy, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn after_frame(
+        &self,
+        key: ViewKey,
+        proxy: WindowProxy,
+        closing: Option<std::time::Instant>,
+    ) {
         use block2::RcBlock;
         use objc2::{MainThreadMarker, runtime::AnyObject};
         use objc2_foundation::{NSError, NSString};
@@ -1383,12 +1450,17 @@ impl WryView {
         use wry::WebViewExtMacOS;
 
         let mtm = MainThreadMarker::new().expect("WebView on UI thread");
-        let script = NSString::from_str(
+        let script = NSString::from_str(if closing.is_some() {
+            "if (document.readyState === 'loading') await new Promise(done => \
+             document.addEventListener('DOMContentLoaded', done, {once: true})); \
+             await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));"
+        } else {
             "if (document.hidden || location.href !== 'about:blank') return; \
-             await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));",
-        );
+             await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));"
+        });
         let finished = RcBlock::new(move |_: *mut AnyObject, _: *mut NSError| {
-            let _ = proxy.send_event(Message::StartPainted(key));
+            let _ =
+                proxy.send_event(closing.map_or(Message::StartPainted(key), Message::ClosePainted));
         });
         // SAFETY: macOS 11+ on the main thread. No arguments or frame
         // pointers are supplied. WebKit copies the completion block and

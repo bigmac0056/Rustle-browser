@@ -29,6 +29,8 @@ mod llm;
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod local_panel;
 mod memory_benchmark;
+#[cfg(target_os = "macos")]
+mod memory_saver;
 #[allow(unsafe_code)]
 mod native_ui;
 mod navigation_smoke;
@@ -101,6 +103,10 @@ enum Message {
     Page(ViewKey, bool, String),
     #[cfg(target_os = "macos")]
     StartPainted(ViewKey),
+    #[cfg(target_os = "macos")]
+    ClosePainted(Instant),
+    #[cfg(target_os = "macos")]
+    PipSample(ViewKey, u64, Instant, &'static str),
     StartChecked(Instant, bool),
     Title(ViewKey),
     DownloadChanged,
