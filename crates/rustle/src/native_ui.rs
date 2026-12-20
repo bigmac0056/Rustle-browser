@@ -497,6 +497,15 @@ impl ProcessMenu {
                 .0
                 .split_once(':')
                 .and_then(|(owner, action)| Some((owner.parse::<u64>().ok()?, action)));
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if let Some((owner, id)) = owner_and_action
+                && let Some(choice) = id.strip_prefix("panel/")
+            {
+                let _ = proxy
+                    .for_window(owner)
+                    .send_event(Message::PanelChoice(choice.to_owned()));
+                return;
+            }
             if let Some((owner, id)) = owner_and_action
                 && let Some(action) = ACTIONS.iter().copied().find(|&a| binding(a).0 == id)
             {
@@ -612,6 +621,16 @@ impl NativeUi {
                     shell.height.min(92.)
                 }),
         );
+        self.popup_at(window, &popup, anchor);
+        Ok(())
+    }
+
+    pub(crate) fn popup_at(
+        &self,
+        window: &Window,
+        popup: &Menu,
+        anchor: tao::dpi::LogicalPosition<f64>,
+    ) {
         // SAFETY: called synchronously on the event thread with a borrowed live
         // parent window. Pointer/handle is not stored by this popup.
         #[cfg(target_os = "macos")]
@@ -635,7 +654,6 @@ impl NativeUi {
                 tao::dpi::LogicalPosition::new(anchor.x, anchor.y + f64::from(menu_height));
             popup.show_context_menu_for_gtk_window(window, Some(position.into()));
         }
-        Ok(())
     }
 }
 
@@ -659,7 +677,7 @@ fn download_lines(row: &str) -> Vec<String> {
 
 // Don't let an untrusted filename inject menu mnemonics, fake shortcut labels or
 // bidi/line separators, and don't slice UTF-8 in the middle of a character.
-fn label(input: &str) -> String {
+pub(crate) fn label(input: &str) -> String {
     input.chars().filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
         .take(120).collect::<String>().replace('&', "&&")
 }
@@ -921,6 +939,33 @@ pub(crate) fn drag_if_pressed(window: &Window) -> bool {
     palette_window_active(window)
         && unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 }
         && window.drag_window().is_ok()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn panel_folder(window: &Window) -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .set_parent(window)
+        .set_title("Папка расширения MV3")
+        .pick_folder()
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn panel_folder(window: &Window) -> Option<std::path::PathBuf> {
+    use gtk::{FileChooserAction, FileChooserNative, ResponseType, prelude::*};
+    use tao::platform::unix::WindowExtUnix;
+    let dialog = FileChooserNative::new(
+        Some("Папка расширения MV3"),
+        Some(window.gtk_window()),
+        FileChooserAction::SelectFolder,
+        Some("Загрузить"),
+        Some("Отмена"),
+    );
+    dialog.set_modal(true);
+    dialog.set_local_only(true);
+    if dialog.run() == ResponseType::Accept {
+        dialog.filename()
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
