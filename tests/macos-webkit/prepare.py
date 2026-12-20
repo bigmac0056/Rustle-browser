@@ -1,4 +1,4 @@
-"""Build a disposable compatibility fixture from a pinned Bitwarden release."""
+"""Build WebKit resources or a disposable fixture from a pinned Bitwarden release."""
 from pathlib import Path
 import hashlib
 import argparse
@@ -9,10 +9,18 @@ archive = base / 'bit-dist-chrome-2026.11.2.zip'
 digest = '598be98b9bcefe08f8b6f717608b6c3351f177edcaa0a013d4fc5aeb17103ef2'
 parser = argparse.ArgumentParser()
 parser.add_argument('--manager', action='store_true')
-manager = parser.parse_args().manager
+parser.add_argument('--oss-dir', type=Path, help='Prepare the pinned public release in a temporary directory')
+args = parser.parse_args()
+manager = args.manager
+if args.oss_dir:
+    if not manager:
+        parser.error('--oss-dir requires --manager')
+    base = args.oss_dir
+    archive = base / 'oss-dist-chrome-2026.11.2.zip'
+    digest = 'cc2b928a0eb132266b60f495a672e3f3e46b5900b0033ce13546beb49004c28d'
 dest = base / ('manager-v3' if manager else 'compat')
 with archive.open('rb') as src:
-    if hashlib.file_digest(src, 'sha256').hexdigest() != digest:
+    if hashlib.sha256(src.read()).hexdigest() != digest:
         raise SystemExit('Unexpected Bitwarden archive')
     dest.mkdir(mode=0o700)
     with zipfile.ZipFile(src) as bundle:
@@ -41,18 +49,22 @@ if manager:
     # extension process in WorkerThreadableWebSocketChannel. Leave manual
     # sync enabled. This observable never reports a connection or a message.
     start = b'return new pe(i=>{const r=this.hubConnectionBuilderFactory().withUrl(t+"/hub",'
+    if args.oss_dir:
+        start = start.replace(b'new pe(', b'new te(')
     end = b'}randomReconnectTime(){'
     if code.count(start) != 1 or code.count(end) != 1:
         raise SystemExit('Unexpected notification client')
     first = code.index(start)
     last = code.index(end, first)
-    worker.write_bytes(code[:first] + b'return new pe(()=>{})' + code[last:])
+    worker.write_bytes(code[:first] + start.split(b'(')[0] + b'(()=>{})' + code[last:])
 
     # Default only the optional introduction to dismissed on a fresh install.
     # Keep the normal login route and all authentication checks intact.
     popup = dest / 'assets/popup/app.js'
     source = popup.read_bytes()
     intro = b'this.introCarouselState$=this.introCarouselState.state$.pipe((0,b.T)(e=>null!=e&&e))'
+    if args.oss_dir:
+        intro = intro.replace(b'b.T', b'pi.T')
     if source.count(intro) != 1:
         raise SystemExit('Unexpected welcome carousel')
     popup.write_bytes(source.replace(intro, intro.replace(b'null!=e&&e', b'null==e||e')))

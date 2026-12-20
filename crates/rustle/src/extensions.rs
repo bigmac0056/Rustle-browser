@@ -37,11 +37,13 @@ fn verified(root: &Path) -> bool {
         d.update([0]);
         d.update(Sha256::digest(data));
     }
-    d.finalize()
+    let digest = d
+        .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect::<String>()
-        == "a5a05abb27dc201cbcf97c1762b09304dda42ccf5a4401a9365fb639aa170a66"
+        .collect::<String>();
+    digest == "a5a05abb27dc201cbcf97c1762b09304dda42ccf5a4401a9365fb639aa170a66"
+        || digest == "48708627f1657fee9f70257acba114fcb02965a8130cc763c680d6d63651d82c"
 }
 
 use block2::RcBlock;

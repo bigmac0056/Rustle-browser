@@ -5,7 +5,7 @@ export LC_ALL=C
 umask 077
 
 fail() { printf 'macOS package: %s\n' "$*" >&2; exit 1; }
-[[ $# -eq 3 || ( $# -eq 4 && ${4:-} == --bitwarden ) ]] || fail 'usage: package.sh <version> <release-binary> <output-dir> [--bitwarden]'
+[[ $# -eq 3 || ( $# -eq 4 && ( ${4:-} == --bitwarden || ${4:-} == --bitwarden-oss ) ) ]] || fail 'usage: package.sh <version> <release-binary> <output-dir> [--bitwarden|--bitwarden-oss]'
 version=$1
 [[ ${#version} -le 64 && "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
   fail 'version must be bare MAJOR.MINOR.PATCH with no leading zeroes'
@@ -77,6 +77,16 @@ if [[ -s "$notices" && -f "$notices" ]]; then
 fi
 if [[ ${4:-} == --bitwarden ]]; then
   python3 -I "$here/bundle_bitwarden.py" "$repo/.stage1-local/ext-qa/manager-v3" "$app/Contents/Resources/Bitwarden"
+elif [[ ${4:-} == --bitwarden-oss ]]; then
+  archive=oss-dist-chrome-2026.11.2.zip
+  resources="$app/Contents/Resources"
+  prepare="$repo/tests/macos-webkit/prepare.py"
+  curl -q -fsSL --retry 3 --proto '=https' --proto-redir '=https' \
+    "https://github.com/bitwarden/clients/releases/download/browser-v2026.11.2/$archive" -o "$work/$archive"
+  python3 -I "$prepare" --manager --oss-dir "$work"
+  python3 -I "$here/bundle_bitwarden.py" "$work/manager-v3" "$resources/Bitwarden" --oss
+  /usr/bin/install -m 0644 "$here/Bitwarden.txt" "$here/Bitwarden-GPL.txt" "$resources/"
+  /usr/bin/install -m 0644 "$prepare" "$resources/Bitwarden-prepare.py.txt"
 fi
 # Drag-and-drop destination only; no files are installed on this machine.
 /bin/ln -s /Applications "$volume/Applications"
@@ -108,6 +118,9 @@ mounted_app="$mount/Rustle.app"
 mounted_exe="$mounted_app/Contents/MacOS/Rustle"
 mounted_plist="$mounted_app/Contents/Info.plist"
 [[ -f "$mounted_exe" && -x "$mounted_exe" ]] || fail 'missing executable in the image'
+if [[ ${4:-} == --bitwarden-oss ]]; then
+  [[ -s "$mounted_app/Contents/Resources/Bitwarden/manifest.json" ]] || fail 'missing Bitwarden manifest'
+fi
 /usr/bin/cmp "$exe" "$mounted_exe"
 /usr/bin/cmp "$plist" "$mounted_plist"
 /usr/bin/cmp "$here/Rustle.icns" "$mounted_app/Contents/Resources/Rustle.icns"

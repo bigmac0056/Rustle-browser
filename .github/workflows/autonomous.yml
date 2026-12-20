@@ -33,13 +33,14 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           export RUSTLE_BUILD
           RUSTLE_BUILD=$(git show -s --format=%ct HEAD)
-          cargo build --locked --release --target aarch64-apple-darwin -p rustle
-          bash packaging/macos/package.sh 0.1.0 target/aarch64-apple-darwin/release/rustle dist
+          cargo build --locked --release --target aarch64-apple-darwin -p rustle --features macos-bitwarden
+          bash packaging/macos/package.sh 0.1.0 target/aarch64-apple-darwin/release/rustle dist --bitwarden-oss
           mkdir "$RUNNER_TEMP/mount"
           hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$RUNNER_TEMP/mount" dist/*.dmg
           ditto -c -k --keepParent "$RUNNER_TEMP/mount/Rustle.app" dist/Rustle-macos-arm64.zip
           hdiutil detach "$RUNNER_TEMP/mount"
           ditto -x -k dist/Rustle-macos-arm64.zip "$RUNNER_TEMP/extracted"
+          test -s "$RUNNER_TEMP/extracted/Rustle.app/Contents/Resources/Bitwarden/manifest.json"
           codesign --verify --deep --strict "$RUNNER_TEMP/extracted/Rustle.app"
           "$RUNNER_TEMP/extracted/Rustle.app/Contents/MacOS/Rustle" --release-smoke "$RUNNER_TEMP/qa-release-mac"
           export RUSTLE_PID=2147483647 RUSTLE_NO_RESTART=1

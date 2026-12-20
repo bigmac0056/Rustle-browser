@@ -76,12 +76,12 @@ jobs:
           [[ "$(uname -m)" == arm64 ]] || { echo "The runner must be arm64." >&2; exit 1; }
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustup target add aarch64-apple-darwin --toolchain "$RUSTUP_TOOLCHAIN"
-          cargo build --locked --release --package rustle --target aarch64-apple-darwin
+          cargo build --locked --release --package rustle --target aarch64-apple-darwin --features macos-bitwarden
       - name: Produce the DMG
         shell: bash
         run: |
           set -euo pipefail
-          bash packaging/macos/package.sh "$VERSION" target/aarch64-apple-darwin/release/rustle dist
+          bash packaging/macos/package.sh "$VERSION" target/aarch64-apple-darwin/release/rustle dist --bitwarden-oss
           asset="dist/Rustle-$VERSION-macos-arm64.dmg"
           [[ -f "$asset" && -s "$asset" && ! -L "$asset" ]] || { echo "A nonempty regular DMG is required." >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

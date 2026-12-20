@@ -1,0 +1,14 @@
+Bitwarden Browser 2026.11.2 (OSS), copyright Bitwarden Inc. and contributors.
+Distributed under GNU GPL version 3. See Bitwarden-GPL.txt.
+Corresponding upstream source and build instructions:
+https://github.com/bitwarden/clients/tree/61d70e5541e3db02d7a426dceede0a4a4f25c8d0
+https://github.com/bitwarden/clients/archive/61d70e5541e3db02d7a426dceede0a4a4f25c8d0.zip
+
+Modified by Rustle on 2026-12-20 for WebKit. Changes cover execution world
+constants, worker window enumeration, notification sync, introduction and
+Symbol compatibility. Live SignalR sync is disabled. Manual sync is available.
+The complete adaptation script is included as Bitwarden-prepare.py.txt.
+To reproduce, place oss-dist-chrome-2026.11.2.zip from
+https://github.com/bitwarden/clients/releases/tag/browser-v2026.11.2
+in an empty directory and run
+python3 Bitwarden-prepare.py.txt --manager --oss-dir /path/to/directory
