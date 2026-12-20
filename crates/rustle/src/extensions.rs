@@ -289,6 +289,12 @@ pub fn run(manager: bool, smoke: bool) {
     use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Открыть Bitwarden", false, None);
+    let refresh = MenuItem::with_id(
+        "refresh-vault",
+        "Перезапустить панель Bitwarden",
+        false,
+        None,
+    );
     let google = MenuItem::with_id(
         "google",
         "Разрешить на accounts.google.com и открыть",
@@ -320,7 +326,14 @@ pub fn run(manager: bool, smoke: bool) {
             &Submenu::with_items(
                 "Расширения",
                 true,
-                &[&open, &google, &show_prompt, &cancel_prompt, &close],
+                &[
+                    &open,
+                    &refresh,
+                    &google,
+                    &show_prompt,
+                    &cancel_prompt,
+                    &close,
+                ],
             )
             .unwrap(),
         )
@@ -398,6 +411,7 @@ pub fn run(manager: bool, smoke: bool) {
             }
             if vault.as_ref().is_some_and(|(_,win)| win.id()==*window_id) {
                 vault=None;
+                refresh.set_enabled(false);
                 window.set_focus();
             }
             if let Some((win, _, tab)) = &confirmation
@@ -675,6 +689,12 @@ pub fn run(manager: bool, smoke: bool) {
                             tab.ivars().closing.set(true);
                         }
                     }
+                    Some("refresh-vault") if vault.is_some() && confirmation.is_none() => {
+                        // Rebuild just the popup. The worker and data store must survive.
+                        vault = None;
+                        refresh.set_enabled(false);
+                        opened = false;
+                    }
                     Some("close") => {
                         *flow = ControlFlow::Exit;
                         return;
@@ -690,6 +710,7 @@ pub fn run(manager: bool, smoke: bool) {
                         granted.set(true);
                         google.set_enabled(false);
                         vault=None;
+                        refresh.set_enabled(false);
                         window.set_minimized(false);
                         window.set_focus();
                         window.set_title("Rustle — accounts.google.com");
@@ -710,7 +731,7 @@ pub fn run(manager: bool, smoke: bool) {
                             let page=format!("{base}popup/index.html?uilocation=popout");
                             let cfg=unsafe{ctx.webViewConfiguration()}?;
                             let win=WindowBuilder::new()
-                                .with_title("Rustle — Bitwarden · Тест 3")
+                                .with_title("Rustle — Bitwarden · Тест 4")
                                 .with_inner_size(tao::dpi::LogicalSize::new(460.,680.))
                                 .with_min_inner_size(tao::dpi::LogicalSize::new(380.,530.))
                                 .build(target).ok()?;
@@ -727,6 +748,7 @@ pub fn run(manager: bool, smoke: bool) {
                         if let Some((web,win))=new_vault{
                             if smoke {popup=Some(web.webview().into_super());}
                             vault=Some((web,win));
+                            refresh.set_enabled(true);
                         }else if !smoke {
                             rfd::MessageDialog::new().set_description("Не удалось открыть окно Bitwarden. Повторите через меню «Расширения».").show();
                         }
