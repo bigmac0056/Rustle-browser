@@ -198,8 +198,23 @@ pub fn download_size(dir: &Path, pair: &str) -> AppResult<usize> {
     }
     Ok(total)
 }
-fn prepare(dir: &Path, pair: &str, download: bool, cancel: &AtomicBool) -> AppResult<()> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Progress {
+    Download(u8),
+    Translate(u8),
+}
+
+fn prepare(
+    dir: &Path,
+    pair: &str,
+    download: bool,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(Progress),
+) -> AppResult<()> {
     crate::storage::check_directory(dir, true)?;
+    let total = download_size(dir, pair)?.max(1);
+    let mut received = 0;
+    let mut last = 0;
     for (name, size, hash) in files(pair)?.values() {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
@@ -223,11 +238,29 @@ fn prepare(dir: &Path, pair: &str, download: bool, cancel: &AtomicBool) -> AppRe
             .new_agent()
             .get(&url)
             .call()?;
-        let data = res
-            .body_mut()
-            .with_config()
-            .limit(*size as u64 + 1)
-            .read_to_vec()?;
+        let mut reader = res.body_mut().as_reader();
+        let mut data = Vec::with_capacity(*size);
+        let mut buffer = [0u8; 32768];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let n = reader.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            if data.len() + n > *size {
+                return Err("invalid download".into());
+            }
+            data.extend_from_slice(&buffer[..n]);
+            received += n;
+            // Keep the last percent until verification and persistence succeed.
+            let percent = (received * 100 / total).min(99) as u8;
+            if percent > last {
+                progress(Progress::Download(percent));
+                last = percent;
+            }
+        }
         if !verify(&data, *size, hash) {
             return Err("invalid download".into());
         }
@@ -263,13 +296,14 @@ pub fn run(
     download: bool,
     rows: &[String],
     cancel: &AtomicBool,
+    mut progress: impl FnMut(Progress),
 ) -> AppResult<Vec<String>> {
     let mut guard = WORKER.lock().map_err(|_| "worker lock")?;
     let mut p = guard
         .take()
         .filter(|p| p.pair == pair && p.dir == dir && p.last.elapsed() < Duration::from_secs(59));
     if p.is_none() {
-        prepare(dir, pair, download, cancel)?;
+        prepare(dir, pair, download, cancel, &mut progress)?;
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
@@ -290,7 +324,8 @@ pub fn run(
     }
     let mut p = p.ok_or("no worker")?;
     let mut translated = Vec::with_capacity(rows.len());
-    for batch in rows.chunks(32) {
+    progress(Progress::Translate(0));
+    for batch in rows.chunks(rows.len().div_ceil(12).clamp(1, 32)) {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
@@ -306,6 +341,9 @@ pub fn run(
             return Err("incomplete".into());
         }
         translated.extend(result);
+        progress(Progress::Translate(
+            (translated.len() * 100 / rows.len()) as u8,
+        ));
     }
     p.last = Instant::now();
     *guard = Some(p);
@@ -339,12 +377,22 @@ mod tests {
     #[test]
     #[ignore = "downloads the pinned language package from Mozilla"]
     fn real_download_and_inference() {
-        let dir = crate::paths::project_root().join(".stage1-local/translate/qa-download");
+        let dir = crate::paths::project_root().join(".stage1-local/translate/qa-download-progress");
         let cancel = AtomicBool::new(false);
         if download_size(&dir, "en-ru").unwrap() > 0 {
-            assert!(prepare(&dir, "en-ru", false, &cancel).is_err());
+            assert!(prepare(&dir, "en-ru", false, &cancel, &mut |_| {}).is_err());
         }
-        prepare(&dir, "en-ru", true, &cancel).unwrap();
+        let missing = download_size(&dir, "en-ru").unwrap();
+        let mut last = 0;
+        prepare(&dir, "en-ru", true, &cancel, &mut |event| {
+            let Progress::Download(percent) = event else {
+                panic!()
+            };
+            assert!(percent > last && percent < 100);
+            last = percent;
+        })
+        .unwrap();
+        assert_eq!(last, if missing > 0 { 99 } else { 0 });
         let engine = jsc::Engine::new(&dir, "en-ru").unwrap();
         let words = engine.translate(&["Hello world!".into()]).unwrap();
         assert!(words[0].contains("мир"));

@@ -79,6 +79,8 @@ enum Message {
     TranslationReply(u64, Result<Vec<String>, String>),
     TranslationApplied(u64, usize),
     #[cfg(target_os = "macos")]
+    TranslationProgress(u64, bergamot::Progress),
+    #[cfg(target_os = "macos")]
     PageSize(ViewKey, String, String, bool),
     #[cfg(target_os = "macos")]
     ShotDone(bool),

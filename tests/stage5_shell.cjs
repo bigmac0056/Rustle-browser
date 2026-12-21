@@ -2461,6 +2461,27 @@ test('ordered initials rank below exact matches and do not cross fields',()=>{
   assert.deepEqual(results.children.map(n=>n.id),['palette-tab-2','palette-tab-1']);
 });
 
+test('translation switches from package bytes to page progress and clears on navigation',()=>{
+  const {ui,by}=setup('MacIntel');
+  ui.status('Загружаю пакет · 72%');
+  assert.equal(by('translation-progress').hidden,false);
+  assert.equal(by('translation-bar').value,72);
+  assert.equal(by('translation-short').textContent,'Загрузка');
+  ui.status('Перевожу страницу · 0%');
+  assert.equal(by('hint').textContent,'');
+  assert.equal(by('translation-label').textContent,'Перевожу страницу');
+  assert.equal(by('translation-bar').value,0);
+  ui.status('Перевожу страницу · 100%');
+  assert.equal(by('translation-percent').textContent,'100%');
+  ui.status('Переведено');
+  assert.equal(by('translation-progress').hidden,true);
+  assert.equal(by('hint').textContent,'Переведено');
+  ui.status('Перевожу выделение · 30%');
+  assert.equal(by('translation-short').textContent,'Перевод');
+  ui.page('https://example.test/',false,false);
+  assert.equal(by('translation-progress').hidden,true);
+});
+
 test('page tools send current ID only and ignore private tabs',()=>{
   const {ui,click,by,messages,last}=setup('MacIntel');
   ui.tabs(snapshot('7',[paletteTab('7','Example','example.test')]));

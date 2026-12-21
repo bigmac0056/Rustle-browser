@@ -636,6 +636,32 @@ body[data-window-controls="true"] #tabactions { padding-left: 32px; }
   flex: 0 1 auto;
 }
 #hint:empty { display: none; }
+#translation-progress:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 31px;
+  align-items: center;
+  column-gap: 5px;
+  flex: none;
+  width: 136px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#translation-label, #translation-short { grid-column: 1 / -1; text-align: center; }
+#translation-short { display: none; }
+#translation-bar { width: 100%; height: 5px; accent-color: var(--accent); }
+#translation-percent { text-align: right; }
+body:is([data-placement="left"], [data-placement="right"]) #translation-progress {
+  align-self: center;
+  width: min(100%, 180px);
+}
+@media (max-width: 800px) {
+  body:is([data-placement="top"], [data-placement="bottom"]) #translation-progress { width: 78px; }
+  body:is([data-placement="top"], [data-placement="bottom"]) #translation-label { display: none; }
+  body:is([data-placement="top"], [data-placement="bottom"]) #translation-short { display: block; }
+}
 
 /* Right toolbar cluster */
 #toolbar-right {
@@ -1902,6 +1928,12 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
     </div>
     <span id="private-state" title="Эта вкладка изолирована от других вкладок, не попадает в историю или сессию. Сайты и ваша сеть всё ещё могут видеть активность." hidden><b aria-hidden="true">●</b> Приватно<span> · без истории</span></span>
     <span id="hint" aria-live="polite"></span>
+    <span id="translation-progress" hidden>
+      <span id="translation-label" role="status"></span>
+      <span id="translation-short" aria-hidden="true"></span>
+      <progress id="translation-bar" max="100" value="0"></progress>
+      <span id="translation-percent" aria-hidden="true"></span>
+    </span>
     <div id="toolbar-right" role="group" aria-label="Инструменты">
       <div id="slot-shield" class="tool-slot" data-order="0">
         <div id="shield-wrap" class="tool-btn tool-icon-only" data-shield-disabled="false">
@@ -5377,6 +5409,7 @@ function renderTabs(state) {
   const focused = document.hasFocus() ? document.activeElement : null;
   const transientOrigin = menuTarget?.origin || editorTarget?.origin;
   let transientCancelled = false;
+  if (oldActive !== nextActive) el('translation-progress').hidden = true;
   if (structuresChanged || reoriented) stopTabGesture();
   if (structuresChanged || reoriented || oldActive !== nextActive || cosmeticChange) {
     transientCancelled ||= Boolean(menuTarget && focused && tabMenu.contains(focused));
@@ -5587,7 +5620,18 @@ window.rustleUi = {tabSets,updateInfo,managerBounds,bar,tabChoice,
   },
   status(value) {
     if (customizeVisible) el('appearance-status').textContent = value;
-    el('hint').textContent = value;
+    const stage = /^(Загружаю пакет|Перевожу страницу|Перевожу выделение) · (100|[0-9]{1,2})%$/.exec(value);
+    const progress = el('translation-progress');
+    progress.hidden = !stage;
+    if (stage) {
+      progress.title = value;
+      el('translation-label').textContent = stage[1];
+      el('translation-short').textContent = stage[1] === 'Загружаю пакет' ? 'Загрузка' : 'Перевод';
+      el('translation-bar').setAttribute('aria-label', stage[1]);
+      el('translation-bar').value = Number(stage[2]);
+      el('translation-percent').textContent = stage[2] + '%';
+    }
+    el('hint').textContent = stage ? '' : value;
     el('hint').title = value;
   },
   matches(value) { el('matches').textContent = value; },
@@ -5598,6 +5642,7 @@ window.rustleUi = {tabSets,updateInfo,managerBounds,bar,tabChoice,
       && address.value !== current;
     const next = url === 'about:blank' ? '' : url;
     if (next !== current) {
+      el('translation-progress').hidden = true;
       if (/^https:\/\/accounts\.google\.com\/(?:[^?#]*\/)?challenge\/pk\/error(?:[?#]|$)/.test(next))
         window.rustleUi.status('Ключ доступа не сработал. Выберите «Другой способ» на странице Google.');
       resetBookmarkImport();

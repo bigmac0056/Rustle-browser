@@ -139,6 +139,7 @@ impl App {
         crate::bergamot::reap();
         if self.translation.job.is_some() && !self.translation_current(self.translation.serial) {
             self.translation.job = None;
+            self.status("")?;
         }
         if self
             .translation
@@ -215,7 +216,9 @@ impl App {
             return self.status("Откройте обычную веб-страницу и дождитесь загрузки");
         };
         self.translation.last = Some(doc.clone());
-        self.translation.job = None;
+        if self.translation.job.take().is_some() {
+            self.status("")?;
+        }
         let Some(host) = storage::normalized_host(&doc.2) else {
             return Ok(());
         };
@@ -499,15 +502,41 @@ impl App {
         let cancel = j.cancel.clone();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let result = bergamot::run(&dir, pair, size > 0, &capture.texts, &cancel)
-                .map_err(|_| "Bergamot".to_owned());
+            let result = bergamot::run(&dir, pair, size > 0, &capture.texts, &cancel, |progress| {
+                let _ = proxy.send_event(Message::TranslationProgress(id, progress));
+            })
+            .map_err(|_| "Bergamot".to_owned());
             let _ = proxy.send_event(Message::TranslationReply(id, result));
         });
-        self.status(if size > 0 {
-            "Загружаю пакет Bergamot…"
-        } else {
-            "Bergamot · Перевожу на Mac…"
-        })
+        self.translation_progress(
+            id,
+            if size > 0 {
+                bergamot::Progress::Download(0)
+            } else {
+                bergamot::Progress::Translate(0)
+            },
+        )
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn translation_progress(
+        &self,
+        id: u64,
+        progress: crate::bergamot::Progress,
+    ) -> AppResult<()> {
+        use crate::bergamot::Progress;
+        if !self.translation_current(id) {
+            return Ok(());
+        }
+        let (label, percent) = match progress {
+            Progress::Download(n) => ("Загружаю пакет", n),
+            Progress::Translate(n)
+                if self.translation.job.as_ref().is_some_and(|j| j.selection) =>
+            {
+                ("Перевожу выделение", n)
+            }
+            Progress::Translate(n) => ("Перевожу страницу", n),
+        };
+        self.status(&format!("{label} · {percent}%"))
     }
     pub(super) fn translation_reply(
         &mut self,
@@ -558,7 +587,7 @@ impl App {
         if count == 0 {
             return self.status("Страница изменилась. Повторите перевод.");
         }
-        self.status("Переведено · повторите команду для возврата оригинала")
+        self.status("Переведено")
     }
 }
 

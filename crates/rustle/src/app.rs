@@ -3991,6 +3991,10 @@ impl App {
             Message::TranslationCapture(id, raw) => self.translation_captured(*id, raw)?,
             Message::TranslationReply(id, reply) => self.translation_reply(*id, reply)?,
             Message::TranslationApplied(id, count) => self.translation_applied(*id, *count)?,
+            #[cfg(target_os = "macos")]
+            Message::TranslationProgress(id, progress) => {
+                self.translation_progress(*id, *progress)?
+            }
             Message::Shell(body) => self.shell_command(body)?,
             #[cfg(target_os = "macos")]
             Message::PageSize(key, address, size, retry) => {
