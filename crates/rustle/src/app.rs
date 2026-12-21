@@ -2306,6 +2306,14 @@ impl App {
         self.tabs_ui()
     }
 
+    // Both staging and final selection must use the same visible neighbour.
+    fn close_neighbour(&self, index: usize) -> Option<&Tab> {
+        self.tabs[index + 1..]
+            .iter()
+            .chain(self.tabs[..index].iter().rev())
+            .find(|tab| self.tab_visible(tab))
+    }
+
     // Only user-initiated closes need to wait for a painted neighbour.
     fn request_close(&mut self, id: u64) -> AppResult<()> {
         #[cfg(target_os = "macos")]
@@ -2321,18 +2329,14 @@ impl App {
             // An older sibling is normally below the outgoing child. Keep
             // that order explicit even if the user reordered the tab strip.
             if id == current.id
-                && !current.private
                 && current.manager.is_none()
                 && !self.appearance
                 && self.split.borrow().is_none()
                 && self.start_check.is_none()
                 && self.opening_start.is_none()
-                && !self.tabs[i + 1..].iter().any(|t| self.tab_visible(t))
-                && let Some(next) = self.tabs[..i].iter().rev().find(|t| self.tab_visible(t))
-                && !next.private
+                && let Some(next) = self.close_neighbour(i)
+                && current.private == next.private
                 && next.manager.is_none()
-                && !next.busy
-                && (next.view.is_some() || backend::is_network(next.url()))
             {
                 let old = current.key();
                 let next_id = next.id;
@@ -2349,7 +2353,11 @@ impl App {
                 view.prepare_start_frame(true, false);
                 view.set_visible(true)?;
                 self.closing = Some((when, old, next.key()));
-                view.after_frame(next.key(), self.proxy.clone(), Some(when));
+                // A newly loaded WebView may still contain its initial blank document.
+                // Wait for the actual navigation before asking it to paint.
+                if !next.busy {
+                    view.after_frame(next.key(), self.proxy.clone(), Some(when));
+                }
                 return Ok(());
             }
         }
@@ -2387,11 +2395,7 @@ impl App {
         if id == self.active {
             self.start_check = None;
             self.set_appearance(false)?;
-            let next = self.tabs[i + 1..]
-                .iter()
-                .chain(self.tabs[..i].iter().rev())
-                .find(|t| self.tab_visible(t))
-                .map(|t| t.id);
+            let next = self.close_neighbour(i).map(|t| t.id);
             if let Some(id) = next {
                 self.select_ready(id, false, None)?;
             } else if !self.close_fallback_space()? {
@@ -3511,6 +3515,13 @@ impl App {
                 t.history_pending = Some((t.navigation, event_url.to_owned()));
             }
         }
+        #[cfg(target_os = "macos")]
+        if !started
+            && let Some((when, _, next)) = self.closing
+            && key == next
+        {
+            v.after_frame(key, self.proxy.clone(), Some(when));
+        }
         if key.id == self.active {
             #[cfg(target_os = "macos")]
             if started {
@@ -3785,7 +3796,7 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         if let Some((start, _, _)) = self.closing
-            && start.elapsed() >= Duration::from_millis(100)
+            && start.elapsed() >= Duration::from_millis(500)
         {
             self.finish_close(start)?;
         }
@@ -4041,6 +4052,18 @@ impl App {
             Message::Page(k, started, url) => self.page_event(*k, *started, url)?,
             #[cfg(target_os = "macos")]
             Message::StartPainted(key) => self.reveal_start(*key)?,
+            #[cfg(target_os = "macos")]
+            Message::CloseFrame(key, when) => {
+                if let Some((start, _, next)) = self.closing
+                    && start == *when
+                    && next == *key
+                    && let Some(i) = self.key_index(next)
+                    && !self.tabs[i].busy
+                    && let Some(view) = &self.tabs[i].view
+                {
+                    view.wait_for_composite(start, self.proxy.clone());
+                }
+            }
             #[cfg(target_os = "macos")]
             Message::ClosePainted(when) => self.finish_close(*when)?,
             #[cfg(target_os = "macos")]

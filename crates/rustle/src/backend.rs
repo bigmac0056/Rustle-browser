@@ -136,6 +136,53 @@ impl FileGate {
     }
 }
 
+// Bare WKWebView gets the basic search UI. A Safari token without Version/
+// leaves Gemini partially rendered. Keep the two tokens together or omit both.
+#[cfg(target_os = "macos")]
+fn desktop_user_agent() -> &'static str {
+    use objc2_foundation::{NSBundle, NSString};
+    static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UA.get_or_init(|| {
+        let version = NSBundle::bundleWithPath(&NSString::from_str("/Applications/Safari.app"))
+            .and_then(|bundle| {
+                bundle.objectForInfoDictionaryKey(&NSString::from_str("CFBundleShortVersionString"))
+            })
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|s| s.to_string());
+        webkit_user_agent(version.as_deref())
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn webkit_user_agent(version: Option<&str>) -> String {
+    let mut ua = String::from(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    );
+    if let Some((major, minor)) = version.and_then(|v| {
+        let mut parts = v.split('.');
+        Some((
+            parts.next()?.parse::<u16>().ok()?,
+            parts.next()?.parse::<u16>().ok()?,
+        ))
+    }) && major > 0
+    {
+        ua.push_str(&format!(" Version/{major}.{minor} Safari/605.1.15"));
+    }
+    ua.push_str(concat!(" Rustle/", env!("CARGO_PKG_VERSION")));
+    ua
+}
+
+#[test]
+fn webkit_compatibility_tokens_are_paired() {
+    let ua = webkit_user_agent(Some("27.2.1"));
+    assert!(ua.contains(" Version/27.2 Safari/605.1.15 Rustle/"));
+    for version in [None, Some(""), Some("27"), Some("0.1"), Some("27.1\r\n")] {
+        let fallback = webkit_user_agent(version);
+        assert!(!fallback.contains("Safari/") && !fallback.contains("Version/"));
+        assert!(fallback.contains(" Rustle/"));
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) fn supports_named_profiles() -> bool {
@@ -799,16 +846,8 @@ impl BrowserEngine for WryEngine<'_> {
                     })
             }
             Surface::Content => {
-                // Give sites a desktop WebKit compatibility token. The default
-                // WKWebView UA omits Safari, which selects basic search results.
                 #[cfg(target_os = "macos")]
-                let builder = builder.with_user_agent(concat!(
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ",
-                    "AppleWebKit/605.1.15 (KHTML, like Gecko) ",
-                    "Rustle/",
-                    env!("CARGO_PKG_VERSION"),
-                    " Safari/605.1.15"
-                ));
+                let builder = builder.with_user_agent(desktop_user_agent());
                 let owner = owner
                     .as_ref()
                     .expect("content must carry its native identity");
@@ -1427,6 +1466,36 @@ impl WryView {
         }
     }
 
+    // Wait for WebKit to commit the frame after the animation callbacks.
+    // Request only one point, never read, transfer or retain any pixels.
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn wait_for_composite(&self, when: std::time::Instant, proxy: WindowProxy) {
+        use block2::RcBlock;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSImage;
+        use objc2_foundation::{NSError, NSPoint, NSRect, NSSize};
+        use objc2_web_kit::WKSnapshotConfiguration;
+        use wry::WebViewExtMacOS;
+
+        let mtm = MainThreadMarker::new().expect("WebView on UI thread");
+        let finished = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+            if !image.is_null() && error.is_null() {
+                let _ = proxy.send_event(Message::ClosePainted(when));
+            }
+        });
+        // SAFETY: live main-thread WKWebView, macOS 11+, copied completion
+        // block. A failed or suspended render leaves the bounded fallback active.
+        unsafe {
+            let config = WKSnapshotConfiguration::new(mtm);
+            config.setRect(NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)));
+            config.setAfterScreenUpdates(true);
+            self.web
+                .webview()
+                .takeSnapshotWithConfiguration_completionHandler(Some(&config), &finished);
+        }
+    }
+
     // didFinishNavigation is a load notification, not a compositing fence.
     // Give WebKit a rendering pass between callbacks in its isolated world.
     #[cfg(target_os = "macos")]
@@ -1458,9 +1527,13 @@ impl WryView {
             "if (document.hidden || location.href !== 'about:blank') return; \
              await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));"
         });
-        let finished = RcBlock::new(move |_: *mut AnyObject, _: *mut NSError| {
-            let _ =
-                proxy.send_event(closing.map_or(Message::StartPainted(key), Message::ClosePainted));
+        let finished = RcBlock::new(move |_: *mut AnyObject, error: *mut NSError| {
+            let message = match closing {
+                Some(when) if error.is_null() => Message::CloseFrame(key, when),
+                Some(_) => return,
+                None => Message::StartPainted(key),
+            };
+            let _ = proxy.send_event(message);
         });
         // SAFETY: macOS 11+ on the main thread. No arguments or frame
         // pointers are supplied. WebKit copies the completion block and

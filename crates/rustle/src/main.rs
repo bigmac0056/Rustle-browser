@@ -104,6 +104,8 @@ enum Message {
     #[cfg(target_os = "macos")]
     StartPainted(ViewKey),
     #[cfg(target_os = "macos")]
+    CloseFrame(ViewKey, Instant),
+    #[cfg(target_os = "macos")]
     ClosePainted(Instant),
     #[cfg(target_os = "macos")]
     PipSample(ViewKey, u64, Instant, &'static str),

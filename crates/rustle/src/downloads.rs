@@ -139,7 +139,7 @@ impl Downloads {
         let name = destination
             .file_name()
             .filter(|_| self.flatten)
-            .and_then(|name| url::Url::from_file_path(Path::new("/").join(name)).ok())
+            .and_then(|name| url::Url::from_file_path(dir.join(name)).ok())
             .map(|file| safe_download_name(file.as_str()))
             .unwrap_or_else(|| safe_download_name(url));
         let result = (|| -> io::Result<PathBuf> {
@@ -301,6 +301,7 @@ mod tests {
             let mut path = root.join("ignored/report.pdf");
             assert!(d.start(key, url, &mut path));
             assert!(path.starts_with(&d.directory));
+            assert_eq!(path.file_name().unwrap(), "report.pdf");
             if n < 2 {
                 fs::write(&path, [n]).unwrap();
             }
