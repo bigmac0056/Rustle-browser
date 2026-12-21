@@ -49,3 +49,13 @@ test('fallback language and page limits',()=>{
   nodes[0].data='a'.repeat(8001);
   assert.equal(run('page',url,1).limit,true);
 });
+
+test('Chinese language tags choose the correct local language pack',()=>{
+  for (const [tag,code] of [['zh-TW','zh-Hant'],['zh-Hant-HK','zh-Hant'],['zh-Hans','zh-Hans'],['zh-CN','zh-Hans']]){
+    const {run,url}=fixture(tag);
+    assert.equal(run('page',url,1).lang,code);
+  }
+  const {run,url,words}=fixture('en');
+  words[1]='我喜欢学习新的语言';
+  assert.equal(run('selection',url).lang,'zh-Hans');
+});

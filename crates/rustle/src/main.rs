@@ -11,6 +11,8 @@ mod ai_profiles;
 mod ai_session;
 mod app;
 mod backend;
+#[cfg(target_os = "macos")]
+mod bergamot;
 mod blocker;
 mod bookmarks_html;
 mod browser_profile;
@@ -1056,6 +1058,19 @@ fn log_process_error(error: &dyn Error) {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let [_, flag, dir, pair] = std::env::args_os().collect::<Vec<_>>().as_slice()
+        && flag == "--bergamot-worker"
+    {
+        if let Err(_error) =
+            bergamot::worker(std::path::Path::new(dir), pair.to_str().unwrap_or(""))
+        {
+            #[cfg(debug_assertions)]
+            eprintln!("worker: {_error}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if let Err(e) = run() {
         log_process_error(e.as_ref());
         std::process::exit(1);

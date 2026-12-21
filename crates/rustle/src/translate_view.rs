@@ -17,6 +17,10 @@ const SCRIPT: &str = include_str!("../assets/translate.js");
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Settings {
+    #[serde(default)]
+    use_ai: bool,
+    #[serde(default)]
+    auto_bergamot: bool,
     target: String,
     automatic: Option<(String, String, String)>,
     excluded: BTreeSet<String>,
@@ -61,7 +65,7 @@ impl Settings {
 struct Document(ViewKey, u64, String);
 struct Job {
     document: Document,
-    profile: AiProfile,
+    profile: Option<AiProfile>,
     target: String,
     automatic: bool,
     selection: bool,
@@ -125,10 +129,14 @@ impl App {
         self.translation.serial == id
             && self.translation.job.as_ref().is_some_and(|j| {
                 self.translation_doc().as_ref() == Some(&j.document)
-                    && self.ai.translation_provider().as_ref() == Some(&j.profile)
+                    && j.profile.as_ref().is_none_or(|profile| {
+                        self.ai.translation_provider().as_ref() == Some(profile)
+                    })
             })
     }
     pub(super) fn translation_tick(&mut self) -> AppResult<()> {
+        #[cfg(target_os = "macos")]
+        crate::bergamot::reap();
         if self.translation.job.is_some() && !self.translation_current(self.translation.serial) {
             self.translation.job = None;
         }
@@ -162,11 +170,18 @@ impl App {
         };
         self.translation.last = Some(doc.clone());
         if let Ok(s) = Settings::load(&self.dir)
-            && let Some(p) = self.ai.translation_provider()
             && let Some(host) = storage::normalized_host(&doc.2)
-            && s.automatic_for(&p, &host)
+            && !s.excluded.contains(&host)
         {
-            self.translation_start(doc, p, s.target, true, false)?;
+            if cfg!(target_os = "macos") && !s.use_ai {
+                if s.auto_bergamot && s.target == "ru" {
+                    self.translation_start(doc, None, s.target, true, false)?;
+                }
+            } else if let Some(p) = self.ai.translation_provider()
+                && s.automatic_for(&p, &host)
+            {
+                self.translation_start(doc, Some(p), s.target, true, false)?;
+            }
         }
         Ok(())
     }
@@ -177,6 +192,19 @@ impl App {
         let Ok(mut s) = Settings::load(&self.dir) else {
             return self.status("Не удалось прочитать настройки перевода");
         };
+        #[cfg(target_os = "macos")]
+        if matches!(op, "bergamot" | "aiProvider") {
+            self.translation.job = None;
+            s.use_ai = op == "aiProvider";
+            s.automatic = None;
+            s.auto_bergamot = false;
+            s.save(&self.dir)?;
+            return self.status(if s.use_ai {
+                "Перевод через выбранный ИИ-профиль"
+            } else {
+                "Локальный перевод Bergamot"
+            });
+        }
         if let Some(name) = language(op) {
             self.translation.job = None;
             s.target = op.to_string();
@@ -215,6 +243,43 @@ impl App {
                         .evaluate_script(&script("restore", &doc, 0, &[]))?;
                 }
                 s.save(&self.dir)?;
+            }
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if !s.use_ai {
+            if op == "always" {
+                if s.auto_bergamot {
+                    s.auto_bergamot = false;
+                } else if s.target != "ru" {
+                    dialog(
+                        "Автоперевод с английского",
+                        "Выберите русский язык перевода.",
+                        false,
+                    );
+                    return Ok(());
+                } else if dialog(
+                    "Всегда переводить с английского на русский?",
+                    "Bergamot работает на этом Mac. Сначала переведите одну страницу вручную, чтобы скачать пакет.",
+                    true,
+                ) {
+                    s.auto_bergamot = true;
+                } else {
+                    return Ok(());
+                }
+                s.save(&self.dir)?;
+                self.translation.last = None;
+                return self.status(if s.auto_bergamot {
+                    "Автоперевод включён"
+                } else {
+                    "Автоперевод выключен"
+                });
+            }
+            if s.excluded.contains(&host) {
+                return self.status("Сайт исключён из перевода · Вид → Перевод");
+            }
+            if matches!(op, "selection" | "page") {
+                self.translation_start(doc, None, s.target, false, op == "selection")?;
             }
             return Ok(());
         }
@@ -267,14 +332,14 @@ impl App {
             return Ok(());
         }
         if matches!(op, "selection" | "page") {
-            self.translation_start(doc, p, s.target, false, op == "selection")?;
+            self.translation_start(doc, Some(p), s.target, false, op == "selection")?;
         }
         Ok(())
     }
     fn translation_start(
         &mut self,
         doc: Document,
-        profile: AiProfile,
+        profile: Option<AiProfile>,
         target: String,
         automatic: bool,
         selection: bool,
@@ -338,11 +403,18 @@ impl App {
                 "Не найден текст для перевода. Выделите текст вне полей ввода.",
             );
         }
+        #[cfg(target_os = "macos")]
+        if j.profile.is_none() {
+            return self.bergamot_capture(id, capture);
+        }
+        let Some(provider) = j.profile.as_ref() else {
+            return Ok(());
+        };
         if j.automatic
             && !Settings::load(&self.dir).is_ok_and(|s| {
                 s.target == j.target
                     && storage::normalized_host(&j.document.2)
-                        .is_some_and(|host| s.automatic_for(&j.profile, &host))
+                        .is_some_and(|host| s.automatic_for(provider, &host))
             })
         {
             self.translation.job = None;
@@ -353,9 +425,9 @@ impl App {
                 "{} → {} · {} · {} · {}",
                 language(&capture.lang).unwrap_or("Авто"),
                 language(&j.target).unwrap_or(""),
-                j.profile.name,
-                j.profile.model,
-                j.profile.base_url
+                provider.name,
+                provider.model,
+                provider.base_url
             );
             if !palette_window_active(&self.window)
                 || !dialog(&title, &capture.texts.join("\n"), true)
@@ -365,7 +437,7 @@ impl App {
                 return Ok(());
             }
         }
-        let profile = j.profile.clone();
+        let profile = provider.clone();
         let target = j.target.clone();
         let cancel = j.cancel.clone();
         let browser = self.browser_profile;
@@ -383,6 +455,60 @@ impl App {
         });
         self.status("Перевожу…  Вид → Перевод → Оригинал для отмены")
     }
+    #[cfg(target_os = "macos")]
+    fn bergamot_capture(&mut self, id: u64, capture: Capture) -> AppResult<()> {
+        use crate::bergamot;
+        let Some(j) = self.translation.job.as_ref() else {
+            return Ok(());
+        };
+        let dir = self.dir.join("bergamot");
+        let Some(pair) = bergamot::pair(&capture.lang, &j.target) else {
+            return self.translation_error("Bergamot поддерживает английский ↔ русский и китайский → английский. Выберите язык в меню Вид → Перевод.");
+        };
+        let size = bergamot::download_size(&dir, pair)?;
+        if j.automatic && size > 0 {
+            self.translation.job = None;
+            return self.status("Для загрузки языкового пакета нажмите кнопку перевода");
+        }
+        if size > 0
+            && (!palette_window_active(&self.window)
+                || !dialog(
+                    "Скачать языковой пакет Bergamot?",
+                    &format!(
+                        "{pair} · {:.1} МБ с CDN Mozilla. Текст останется на Mac. После загрузки интернет не нужен.",
+                        size as f64 / 1e6
+                    ),
+                    true,
+                ))
+        {
+            self.translation.job = None;
+            return Ok(());
+        }
+        if !self.translation_current(id)
+            || !Settings::load(&self.dir).is_ok_and(|s| {
+                !s.use_ai
+                    && s.target == j.target
+                    && (!j.automatic || s.auto_bergamot)
+                    && storage::normalized_host(&j.document.2)
+                        .is_some_and(|h| !s.excluded.contains(&h))
+            })
+        {
+            self.translation.job = None;
+            return Ok(());
+        }
+        let cancel = j.cancel.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = bergamot::run(&dir, pair, size > 0, &capture.texts, &cancel)
+                .map_err(|_| "Bergamot".to_owned());
+            let _ = proxy.send_event(Message::TranslationReply(id, result));
+        });
+        self.status(if size > 0 {
+            "Загружаю пакет Bergamot…"
+        } else {
+            "Bergamot · Перевожу на Mac…"
+        })
+    }
     pub(super) fn translation_reply(
         &mut self,
         id: u64,
@@ -392,6 +518,16 @@ impl App {
             return Ok(());
         }
         let Ok(values) = reply else {
+            if self
+                .translation
+                .job
+                .as_ref()
+                .is_some_and(|j| j.profile.is_none())
+            {
+                return self.translation_error(
+                    "Не удалось загрузить или применить языковой пакет Bergamot.",
+                );
+            }
             return self.translation_error("Перевод не получен. Проверьте профиль, ключ или запущенную локальную модель Ollama.");
         };
         let j = self.translation.job.as_ref().unwrap();

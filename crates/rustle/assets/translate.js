@@ -5,8 +5,11 @@
   const key = Symbol.for('rustle.translation.v1');
   const skip = 'script,style,noscript,template,code,pre,kbd,samp,svg,math,canvas,iframe,object,input,textarea,select,option,[contenteditable],[role="textbox"],[hidden],[inert],[aria-hidden="true"],[translate="no"],.notranslate';
   const allowed = el => el && !el.closest(skip) && !el.isContentEditable;
-  function language(text) {
-    const declared = document.documentElement.lang.trim().toLowerCase().split(/[-_]/)[0];
+  function language(text, selection = false) {
+    const tag = document.documentElement.lang.trim().toLowerCase();
+    const declared = tag.split(/[-_]/)[0];
+    if (selection && declared !== 'zh' && /[一-鿿]/.test(text) && !/[ぁ-ヿ가-힣]/.test(text)) return 'zh-Hans';
+    if (declared === 'zh') return /[-_](hant|tw|hk|mo)(?:[-_]|$)/.test(tag) ? 'zh-Hant' : 'zh-Hans';
     if (/^[a-z]{2,3}$/.test(declared) && declared !== 'und') return declared;
     if (/[қңғәұү]/i.test(text)) return 'kk';
     if (/[іїєґ]/i.test(text)) return 'uk';
@@ -35,7 +38,7 @@
     const root = range.commonAncestorContainer;
     if (!allowed(root.nodeType === 1 ? root : root.parentElement)) return null;
     const text = s.toString().trim();
-    return text && text.length <= 8000 ? {lang:language(text), texts:[text]} : null;
+    return text && text.length <= 8000 ? {lang:language(text,true), texts:[text]} : null;
   }
   if (previous?.translated) return {translated:true,lang:previous.lang,texts:[]};
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);

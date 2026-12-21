@@ -413,6 +413,11 @@ fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
         add(&languages, code, label, None)?;
     }
     translate.append(&languages)?;
+    #[cfg(target_os = "macos")]
+    {
+        add(&translate, "bergamot", "Движок · Bergamot на Mac", None)?;
+        add(&translate, "aiProvider", "Движок · ИИ-профиль", None)?;
+    }
     add(&translate, "always", "Автоперевод английского…", None)?;
     add(&translate, "never", "Исключение для этого сайта…", None)?;
     view.append(&translate)?;
