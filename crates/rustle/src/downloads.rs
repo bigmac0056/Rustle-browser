@@ -91,6 +91,10 @@ fn publish(path: &Path, dir: &Path) -> io::Result<PathBuf> {
 }
 
 impl Downloads {
+    pub(crate) fn output_dir(&self) -> PathBuf {
+        self.directory.clone()
+    }
+
     pub fn new(root: PathBuf) -> Self {
         Self {
             entries: VecDeque::new(),

@@ -471,8 +471,22 @@ impl StartPageConfig {
 // Only the trusted toolbar receives these preferences. Never include them in
 // the start page JSON sent to a content renderer.
 pub fn toolbar_preferences(value: &Value) -> Option<Value> {
-    let keys = ["site", "shield", "library", "downloads", "ai"];
-    let order = value["order"].as_array()?;
+    let keys = [
+        "site",
+        "shield",
+        "library",
+        "downloads",
+        "ai",
+        "vault",
+        "extensions",
+        "history",
+    ];
+    let mut order = value["order"].as_array()?.clone();
+    if order.len() == 5
+        && let Some(i) = order.iter().position(|key| key == "library")
+    {
+        order.splice(i..i, ["vault", "extensions", "history"].map(Value::from));
+    }
     if order.len() != keys.len()
         || !keys
             .iter()
@@ -2855,7 +2869,20 @@ mod tests {
         let saved = Config::load(&profile.0).toolbar.unwrap();
         assert_eq!(saved["hidden"]["ai"], true);
         assert!(saved["hidden"].get("unknown").is_none());
-        assert_eq!(saved["order"], input["order"]);
+        assert_eq!(
+            saved["order"],
+            json!([
+                "site",
+                "shield",
+                "ai",
+                "vault",
+                "extensions",
+                "history",
+                "library",
+                "downloads"
+            ])
+        );
+        assert_eq!(toolbar_preferences(&saved).unwrap(), saved);
         assert_eq!(saved["tabShape"], "theme");
         for shape in ["round", "straight", "theme", "invalid"] {
             input["tabShape"] = json!(shape);

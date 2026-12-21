@@ -71,6 +71,10 @@ use tao::{
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 enum Message {
+    #[cfg(target_os = "macos")]
+    PageSize(ViewKey, String, String, bool),
+    #[cfg(target_os = "macos")]
+    ShotDone(bool),
     Shell(String),
     Appearance(tabs::ViewKey),
     SearchChoice(ViewKey, rustle_core::SearchEngine),
@@ -88,7 +92,7 @@ enum Message {
     #[cfg(target_os = "macos")]
     BlockerCandidates(blocker::EstimateToken, String),
     #[cfg(target_os = "macos")]
-    BlockerEstimate(blocker::EstimateToken, usize),
+    BlockerEstimate(blocker::EstimateToken, Vec<(String, String)>),
     #[cfg(target_os = "macos")]
     RecentPage(String),
     Native(Action),

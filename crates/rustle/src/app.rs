@@ -61,6 +61,8 @@ pub(crate) mod reviewed;
 pub(crate) mod reviewed_smoke;
 #[path = "spaces.rs"]
 mod spaces;
+#[path = "tools.rs"]
+mod tools;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 #[path = "windows_split.rs"]
@@ -281,6 +283,8 @@ pub struct App {
     pending_blocker_reload: Option<(ViewKey, String)>,
     #[cfg(target_os = "macos")]
     estimate: Option<(crate::blocker::EstimateToken, Option<usize>, Instant)>,
+    #[cfg(target_os = "macos")]
+    rule_matches: Vec<(String, String)>,
     #[cfg(target_os = "macos")]
     estimate_serial: u64,
 }
@@ -800,6 +804,8 @@ impl App {
             pending_blocker_reload: None,
             #[cfg(target_os = "macos")]
             estimate: None,
+            #[cfg(target_os = "macos")]
+            rule_matches: Vec::new(),
             #[cfg(target_os = "macos")]
             estimate_serial: 0,
         };
@@ -1528,6 +1534,10 @@ impl App {
             .and_then(|(_, n, _)| *n);
         #[cfg(not(target_os = "macos"))]
         let estimate: Option<usize> = None;
+        #[cfg(target_os = "macos")]
+        let matches = estimate.map(|_| &self.rule_matches);
+        #[cfg(not(target_os = "macos"))]
+        let matches: Option<()> = None;
         let bh = (!current.private).then(|| host(current.url())).flatten();
         let bypass = bh
             .as_deref()
@@ -1545,7 +1555,7 @@ impl App {
             "scriptlets":cfg!(target_os="macos") && self.config.adblock_scriptlets,"state":phase,
             "sponsor":(!current.private).then_some(self.config.adblock_sponsor),
             "youtube":(cfg!(target_os="macos") || (cfg!(target_os="linux") && !current.private)) && self.config.adblock_youtube,
-            "estimate":estimate,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
+            "estimate":estimate,"matches":matches,"platform":if cfg!(target_os="macos") {"macos"} else {"preview"}});
         let mut msg = json!({"managerEnabled":self.store.is_some(),"nativePopup":cfg!(target_os="macos"),"v":1,"activeId":self.active.to_string(),"placement":self.config.placement.as_str(),
                        "windowControls":self.window_controls(),"canReopen":!current.private&&!self.closed.is_empty(),"tabs":entries,"site":site,"adblock":adblock,
                        "activePrivate":current.private,"privateAvailable":self.private_available,
@@ -2835,6 +2845,17 @@ impl App {
             .filter(|s| s.len() <= 20)
             .and_then(|s| s.parse::<u64>().ok());
         match action {
+            "browserTool"
+                if palette_window_active(&self.window)
+                    && !self.in_private()
+                    && id == Some(self.active) =>
+            {
+                if self.browser_tool(&obj).is_err() {
+                    return self.status(
+                        "Не удалось выполнить команду. Проверьте настройки и свободное место.",
+                    );
+                }
+            }
             #[cfg(target_os = "macos")]
             "quickHistory" if self.window.is_focused() && !self.in_private() => {
                 if let Some(db) = &self.store {
@@ -3961,6 +3982,16 @@ impl App {
         }
         match m {
             Message::Shell(body) => self.shell_command(body)?,
+            #[cfg(target_os = "macos")]
+            Message::PageSize(key, address, size, retry) => {
+                self.page_size(*key, address, size, *retry)?
+            }
+            #[cfg(target_os = "macos")]
+            Message::ShotDone(ok) => self.status(if *ok {
+                "PNG сохранён в загрузках"
+            } else {
+                "Не удалось сохранить снимок"
+            })?,
             // An intercepted navigation is only a request to show trusted UI.
             // Never honor it for a remote page, an inactive view or a private tab.
             Message::Appearance(key)
@@ -4006,10 +4037,11 @@ impl App {
             #[cfg(target_os = "macos")]
             Message::BlockerCandidates(token, data) => self.estimate_candidates(token, data)?,
             #[cfg(target_os = "macos")]
-            Message::BlockerEstimate(token, count) => {
+            Message::BlockerEstimate(token, rows) => {
                 if self.accept_estimate(token) {
                     if let Some((_, slot, _)) = &mut self.estimate {
-                        *slot = Some(*count);
+                        *slot = Some(rows.len());
+                        self.rule_matches.clone_from(rows);
                     }
                     self.tabs_ui()?;
                 }

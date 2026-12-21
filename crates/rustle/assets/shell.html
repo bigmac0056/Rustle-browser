@@ -645,6 +645,9 @@ body[data-window-controls="true"] #tabactions { padding-left: 32px; }
 [data-order="3"] { order: 3; }
 [data-order="4"] { order: 4; }
 [data-order="5"] { order: 5; }
+[data-order="6"] { order: 6; }
+[data-order="7"] { order: 7; }
+.tool-slot:has(>button:only-child[hidden]) { display:none; }
 
 .tool-btn {
   height: var(--control-h);
@@ -1837,6 +1840,18 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
   body[data-win-caption="true"] #tabactions { padding-left:16px; }
   body[data-win-caption="true"] #space-active-label { display:none; }
 }
+#customize-panel .tool-section { display:grid; gap:8px; min-width:0; flex:none; padding-block:8px; border-bottom:1px solid var(--border-strong) }
+.tool-section :is(input,select),#tool-move { background:var(--bg-chrome); color:inherit; border:1px solid var(--border-strong); border-radius:8px; min-width:0; padding:7px; font:inherit }
+.tool-section small { font-size:12px; opacity:.8; line-height:1.4 }
+.tool-actions,.saved-set {display:flex; align-items:center; gap:6px}
+.tool-actions>* {flex:1;min-width:0}
+.saved-set {margin-block:6px}
+.saved-set button:first-child {text-align:left; flex:1; min-width:0; padding:7px 10px; border-radius:8px; border-left:4px solid #4986d5; background:var(--bg-control-hover); overflow-wrap:anywhere}
+.saved-set small {display:block}
+.saved-set[data-color="green"] button:first-child {border-color:#369970}
+.saved-set[data-color="orange"] button:first-child {border-color:#df862f}
+.saved-set[data-color="purple"] button:first-child {border-color:#9365cb}
+#rule-log {max-height:190px;overflow:auto;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
 </style>
 <style id="glass-style"></style>
 <style id="split-geometry-style"></style>
@@ -1894,30 +1909,36 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
           </select>
         </div>
       </div>
-      <div id="slot-library" class="tool-slot" data-order="1">
+      <div id="slot-history" class="tool-slot" data-order="3">
         <button id="history-quick" hidden class="tool-btn tool-icon-only" aria-label="Недавняя история" title="Недавняя история" aria-haspopup="menu">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6a6 6 0 1 1 .6 5M1.6 2.8V6H5M8 4.5V8l2.4 1.5"/></svg>
         </button>
+      </div>
+      <div id="slot-library" class="tool-slot" data-order="4">
         <button id="library-open" class="tool-btn tool-icon-only" aria-label="Закладки и история" title="Закладки и история">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14l-3.5 1.84.67-3.9-2.84-2.76 3.92-.57z"/></svg>
         </button>
       </div>
+      <div id="slot-vault" class="tool-slot" data-order="1">
         <button id="vault-key" hidden class="tool-btn tool-icon-only" title="Открыть приложение Bitwarden" aria-label="Открыть приложение Bitwarden">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 9a6 6 0 1 1 5 5l-3 3H9v3H6v2H2v-5l8-8Z"/><circle cx="16.5" cy="7.5" r="1"/></svg>
         </button>
+      </div>
+      <div id="slot-extensions" class="tool-slot" data-order="2">
         <button id="extensions" hidden class="tool-btn tool-icon-only" title="Расширения" aria-label="Расширения"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6a3 3 0 1 1 6 0h4v6a3 3 0 1 1 0 6v4h-6a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z"/></svg></button>
-      <div id="slot-downloads" class="tool-slot" data-order="2">
+      </div>
+      <div id="slot-downloads" class="tool-slot" data-order="5">
         <button id="downloads" class="tool-btn tool-icon-only" aria-label="Загрузки" title="Загрузки" aria-haspopup="menu">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8m0 0-3-3m3 3 3-3M3 13.5h10"/></svg>
           <span id="download-badge" aria-hidden="true" hidden></span>
         </button>
       </div>
-      <div id="slot-ai" class="tool-slot" data-order="3">
+      <div id="slot-ai" class="tool-slot" data-order="6">
         <button id="ai-open" class="tool-btn tool-icon-only" aria-pressed="false" aria-label="Боковая панель ИИ-чата" title="Боковая панель ИИ">
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2"/><path d="M9.8 2.8v10.4"/></svg>
         </button>
       </div>
-      <div id="slot-site" class="tool-slot" data-order="4">
+      <div id="slot-site" class="tool-slot" data-order="7">
         <div id="site" role="group" aria-label="Настройки сайта" hidden>
           <select id="zoom" aria-label="Масштаб сайта" title="Масштаб сайта">
             <option value="0.5">50%</option>
@@ -2100,6 +2121,35 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
   </div>
 
   <div id="cust-pane-tools" class="cust-groups" hidden>
+    <section class="tool-section">
+      <strong>Страница</strong>
+      <div class="tool-actions" id="shot-actions" hidden>
+        <button class="tool-chip" id="shot-page">Вся страница</button>
+        <button class="tool-chip" id="shot-viewport">Видимая часть</button>
+      </div>
+      <small id="shot-hint" hidden>PNG без панелей браузера · до 24 Мп для всей страницы</small>
+      <button class="tool-chip" id="read-page">Режим чтения</button>
+    </section>
+    <section class="tool-section">
+      <strong>Библиотека сессий</strong>
+      <small>Сохраняются адреса обычных веб-вкладок этого пространства. Набор откроется рядом с текущими вкладками.</small>
+      <input id="set-name" maxlength="80" placeholder="Название набора" aria-label="Название набора">
+      <input id="set-tags" maxlength="80" placeholder="Теги через запятую" aria-label="Теги набора">
+      <div class="tool-actions"><select id="set-color" aria-label="Цвет набора">
+        <option value="blue">Синий</option><option value="green">Зелёный</option><option value="orange">Оранжевый</option><option value="purple">Фиолетовый</option>
+      </select><button id="set-save" class="tool-chip">Сохранить</button></div>
+      <input id="set-find" type="search" placeholder="Найти по названию или тегу" aria-label="Поиск наборов">
+      <div id="saved-sets"></div>
+    </section>
+    <section class="tool-section" id="rule-panel" hidden>
+      <strong>Журнал фильтрации</strong>
+      <small>Совпадения с правилами на текущей странице, до 64 ресурсов. WebKit не подтверждает каждую блокировку.</small>
+      <div id="rule-log"></div>
+    </section>
+    <section class="tool-section">
+      <button id="tool-export" class="tool-chip">Экспорт настроек в JSON</button>
+      <small>Панель, поиск, часы, таймер сна и фильтры. Без данных сайтов, сессий и ключей.</small>
+    </section>
     <section id="release-info" hidden>
       <strong id="release-build"></strong>
       <p id="release-status" role="status"></p>
@@ -2128,10 +2178,16 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
     <div class="cust-group">
       <span class="cust-label">Панель</span>
       <button type="button" id="vis-shield" class="tool-chip" aria-pressed="true">Щит</button>
+      <button type="button" id="vis-vault" class="tool-chip" aria-pressed="true">Bitwarden</button>
+      <button type="button" id="vis-extensions" class="tool-chip" aria-pressed="true">Расширения</button>
+      <button type="button" id="vis-history" class="tool-chip" aria-pressed="true">История</button>
       <button type="button" id="vis-library" class="tool-chip" aria-pressed="true">Закладки</button>
       <button type="button" id="vis-downloads" class="tool-chip" aria-pressed="true">Загрузки</button>
       <button type="button" id="vis-ai" class="tool-chip" aria-pressed="true">Панель ИИ</button>
       <button type="button" id="vis-site" class="tool-chip" aria-pressed="true">Сайт</button>
+      <select id="tool-move" class="tool-chip" aria-label="Выбрать кнопку панели"></select>
+      <div><button type="button" class="tool-chip" id="tool-before" aria-label="Передвинуть раньше">←</button>
+      <button type="button" class="tool-chip" id="tool-after" aria-label="Передвинуть позже">→</button></div>
       <button type="button" id="order-cycle" class="order-step" title="Сдвинуть порядок кнопок" aria-label="Сдвинуть порядок кнопок">⇄ Порядок</button>
     </div>
     <div class="cust-group">
@@ -2167,6 +2223,10 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
       <button type="button" id="pal-ai" class="pal-cmd">Открыть / скрыть ИИ</button>
       <button type="button" id="pal-library" class="pal-cmd">Закладки и история</button>
       <button type="button" id="pal-downloads" class="pal-cmd">Загрузки</button>
+      <button type="button" id="pal-shot-page" class="pal-cmd">Скриншот всей страницы</button>
+      <button type="button" id="pal-shot-viewport" class="pal-cmd">Скриншот видимой части</button>
+      <button type="button" id="pal-read" class="pal-cmd">Режим чтения</button>
+      <button type="button" id="pal-sets" class="pal-cmd">Библиотека сессий и инструменты</button>
       <button type="button" id="pal-customize" class="pal-cmd">Настройки и оформление</button>
       <button type="button" id="pal-place-top" class="pal-cmd">Вкладки: Сверху</button>
       <button type="button" id="pal-place-left" class="pal-cmd">Вкладки: Слева</button>
@@ -2344,8 +2404,9 @@ const themes = new Set(['system', 'dark', 'light']);
 const accents = new Set(['copper', 'pine', 'slate']);
 const tabShapes = ['theme','round','straight'];
 const densities = new Set(['comfortable', 'compact']);
-const toolKeys = ['shield', 'library', 'downloads', 'ai', 'site'];
+const toolKeys = ['shield','vault','extensions','history', 'library', 'downloads', 'ai', 'site'];
 const slotMap = {
+  vault:'slot-vault', extensions:'slot-extensions', history:'slot-history',
   site: 'slot-site',
   shield: 'slot-shield',
   library: 'slot-library',
@@ -2377,6 +2438,11 @@ let startPage = {
 };
 
 function preferences(parsed) {
+  if (Array.isArray(parsed?.order) && parsed.order.length===5 && parsed.order.includes('library')) {
+    const order=parsed.order.slice();
+    order.splice(order.indexOf('library'),0,'vault','extensions','history');
+    parsed={...parsed,order};
+  }
   if (!parsed || !themes.has(parsed.theme) || !accents.has(parsed.accent) ||
       !densities.has(parsed.density) || !Array.isArray(parsed.order) ||
       parsed.order.length !== toolKeys.length || !toolKeys.every(k => parsed.order.includes(k))) return;
@@ -2397,6 +2463,18 @@ function applyPrefs() {
   syncTheme();
   for (const a of accents) el('accent-' + a)?.setAttribute('aria-pressed', String(prefs.accent === a));
   for (const d of densities) el('density-' + d)?.setAttribute('aria-pressed', String(prefs.density === d));
+  el('vis-vault').hidden=el('vault-key').hidden;
+  el('vis-extensions').hidden=el('extensions').hidden;
+  el('vis-history').hidden=!macKeys;
+  const picker = el('tool-move');
+  const chosen = picker.value;
+  const available=prefs.order.filter(k=>!el('vis-'+k).hidden);
+  picker.replaceChildren(...available.map((key,i) => {
+    const option = make('option','',(i+1)+' · '+el('vis-'+key).textContent);
+    option.value = key;
+    return option;
+  }));
+  picker.value = available.includes(chosen) ? chosen : available[0];
   for (let i = 0; i < prefs.order.length; i++) {
     const key = prefs.order[i];
     const slot = el(slotMap[key]);
@@ -2599,9 +2677,53 @@ let paletteVisible = false, paletteMode = 'tabs', paletteOrigin = null, paletteC
 let paletteTabs = [], paletteChoices = [], paletteHighlight = null;
 let splitPickerLeft = null;
 const paletteSearch = el('palette-search');
-const privateUnavailableCommands = new Set(['pal-ai','pal-library','pal-downloads','pal-customize']);
+const privateUnavailableCommands = new Set(['pal-shot-page','pal-shot-viewport','pal-read','pal-sets','pal-ai','pal-library','pal-downloads','pal-customize']);
 const custTabs = ['start', 'clock', 'ui', 'tools'];
+function tool(op, fields={}) {
+  if (activePrivate || !activeId) return;
+  send('browserTool',{id:activeId,op,...fields});
+}
+let sets = [];
+function tabSets(id,rows) {
+  if (id!==activeId || activePrivate || !customizeVisible || !Array.isArray(rows)) return;
+  sets=rows;
+  drawSets();
+}
+function drawSets(){
+  const list=el('saved-sets'), q=paletteFold(el('set-find').value || '');
+  list.replaceChildren();
+  for (const row of sets) {
+    if (!paletteFold(row.name+' '+row.tags).includes(q)) continue;
+    const line=make('div','saved-set');
+    line.dataset.color=row.color;
+    const open=make('button','',row.name);
+    open.append(make('small','',[row.count+' вкл.',row.tags].filter(Boolean).join(' · ')));
+    open.onclick=()=>{tool('openSet',{key:row.key});closeOverlays(false);};
+    const remove=make('button','tool-chip','×');
+    remove.setAttribute('aria-label','Удалить набор '+row.name);
+    remove.onclick=()=>{
+      if (remove.textContent!=='Удалить?') {remove.textContent='Удалить?';return;}
+      tool('removeSet',{key:row.key});
+    };
+    line.append(open,remove);
+    list.append(line);
+  }
+  if (!list.children.length) list.append(make('small','',q?'Совпадений нет':'Пока нет наборов'));
+}
+el('set-find').oninput=drawSets;
+el('set-save').onclick=()=>{
+  const name=el('set-name').value.trim();
+  if(!name){el('set-name').focus();return;}
+  el('set-find').value='';
+  tool('saveSet',{name,tags:el('set-tags').value,color:el('set-color').value});
+};
+el('tool-export').onclick=()=>tool('export');
+el('shot-actions').hidden=el('shot-hint').hidden=el('rule-panel').hidden=!macKeys;
+for(const [button,op] of [['shot-page','page'],['shot-viewport','viewport'],['read-page','reader']]){
+  el(button).onclick=()=>{if(activePrivate)return;closeOverlays(false);tool(op);};
+}
 function setCustomizeTab(name) {
+  if (name==='tools' && customizeVisible) tool('sets');
   for (const t of custTabs) {
     el('cust-tab-' + t)?.setAttribute('aria-pressed', String(t === name));
     if (el('cust-pane-' + t)) el('cust-pane-' + t).hidden = t !== name;
@@ -2658,7 +2780,9 @@ function appearance(areas) {
     el('appearance-status').textContent = '';
     el('customize-close').focus({preventScroll:true});
   }
+  const refresh = !customizeVisible && !el('cust-pane-tools').hidden;
   customizeVisible = true;
+  if (refresh) tool('sets');
   drawSplit();
 }
 const paletteFold = text => text.normalize('NFKC').toLowerCase();
@@ -2754,6 +2878,17 @@ function createPaletteResult(tab) {
   row.onclick = () => paletteSelect(choice);
   return choice;
 }
+// Match letters in order within one field. Keep short queries precise.
+function tabLetters(text, term) {
+  if (term.length < 3) return false;
+  let offset = 0;
+  for (const letter of term) {
+    const i = text.indexOf(letter, offset);
+    if (i < 0) return false;
+    offset = i + letter.length;
+  }
+  return true;
+}
 function renderPalette(reset = false) {
   const previous = paletteHighlight;
   const q = paletteFold(paletteSearch.value.slice(0,120).trim());
@@ -2778,8 +2913,9 @@ function renderPalette(reset = false) {
     for (const tab of paletteTabs) {
       if (choosingSplit && !canStartSplit(splitPickerLeft,tab.id)) continue;
       const name = paletteFold(tab.name), host = paletteFold(tab.host);
-      if (!terms.every(term => name.includes(term) || host.includes(term))) continue;
-      const rank = !q || name === q || host === q ? 0 : name.startsWith(q) || host.startsWith(q) ? 1 : 2;
+      const partial = terms.filter(term => !name.includes(term) && !host.includes(term));
+      if (!partial.every(term => tabLetters(name,term) || tabLetters(host,term))) continue;
+      const rank = partial.length ? 3 : !q || name === q || host === q ? 0 : name.startsWith(q) || host.startsWith(q) ? 1 : 2;
       matches.push({tab,rank});
     }
     matches.sort((a,b) => a.rank-b.rank || a.tab.number-b.tab.number);
@@ -2790,6 +2926,7 @@ function renderPalette(reset = false) {
     paletteChoices = [];
     for (const node of commands.children) {
       const unavailable = (activePrivate && privateUnavailableCommands.has(node.id)) ||
+        (!macKeys && node.id.startsWith('pal-shot-')) ||
         (node.id === 'pal-private-tab' && el('newPrivateTab').disabled) ||
         (node.id === 'pal-spaces' && !spaceModel) ||
         (node.id === 'pal-browser-profiles' && !browserProfiles) ||
@@ -2940,6 +3077,17 @@ for (const key of toolKeys) {
     savePrefs();
   };
 }
+for (const [button, step] of [['tool-before',-1],['tool-after',1]]) {
+  el(button).onclick = () => {
+    const i = prefs.order.indexOf(el('tool-move').value);
+    let to = i + step;
+    while (prefs.order[to] && el('vis-'+prefs.order[to]).hidden) to+=step;
+    if (activePrivate || i < 0 || to < 0 || to >= prefs.order.length) return;
+    [prefs.order[i],prefs.order[to]] = [prefs.order[to],prefs.order[i]];
+    applyPrefs();
+    savePrefs();
+  };
+}
 el('order-cycle').onclick = () => {
   const first = prefs.order.shift();
   prefs.order.push(first);
@@ -3029,6 +3177,10 @@ paletteCommand('pal-private-tab',() => send('newPrivateTab'));
 paletteCommand('pal-ai',() => { if (!activePrivate) send('aiToggle'); });
 paletteCommand('pal-library',() => { if (!activePrivate) openLibrary(); });
 paletteCommand('pal-downloads',showDownloads);
+paletteCommand('pal-shot-page',()=>tool('page'));
+paletteCommand('pal-shot-viewport',()=>tool('viewport'));
+paletteCommand('pal-read',()=>tool('reader'));
+paletteCommand('pal-sets',()=>{setCustomizeTab('tools');send('openAppearance');});
 paletteCommand('pal-customize',() => { if (!activePrivate) send('openAppearance'); });
 for (const placement of placements) {
   paletteCommand('pal-place-'+placement,() => sendValue('placement',placement));
@@ -3129,6 +3281,17 @@ el('shield').onchange = () => {
   }
 };
 function renderBlocker(state) {
+  const log=el('rule-log');
+  log.replaceChildren();
+  if (!activePrivate && state?.platform==='macos' && Array.isArray(state.matches)) {
+    const lines=new Map();
+    for(const [domain,kind] of state.matches.slice(0,64)){
+      const label=domain+' · '+kind;
+      lines.set(label,(lines.get(label)||0)+1);
+    }
+    for(const [label,n] of lines) log.append(make('div','',label+' × '+n));
+    if(!lines.size) log.textContent='Совпадений нет';
+  } else log.textContent='Нет данных для этой страницы';
   const modes = ['ready','pending','cached','failed','off'];
   const select = el('shield'), wrap = el('shield-wrap');
   if (activePrivate || !state || !modes.includes(state.state) || !['macos','preview'].includes(state.platform)) {
@@ -5214,6 +5377,10 @@ function renderTabs(state) {
   tabOrder = newOrder; orderKey = newKey;
   groups = nextGroups; groupStructure = newGroupStructure;
   const hadSplit = Boolean(usableSplit());
+  if (nextPrivate || activeId!==nextActive) {
+    sets=[]; el('saved-sets').replaceChildren();
+    for(const id of ['set-name','set-tags','set-find']) el(id).value='';
+  }
   activeId = nextActive; activePrivate = nextPrivate;
   nativePopup=state.nativePopup===true;managerEnabled=state.managerEnabled===true;
   if (splitModel && !usableSplit()) retireSplit();
@@ -5376,7 +5543,7 @@ el('release-auto').onchange = () => { if (!activePrivate) send('updates',{op:el(
 el('release-apply').onclick = () => {
   if (!activePrivate && releaseInfo?.available && !releaseInfo.busy) send('updates',{op:'install'});
 };
-window.rustleUi = {updateInfo,managerBounds,bar,tabChoice,
+window.rustleUi = {tabSets,updateInfo,managerBounds,bar,tabChoice,
   library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette, splitLayout,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {

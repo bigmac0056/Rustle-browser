@@ -74,7 +74,7 @@ function setup(platform='Win32') {
   for (const id of ['site-permissions-origin','site-permissions-rows','site-permissions-feedback',
     'site-permissions-browser','site-permissions-system','site-permissions-scope']) by('site-permissions-scroll').append(by(id));
   by('space-profile-note').raw=/<p id="space-profile-note"[^>]*>([^<]+)<\/p>/.exec(html)[1];
-  const allowed = new Set('button div p span option img'.split(' '));
+  const allowed = new Set('button div p span option img small'.split(' '));
   const events = new Map();
   const document = {body:new Element('body'),hasFocus:()=>true,getElementById:by,addEventListener:(evt,fn)=>events.set(evt,fn),
     createElement(tag) { assert.ok(allowed.has(tag),'unexpected element: '+tag); const n=new Element(tag); n.document=document; return n; },
@@ -2451,4 +2451,51 @@ test('bookmark folders preserve original indices, discard stale choices and acce
   ui.bar([]);
   ui.tabChoice(stale.serial,0);
   assert.equal(last(),stale);
+});
+
+test('ordered initials rank below exact matches and do not cross fields',()=>{
+  const {ui,input,results}=paletteFixture([
+    paletteTab('1','YouTube','video.test'),paletteTab('2','YTB','exact.test'),paletteTab('3','Yt','b.test')]);
+  ui.togglePalette();
+  input('ytb');
+  assert.deepEqual(results.children.map(n=>n.id),['palette-tab-2','palette-tab-1']);
+});
+
+test('page tools send current ID only and ignore private tabs',()=>{
+  const {ui,click,by,messages,last}=setup('MacIntel');
+  ui.tabs(snapshot('7',[paletteTab('7','Example','example.test')]));
+  click('shot-page');
+  assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'page'});
+  click('shot-viewport');
+  assert.equal(last().op,'viewport');
+  click('read-page');
+  assert.equal(last().op,'reader');
+  click('tool-export');
+  assert.equal(last().op,'export');
+  ui.appearance([[0,0,920,92],[582,92,338,488]]);
+  click('cust-tab-tools');
+  assert.equal(last().op,'sets');
+  by('set-name').value='Study';by('set-tags').value='math';by('set-color').value='blue';
+  click('set-save');
+  assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'saveSet',name:'Study',tags:'math',color:'blue'});
+  const row={name:'<test>',tags:'math',color:'blue',count:2,key:'55'};
+  ui.tabSets('7',[row]);
+  assert.match(by('saved-sets').textContent,/<test>/);
+  by('set-find').value='other';by('set-find').oninput();
+  assert.doesNotMatch(by('saved-sets').textContent,/<test>/);
+  ui.tabs(snapshot('8',[{id:'8',title:'Private',private:true}],{activePrivate:true}));
+  const count=messages.length;
+  ui.tabSets('7',[row]);click('tool-export');click('shot-page');
+  assert.equal(messages.length,count);
+  assert.equal(by('saved-sets').children.length,0);
+});
+
+test('toolbar moves one button and matcher rows are text only',()=>{
+  const {ui,click,by,last}=setup('MacIntel');
+  by('tool-move').value='downloads';click('tool-after');
+  assert.ok(last().toolbar.order.indexOf('downloads')>last().toolbar.order.indexOf('ai'));
+  const adblock={state:'ready',platform:'macos',network:true,estimate:2,
+    matches:[['tracker.test','script'],['tracker.test','script']]};
+  ui.tabs(snapshot('1',[{id:'1',title:'Example'}],{adblock}));
+  assert.match(by('rule-log').textContent,/tracker.test · script × 2/);
 });

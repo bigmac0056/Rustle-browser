@@ -113,9 +113,9 @@ impl Rules {
     // This is deliberately not a network interception counter. Usually the DOM
     // cannot describe all WebKit-blocked subresources or their actual method.
     #[cfg(any(target_os = "macos", test))]
-    pub fn estimate(&self, document_url: &str, candidates: &[Candidate]) -> usize {
+    pub fn estimate(&self, document_url: &str, candidates: &[Candidate]) -> Vec<(String, String)> {
         if !self.document_blocks(document_url) {
-            return 0;
+            return Vec::new();
         }
         let mut seen = HashSet::new();
         candidates
@@ -128,7 +128,11 @@ impl Rules {
                     && seen.insert((&item.url, &item.resource_type))
                     && self.matches(&item.url, document_url, &item.resource_type, "GET")
             })
-            .count()
+            .filter_map(|item| {
+                let url = Url::parse(&item.url).ok()?;
+                Some((url.host_str()?.to_owned(), item.resource_type.clone()))
+            })
+            .collect()
     }
 
     #[cfg(any(not(target_os = "linux"), test))]
@@ -819,7 +823,10 @@ mod tests {
                 resource_type: "script".into(),
             })
             .collect();
-        assert_eq!(base.estimate("http://localhost:1234/", &candidates), 1);
+        assert_eq!(
+            base.estimate("http://localhost:1234/", &candidates),
+            vec![("localhost".to_owned(), "script".to_owned())]
+        );
     }
 
     #[test]
