@@ -2,6 +2,26 @@
 ((hosts) => {
   if (location.protocol !== 'https:' || !hosts.includes(location.hostname.replace(/\.$/, ''))) return;
 
+  // Feed ads are separate from player ad slots. Match the ad renderer, never
+  // a translated label or a title. CSS follows SPA updates and recycled cards.
+  if (typeof document !== 'undefined') {
+    const ads = ':is(ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytm-promoted-sparkles-web-renderer,ytm-ad-slot-renderer,ad-slot-renderer)';
+    const css = ads + ', :is(ytd-rich-item-renderer,ytm-rich-item-renderer,yt-lockup-view-model):has(' + ads + ') { display:none !important }';
+    const install = () => {
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      } catch {
+        const style = document.createElement('style');
+        style.textContent = css;
+        (document.head || document.documentElement)?.append(style);
+      }
+    };
+    if (document.documentElement) install();
+    else document.addEventListener('DOMContentLoaded', install, {once:true});
+  }
+
   // Work on decoded player objects only. Keep the original streams, captions,
   // status, tracking parameters and object identity. No media URL is blocked.
   const owns = Function.call.bind(Object.prototype.hasOwnProperty);

@@ -11,6 +11,8 @@ function page(hostname = 'www.youtube.com', protocol = 'https:') {
   const run = code => vm.runInContext(code, context);
   run(`
     const window = globalThis;
+    const document = {documentElement:{},adoptedStyleSheets:['existing']};
+    class CSSStyleSheet { replaceSync(css) { this.css = css; } }
     class Response {
       constructor(value) { this.value = value; }
       async json() { return this.value; }
@@ -72,4 +74,15 @@ test('non-HTTPS, excluded and lookalike hosts keep every native API intact', () 
       Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response').get === original[2] &&
       !Object.hasOwn(window, 'ytInitialPlayerResponse')`), true);
   }
+});
+
+test('feed rules hide ad renderers only for enabled HTTPS hosts and preserve site sheets',()=>{
+  const run=page();
+  assert.equal(run('document.adoptedStyleSheets[0]'),'existing');
+  const css=run('document.adoptedStyleSheets[1].css');
+  assert.match(css,/ytd-ad-slot-renderer/);
+  assert.match(css,/ytd-rich-item-renderer.*:has/);
+  assert.doesNotMatch(css,/title|badge|aria-label/);
+  for(const run of [page('www.youtube.com.example'),page('www.youtube.com','http:'),page('music.youtube.com')])
+    assert.equal(run('document.adoptedStyleSheets.length'),1);
 });
