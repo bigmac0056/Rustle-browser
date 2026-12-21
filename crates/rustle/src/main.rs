@@ -43,6 +43,7 @@ mod split_view;
 mod sponsor;
 mod storage;
 mod tabs;
+mod translation;
 mod updates;
 mod view;
 mod wallpaper;
@@ -71,6 +72,10 @@ use tao::{
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 enum Message {
+    Translate(String),
+    TranslationCapture(u64, String),
+    TranslationReply(u64, Result<Vec<String>, String>),
+    TranslationApplied(u64, usize),
     #[cfg(target_os = "macos")]
     PageSize(ViewKey, String, String, bool),
     #[cfg(target_os = "macos")]

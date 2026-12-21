@@ -560,6 +560,12 @@ body[data-window-controls="true"] #tabactions { padding-left: 32px; }
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
+#translate-page {
+  display:grid; place-items:center; flex:none; width:27px; height:26px;
+  border:0; border-radius:8px; background:transparent; color:var(--text-secondary);
+}
+#translate-page:hover, #translate-page:focus-visible { color:var(--accent); background:var(--accent-ring); }
+#translate-page[hidden] { display:none; }
 #url-status {
   display: inline-flex;
   align-items: center;
@@ -1881,6 +1887,9 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
           <svg id="url-ico-http" class="ico ico-sm" viewBox="0 0 16 16" hidden><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 11h.01"/></svg>
         </span>
         <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Поиск или адрес сайта" aria-label="Адрес или поиск">
+        <button type="button" id="translate-page" hidden aria-label="Перевести страницу или вернуть оригинал" title="Перевести / Оригинал · Правый клик — выделение · Язык в меню Вид → Перевод">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h12M8 2v3m3 0c-1 5-4 9-9 12M5 9l6 6m1 6 5-12 5 12m-8-4h6"/></svg>
+        </button>
       </form>
       <form id="finder" hidden>
         <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m10.3 10.3 3 3"/></svg>
@@ -2683,6 +2692,13 @@ function tool(op, fields={}) {
   if (activePrivate || !activeId) return;
   send('browserTool',{id:activeId,op,...fields});
 }
+const translateButton = el('translate-page');
+translateButton.onmousedown = e => e.preventDefault();
+function translatePage(selection) {
+  if (!activePrivate && cleanUrl(current)) tool('translate',{selection});
+}
+translateButton.onclick = () => translatePage(false);
+translateButton.oncontextmenu = e => { e.preventDefault(); translatePage(true); };
 let sets = [];
 function tabSets(id,rows) {
   if (id!==activeId || activePrivate || !customizeVisible || !Array.isArray(rows)) return;
@@ -3794,6 +3810,7 @@ function cleanUrl(raw) {
   } catch (_) { return null; }
 }
 function updateLibraryActions() {
+  translateButton.hidden = activePrivate || !cleanUrl(current);
   const item = el('bookmark-add');
   item.disabled = activePrivate || !libraryCanAdd || !cleanUrl(current);
   item.title = activePrivate ? 'Приватные страницы нельзя добавить в закладки'
@@ -5382,6 +5399,7 @@ function renderTabs(state) {
     for(const id of ['set-name','set-tags','set-find']) el(id).value='';
   }
   activeId = nextActive; activePrivate = nextPrivate;
+  translateButton.hidden = activePrivate || !cleanUrl(current);
   nativePopup=state.nativePopup===true;managerEnabled=state.managerEnabled===true;
   if (splitModel && !usableSplit()) retireSplit();
   else if (reoriented) endSplitDrag(false);

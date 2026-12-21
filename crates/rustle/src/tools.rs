@@ -78,12 +78,34 @@ fn portable(c: &Config) -> Value {
         "clock_size":c.start_page.clock_size,"clock_date":c.start_page.clock_date,
         "clock_seconds":c.start_page.clock_seconds,"clock_12h":c.start_page.clock_12h}})
 }
+fn translation_scope(obj: &Value) -> Option<&'static str> {
+    let fields = obj.as_object()?;
+    if fields.len() != 5
+        || obj["action"] != "browserTool"
+        || obj["op"] != "translate"
+        || obj["v"].as_u64() != Some(1)
+        || !obj["id"].is_string()
+    {
+        return None;
+    }
+    Some(if obj["selection"].as_bool()? {
+        "selection"
+    } else {
+        "page"
+    })
+}
+
 impl App {
     pub(super) fn browser_tool(&mut self, obj: &Value) -> AppResult<()> {
         let op = obj["op"].as_str().unwrap_or("");
         let field = |k: &str| obj[k].as_str().unwrap_or("").trim().to_owned();
         let tab = &self.tabs[self.current()];
         match op {
+            "translate" if backend::is_network(tab.url()) => {
+                if let Some(scope) = translation_scope(obj) {
+                    self.translation_command(scope)?;
+                }
+            }
             "reader" if backend::is_network(tab.url()) => {
                 self.content()
                     .evaluate_script(include_str!("../assets/reader.js"))?;
@@ -324,6 +346,18 @@ mod tests {
         }
         set.urls.clear();
         assert!(!valid(&set));
+    }
+    #[test]
+    fn translation_ipc_accepts_only_a_boolean_scope_and_no_content() {
+        let mut command =
+            json!({"v":1,"action":"browserTool","op":"translate","id":"7","selection":false});
+        assert_eq!(translation_scope(&command), Some("page"));
+        command["selection"] = json!("true");
+        assert_eq!(translation_scope(&command), None);
+        command["selection"] = json!(true);
+        assert_eq!(translation_scope(&command), Some("selection"));
+        command["text"] = json!("untrusted");
+        assert_eq!(translation_scope(&command), None);
     }
     #[test]
     fn settings_export_does_not_serialize_profile_data() {

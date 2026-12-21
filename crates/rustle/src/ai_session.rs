@@ -148,6 +148,13 @@ impl AiSession {
             .ok_or("Слишком много действий. Перезапустите Rustle.")?;
         Ok(self.serial)
     }
+    pub(crate) fn translation_provider(&self) -> Option<AiProfile> {
+        if !self.writable {
+            return None;
+        }
+        self.chosen(self.selected.as_deref()?)
+            .filter(|p| p.max_context_chars > 0)
+    }
     pub(super) fn compare_provider(&self) -> Option<AiProfile> {
         if self.active.is_some()
             || self.capture.is_some()

@@ -162,6 +162,8 @@ pub fn recent_pages(owner: u64, visits: Vec<crate::storage::HistoryVisit>) {
 
 pub struct ProcessMenu {
     #[cfg(target_os = "macos")]
+    _translation: translation_menu::Observer,
+    #[cfg(target_os = "macos")]
     _menu: Menu,
 }
 
@@ -387,6 +389,33 @@ fn browser_menu(owner: Option<u64>) -> crate::AppResult<Menu> {
             || !matches!(action, Action::NewPrivateTab | Action::Profiles);
         section.append(&MenuItem::with_id(id, title, enabled, accelerator))?;
     }
+    let translate = Submenu::new("Перевод", true);
+    let languages = Submenu::new("Язык перевода", true);
+    let add = |menu: &Submenu, op: &str, title: &str, key: Option<Code>| {
+        let prefix = owner.map_or(String::new(), |id| format!("{id}:"));
+        menu.append(&MenuItem::with_id(
+            format!("{prefix}translate/{op}"),
+            title,
+            true,
+            key.map(|k| Accelerator::new(CMD_OR_CTRL | Modifiers::SHIFT, k)),
+        ))
+    };
+    add(&translate, "page", "Перевести страницу", Some(Code::KeyL))?;
+    add(
+        &translate,
+        "selection",
+        "Перевести выделение",
+        Some(Code::KeyU),
+    )?;
+    add(&translate, "restore", "Оригинал / остановить перевод", None)?;
+    translate.append(&PredefinedMenuItem::separator())?;
+    for (code, label) in crate::translation::LANGUAGES {
+        add(&languages, code, label, None)?;
+    }
+    translate.append(&languages)?;
+    add(&translate, "always", "Автоперевод английского…", None)?;
+    add(&translate, "never", "Исключение для этого сайта…", None)?;
+    view.append(&translate)?;
     menu.append_items(&[&file, &edit, &view, &history, &bookmarks, &profiles, &tabs])?;
     #[cfg(target_os = "macos")]
     {
@@ -497,6 +526,14 @@ impl ProcessMenu {
                 .0
                 .split_once(':')
                 .and_then(|(owner, action)| Some((owner.parse::<u64>().ok()?, action)));
+            if let Some((owner, id)) = owner_and_action
+                && let Some(op) = id.strip_prefix("translate/")
+            {
+                let _ = proxy
+                    .for_window(owner)
+                    .send_event(Message::Translate(op.to_owned()));
+                return;
+            }
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             if let Some((owner, id)) = owner_and_action
                 && let Some(choice) = id.strip_prefix("panel/")
@@ -513,6 +550,8 @@ impl ProcessMenu {
             }
         })));
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            _translation: translation_menu::Observer::install(),
             #[cfg(target_os = "macos")]
             _menu: menu,
         })
@@ -1037,4 +1076,83 @@ pub fn tab_popup(window: &Window, labels: &[serde_json::Value]) -> crate::AppRes
         popup.show_context_menu_for_nsview(window.ns_view().cast(), None);
     }
     Ok(CHOICE.take())
+}
+
+// WebKit owns the native edit menu. Reuse our live application menu item's
+// target and selector, without a navigation handler or script message bridge.
+#[cfg(target_os = "macos")]
+mod translation_menu {
+    use objc2::{MainThreadMarker, rc::Retained, runtime::ProtocolObject};
+    use objc2_app_kit::{
+        NSApplication, NSMenu, NSMenuDidBeginTrackingNotification,
+        NSUserInterfaceItemIdentification,
+    };
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSString};
+    use std::ptr::NonNull;
+
+    pub(super) struct Observer(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+    impl Observer {
+        pub(super) fn install() -> Self {
+            let callback = block2::RcBlock::new(|n: NonNull<NSNotification>| {
+                let Some(m) = MainThreadMarker::new() else {
+                    return;
+                };
+                // SAFETY: notification is valid during synchronous delivery.
+                let Some(menu) = unsafe { n.as_ref() }
+                    .object()
+                    .and_then(|o| o.downcast::<NSMenu>().ok())
+                else {
+                    return;
+                };
+                if !menu.itemArray().iter().any(|item| {
+                    item.identifier()
+                        .is_some_and(|id| id.to_string() == "WKMenuItemIdentifierCopy")
+                }) {
+                    return;
+                }
+                let name = NSString::from_str("Перевести выделение");
+                if menu.itemWithTitle(&name).is_some() {
+                    return;
+                }
+                let Some(source) = NSApplication::sharedApplication(m)
+                    .mainMenu()
+                    .and_then(|a| a.itemWithTitle(&NSString::from_str("Вид")))
+                    .and_then(|i| i.submenu())
+                    .and_then(|a| a.itemWithTitle(&NSString::from_str("Перевод")))
+                    .and_then(|i| i.submenu())
+                    .and_then(|a| a.itemWithTitle(&name))
+                else {
+                    return;
+                };
+                let (Some(action), Some(target)) = (source.action(), source.target()) else {
+                    return;
+                };
+                // SAFETY: the application menu retains this exact target for
+                // the process menu lifetime. Both items have a sender argument.
+                unsafe {
+                    let entry = menu.addItemWithTitle_action_keyEquivalent(
+                        &name,
+                        Some(action),
+                        &NSString::from_str(""),
+                    );
+                    entry.setTarget(Some(&target));
+                }
+            });
+            // SAFETY: capture-free block. Ignore notifications off main thread.
+            Self(unsafe {
+                NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                    Some(NSMenuDidBeginTrackingNotification),
+                    None,
+                    None,
+                    &callback,
+                )
+            })
+        }
+    }
+    impl Drop for Observer {
+        fn drop(&mut self) {
+            // SAFETY: unregister our own retained observer once.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver((*self.0).as_ref()) }
+        }
+    }
 }

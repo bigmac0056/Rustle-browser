@@ -63,6 +63,8 @@ pub(crate) mod reviewed_smoke;
 mod spaces;
 #[path = "tools.rs"]
 mod tools;
+#[path = "translate_view.rs"]
+mod translate_view;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 #[path = "windows_split.rs"]
@@ -230,6 +232,7 @@ pub struct App {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     panel: panel_ui::State,
     ai_view: Option<WryView>,
+    translation: translate_view::State,
     compare: ai_compare::State,
     ai: AiSession,
     review: Option<reviewed::Review>,
@@ -734,6 +737,7 @@ impl App {
             appearance: false,
             menu,
             ai_view: None,
+            translation: Default::default(),
             compare: Default::default(),
             review: None,
             review_available: None,
@@ -3505,6 +3509,7 @@ impl App {
             return Ok(());
         }
         if started {
+            self.translation.invalidate(key);
             t.sponsor_id = None;
         }
         t.busy = started && event_url != ABOUT;
@@ -3938,6 +3943,7 @@ impl App {
             }
             self.request_metadata(i, false)?;
         }
+        self.translation_tick()?;
         self.update_sponsor();
         self.compare_tick()?;
         if self.dirty && !self.in_private() && self.last_save.elapsed() >= Duration::from_secs(1) {
@@ -3981,6 +3987,10 @@ impl App {
             self.split_focus_from_responder()?;
         }
         match m {
+            Message::Translate(op) => self.translation_command(op)?,
+            Message::TranslationCapture(id, raw) => self.translation_captured(*id, raw)?,
+            Message::TranslationReply(id, reply) => self.translation_reply(*id, reply)?,
+            Message::TranslationApplied(id, count) => self.translation_applied(*id, *count)?,
             Message::Shell(body) => self.shell_command(body)?,
             #[cfg(target_os = "macos")]
             Message::PageSize(key, address, size, retry) => {

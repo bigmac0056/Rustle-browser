@@ -2464,6 +2464,12 @@ test('ordered initials rank below exact matches and do not cross fields',()=>{
 test('page tools send current ID only and ignore private tabs',()=>{
   const {ui,click,by,messages,last}=setup('MacIntel');
   ui.tabs(snapshot('7',[paletteTab('7','Example','example.test')]));
+  ui.page('https://example.test/',false,false);
+  assert.equal(by('translate-page').hidden,false);
+  click('translate-page');
+  assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'translate',selection:false});
+  by('translate-page').oncontextmenu({preventDefault(){}});
+  assert.equal(last().selection,true);
   click('shot-page');
   assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'page'});
   click('shot-viewport');
@@ -2485,6 +2491,7 @@ test('page tools send current ID only and ignore private tabs',()=>{
   assert.doesNotMatch(by('saved-sets').textContent,/<test>/);
   ui.tabs(snapshot('8',[{id:'8',title:'Private',private:true}],{activePrivate:true}));
   const count=messages.length;
+  assert.equal(by('translate-page').hidden,true);click('translate-page');
   ui.tabSets('7',[row]);click('tool-export');click('shot-page');
   assert.equal(messages.length,count);
   assert.equal(by('saved-sets').children.length,0);
