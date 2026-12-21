@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="title">
+  <title id="title">Rustle Browser</title>
+  <defs>
+    <linearGradient id="sky" x2=".95" y2=".25">
+      <stop stop-color="#131e2d"/><stop offset=".38" stop-color="#263849"/><stop offset=".7" stop-color="#b96b56"/><stop offset="1" stop-color="#ff9959"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#fff6c9"/><stop offset="1" stop-color="#ffc17b"/></linearGradient>
+    <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#ffad71"/><stop offset="1" stop-color="#a8675e"/></linearGradient>
+    <clipPath id="edge"><rect width="1200" height="300" rx="22"/></clipPath>
+    <path id="pine" d="M0 0l-4 16 2-1-5 12 4-1-7 14 4-1-7 16 11-2v8h4v-8l11 2-7-16 4 1-7-14 4 1-5-12 2 1z"/>
+    <g id="stand"><use href="#pine" transform="translate(0 12) scale(.8)"/><use href="#pine" x="15"/><use href="#pine" transform="translate(28 24) scale(.6)"/><use href="#pine" transform="translate(38 17) scale(.72)"/></g>
+  </defs>
+  <g clip-path="url(#edge)">
+    <path fill="url(#sky)" d="M0 0h1200v300H0z"/>
+    <circle cx="903" cy="137" r="98" fill="url(#sun)"/>
+    <g fill="#fff2d0" opacity=".38">
+      <path d="M605 108l169-5 89 5zm357-32 151-6 91 6zm-78 61 166-5 86 5z"/>
+      <circle cx="490" cy="45" r="2"/><circle cx="579" cy="80" r="1.5"/><circle cx="644" cy="34" r="1"/><circle cx="90" cy="40" r="1.4"/>
+    </g>
+    <path fill="#ac5c4e" d="M490 240l172-77 56 10 55-33 64 28 59-13 30 8 83-51 25 11 32-18 62 42 74-13v124H490z"/>
+    <path fill="#75454a" d="M491 239l128-88 56-8 39-34 27 21 19 5 75 52 67-12 78 25 78-59 44-10 60-48 43 28v148H491z"/>
+    <path fill="#463646" d="M557 237l88-54 61-17 101 21 67 28 93-16 44-30 32 4 73-40 86-29v140z"/>
+    <path fill="url(#lake)" d="M620 227h580v73H620z"/>
+    <path fill="#ffda94" d="M814 230h182l-106 3zm31 11 102-3 40 3zm-63 11 114-4 63 4zm43 11 109-3 32 3zm53 16 78-4 62 4z"/>
+    <path fill="#232633" d="M0 244l384-24 112-29 65-53 27 13 36 1 69 44 66 7 112 25H0zm920-16 87-17 91-36 102-19v72z"/>
+    <path fill="#101c27" d="M0 214l249 22 110-23 83 11 57-21 85 8 112 29 102 12-104 6 223 42H0zm880 86 144-39-85-7 140-26 121-29v101z"/>
+    <g fill="#101c27">
+      <use href="#stand" transform="translate(473 137) scale(1.2)"/><use href="#stand" x="521" y="153"/>
+      <use href="#stand" transform="translate(563 176) scale(.7)"/><use href="#stand" transform="translate(596 180) scale(.78)"/>
+      <use href="#stand" transform="translate(631 200) scale(.5)"/><use href="#stand" transform="translate(660 207) scale(.55)"/>
+      <use href="#stand" transform="translate(1066 202) scale(.57)"/><use href="#stand" x="1094" y="170"/>
+      <use href="#stand" transform="translate(1143 119) scale(1.65)"/>
+    </g>
+    <path fill="none" stroke="#322935" stroke-width="3" stroke-linecap="round" d="M784 77q12-1 18 7 4-11 17-14m-68 23q8-1 13 4 3-7 11-8m58-44q7 0 10 4 3-6 10-7"/>
+    <g font-family="Helvetica Neue,Helvetica,Arial,sans-serif" font-weight="700">
+      <text x="80" y="164" font-size="114" letter-spacing="-6" fill="#fff9ef">Rustle</text>
+      <text x="89" y="208" font-size="19" letter-spacing="10" fill="#ffac72">BROWSER</text>
+    </g>
+  </g>
+</svg>
