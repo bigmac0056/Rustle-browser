@@ -101,6 +101,40 @@ impl App {
         let field = |k: &str| obj[k].as_str().unwrap_or("").trim().to_owned();
         let tab = &self.tabs[self.current()];
         match op {
+            #[cfg(target_os = "macos")]
+            "memory" | "memorySave" | "memoryFree" if self.appearance => {
+                if op == "memorySave" {
+                    self.budget
+                        .save(&self.dir, serde_json::from_value(obj["settings"].clone())?)?;
+                } else if op == "memoryFree" {
+                    let keys = self
+                        .tabs
+                        .iter()
+                        .filter(|t| t.id != self.active && !t.private && t.view.is_some())
+                        .map(Tab::key)
+                        .collect();
+                    self.budget.request(keys);
+                }
+                let (total, usage) = crate::memory_saver::sample(&self.tabs);
+                let rows: Vec<_> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.private && self.tab_visible(t))
+                    .map(|t| {
+                        json!({
+                            "id": t.id.to_string(),
+                            "live": t.view.is_some(),
+                            "bytes": usage.get(&t.id)
+                        })
+                    })
+                    .collect();
+                let data =
+                    json!({"total":total,"settings":self.budget.settings,"rows":rows,"op":op});
+                self.shell_js(&format!(
+                    "window.rustleUi.memory('{}',{})",
+                    self.active, data
+                ))?;
+            }
             "translate" if backend::is_network(tab.url()) => {
                 if let Some(scope) = translation_scope(obj) {
                     self.translation_command(scope)?;

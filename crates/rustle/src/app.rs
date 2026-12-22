@@ -803,7 +803,7 @@ impl App {
             split_published: Default::default(),
             poll_stamp: 0,
             #[cfg(target_os = "macos")]
-            budget: Default::default(),
+            budget: crate::memory_saver::Budget::load(&dir),
             #[cfg(target_os = "macos")]
             browser_prompt: crate::default_browser::Prompt::new(normal && memory.is_none()),
             shell_ready: false,
@@ -2169,6 +2169,8 @@ impl App {
             self.cancel_palette_focus();
             self.ai_invalidate("Вкладка изменилась. Сформируйте предпросмотр заново.");
             let old = self.current();
+            #[cfg(target_os = "macos")]
+            self.budget.done(self.tabs[index].key());
             self.tabs[old].inactive_since = Instant::now();
             if self.tabs[old].private == self.tabs[index].private {
                 for (idx, action) in [(old, "leave"), (index, "return")] {
@@ -3780,6 +3782,10 @@ impl App {
                 self.tabs[i].inactive_since = Instant::now();
             }
         }
+        #[cfg(target_os = "macos")]
+        if p.offload {
+            self.budget.done(key);
+        }
         if refresh_icons {
             self.publish_bar()?;
         }
@@ -3801,7 +3807,11 @@ impl App {
         }
         let delay = self.config.inactivity_seconds;
         #[cfg(target_os = "macos")]
-        let delay = self.budget.delay(delay, t.space != self.spaces.active);
+        let delay = if self.budget.manual(t.key()) {
+            1
+        } else {
+            self.budget.delay(delay, t.space != self.spaces.active)
+        };
         if t.id == self.active
             || !t.eligible(delay)
             || self
@@ -3936,6 +3946,8 @@ impl App {
             {
                 self.tabs[i].pending = None;
                 if p.offload {
+                    #[cfg(target_os = "macos")]
+                    self.budget.done(self.tabs[i].key());
                     self.tabs[i].inactive_since = Instant::now();
                 }
             }
@@ -3957,17 +3969,7 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             self.sample_blocker()?;
-            self.budget.update(
-                self.tabs
-                    .iter()
-                    .filter(|t| {
-                        t.id != self.active
-                            && !t.private
-                            && t.view.is_some()
-                            && backend::is_network(t.url())
-                    })
-                    .count(),
-            );
+            self.budget.update(&self.tabs, self.active);
         }
         if let Some((i, _)) = self
             .tabs

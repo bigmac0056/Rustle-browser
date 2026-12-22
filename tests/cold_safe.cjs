@@ -37,3 +37,23 @@ test('protects component trees', () => {
   assert.equal(eligible([], false, [{localName: 'draft-editor'}]), false);
   assert.equal(eligible([], false, [{localName: 'article'}]), true);
 });
+
+const videoProbe = new vm.Script(fs.readFileSync(__dirname+'/../crates/rustle/assets/youtube-cold.js','utf8'));
+function videoEligible(fields, edited=false, playing=false) {
+  const document = {
+    readyState:'complete', hasFocus:()=>false, querySelector:()=>null,
+    querySelectorAll:q=>q==='video,audio'?[{paused:!playing}]:q.startsWith('input,')?fields:[]
+  };
+  return videoProbe.runInNewContext({document, location:{origin:'https://www.youtube.com',pathname:'/watch'},
+    window:{__rustleUneditedVideoPage:!edited}});
+}
+test('YouTube permits an empty uploader and automatic share checkbox only while unedited',()=>{
+  const file={type:'file',files:[],matches:q=>q==='input,textarea'};
+  const share={type:'checkbox',checked:true,defaultChecked:false,matches:q=>q==='input,textarea'||q.includes('ytp-share-panel-include-playlist-checkbox')};
+  assert.equal(videoEligible([file,share]),true);
+  assert.equal(videoEligible([file,share],true),false);
+  assert.equal(videoEligible([file,share],false,true),false);
+  assert.equal(videoEligible([{...file,files:[{}]}]),false);
+  assert.equal(videoEligible([{...file,type:'text',value:'draft',defaultValue:''}]),false);
+  assert.equal(videoEligible([{...share,matches:file.matches}]),false);
+});

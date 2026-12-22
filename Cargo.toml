@@ -12,3 +12,8 @@ publish = false
 tao = "=0.38.0"
 wry = "=0.58.2"
 rustle-core = { path = "crates/rustle-core" }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+opt-level = "s"

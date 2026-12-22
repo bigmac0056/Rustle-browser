@@ -33,6 +33,7 @@ webkit2gtk = { version = "=3.1.0", features = ["v2_40"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
 block2 = "=0.6.2"
+libc = "=0.2.191"
 objc2 = "=0.6.5"
 objc2-app-kit = {version="=0.3.2",default-features=false, features=["std","NSAlert","NSMenu","NSMenuItem","NSUserInterfaceItemIdentification","NSTextView","NSText","NSApplication","NSButton","NSButtonCell","NSControl","NSScrollView","NSPopover","NSViewController","NSImage","NSBox","NSColor","NSBitmapImageRep","NSImageRep","NSResponder","NSView","NSWindow","NSWorkspace","NSTextField","NSFont","block2"]}
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSNotification","NSOperation","block2", "NSURL", "NSString", "NSError", "NSArray", "NSFileManager", "NSPathUtilities", "NSBundle"] }

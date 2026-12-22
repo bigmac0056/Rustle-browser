@@ -12,3 +12,6 @@ To reproduce, place oss-dist-chrome-2026.11.2.zip from
 https://github.com/bitwarden/clients/releases/tag/browser-v2026.11.2
 in an empty directory and run
 python3 Bitwarden-prepare.py.txt --manager --oss-dir /path/to/directory
+
+Rustle verifies the full adapted OSS tree and omits files ending in .map
+(debugging source maps) when copying the tree into the application.

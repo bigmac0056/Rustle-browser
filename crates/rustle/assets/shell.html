@@ -1884,6 +1884,11 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
 .saved-set[data-color="orange"] button:first-child {border-color:#df862f}
 .saved-set[data-color="purple"] button:first-child {border-color:#9365cb}
 #rule-log {max-height:190px;overflow:auto;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
+#memory-tasks { max-height:215px; overflow:auto; font-size:12px }
+#memory-tasks > div { display:flex; align-items:baseline; gap:10px; padding:6px 0 }
+#memory-tasks span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#memory-tasks small, #memory-total { font-variant-numeric:tabular-nums }
+#memory-panel select { width:100% }
 </style>
 <style id="glass-style"></style>
 <style id="split-geometry-style"></style>
@@ -2162,6 +2167,31 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
   </div>
 
   <div id="cust-pane-tools" class="cust-groups" hidden>
+    <section class="tool-section" id="memory-panel" hidden>
+      <strong>Диспетчер задач</strong>
+      <small id="memory-total"></small>
+      <div id="memory-tasks"></div>
+      <button class="tool-chip" id="memory-free">Выгрузить фоновые вкладки</button>
+      <small>Во всех пространствах окна. Воспроизведение, звонки, загрузки и страницы с изменёнными формами защищены.</small>
+      <select id="memory-mode" aria-label="Режим памяти">
+        <option value="eco">Экономный · до 3 вкладок</option>
+        <option value="balanced">Сбалансированный · до 4</option>
+        <option value="fast">Производительный · до 5</option>
+      </select>
+      <select id="memory-limit" aria-label="Мягкий лимит памяти окна">
+        <option value="0">Без лимита ОЗУ</option>
+        <option value="512">512 МиБ</option>
+        <option value="1024">1 ГиБ</option>
+        <option value="2048">2 ГиБ</option>
+        <option value="3072">3 ГиБ</option>
+        <option value="4096">4 ГиБ</option>
+        <option value="6144">6 ГиБ</option>
+        <option value="8192">8 ГиБ</option>
+      </select>
+      <small>Лимиты мягкие. Учитываются процесс Rustle и обычные страницы окна без графики и сети. Общий процесс учитывается один раз.</small>
+      <button class="tool-chip" id="memory-save">Сохранить режим и лимит</button>
+      <small role="status" id="memory-note"></small>
+    </section>
     <section class="tool-section">
       <strong>Страница</strong>
       <div class="tool-actions" id="shot-actions" hidden>
@@ -2770,8 +2800,48 @@ el('shot-actions').hidden=el('shot-hint').hidden=el('rule-panel').hidden=!macKey
 for(const [button,op] of [['shot-page','page'],['shot-viewport','viewport'],['read-page','reader']]){
   el(button).onclick=()=>{if(activePrivate)return;closeOverlays(false);tool(op);};
 }
+let memoryTimer, memoryLoaded=false;
+el('memory-panel').hidden=!macKeys;
+function stopMemory(){
+  clearTimeout(memoryTimer);
+  memoryLoaded=false;
+  el('memory-tasks').replaceChildren();
+  el('memory-total').textContent=el('memory-note').textContent='';
+}
+function requestTools(){
+  if(macKeys) tool('memory');
+  tool('sets');
+}
+function memory(id, data){
+  if (!macKeys || activePrivate || id!==activeId || !customizeVisible ||
+      el('cust-pane-tools').hidden || !Array.isArray(data?.rows)) return;
+  if (!memoryLoaded || data.op==='memorySave') {
+    el('memory-mode').value=data.settings.mode;
+    el('memory-limit').value=String(data.settings.limit);
+    memoryLoaded=true;
+  }
+  if(data.op==='memorySave') el('memory-note').textContent='Настройки сохранены';
+  if(data.op==='memoryFree') el('memory-note').textContent='Запрошена выгрузка безопасных вкладок';
+  const fmt=n=>Number.isFinite(n) && n>0 ? Math.round(n/1048576)+' МиБ' : '—';
+  el('memory-total').textContent=fmt(data.total)+' · открыто в пространстве '+data.rows.length;
+  const list=el('memory-tasks');
+  list.replaceChildren();
+  for(const row of data.rows){
+    const node=nodes.get(row.id);
+    if(!node) continue;
+    const item=make('div');
+    item.append(make('span','',node.text.textContent),make('small','',row.live?fmt(row.bytes):'Выгружена'));
+    list.append(item);
+  }
+  clearTimeout(memoryTimer);
+  memoryTimer=setTimeout(()=>tool('memory'),3000);
+}
+el('memory-save').onclick=()=>{if(memoryLoaded) tool('memorySave',{settings:{
+  mode:el('memory-mode').value,limit:Number(el('memory-limit').value)}});};
+el('memory-free').onclick=()=>tool('memoryFree');
 function setCustomizeTab(name) {
-  if (name==='tools' && customizeVisible) tool('sets');
+  if(name!=='tools') stopMemory();
+  if (name==='tools' && customizeVisible) requestTools();
   for (const t of custTabs) {
     el('cust-tab-' + t)?.setAttribute('aria-pressed', String(t === name));
     if (el('cust-pane-' + t)) el('cust-pane-' + t).hidden = t !== name;
@@ -2808,6 +2878,7 @@ function appearance(areas) {
     chrome.removeAttribute('style');
     panel.hidden = true;
     customizeVisible = false;
+    stopMemory();
     drawSplit();
     return;
   }
@@ -2830,7 +2901,7 @@ function appearance(areas) {
   }
   const refresh = !customizeVisible && !el('cust-pane-tools').hidden;
   customizeVisible = true;
-  if (refresh) tool('sets');
+  if (refresh) requestTools();
   drawSplit();
 }
 const paletteFold = text => text.normalize('NFKC').toLowerCase();
@@ -5458,6 +5529,7 @@ function renderTabs(state) {
   groups = nextGroups; groupStructure = newGroupStructure;
   const hadSplit = Boolean(usableSplit());
   if (nextPrivate || activeId!==nextActive) {
+    stopMemory();
     sets=[]; el('saved-sets').replaceChildren();
     for(const id of ['set-name','set-tags','set-find']) el(id).value='';
   }
@@ -5625,7 +5697,7 @@ el('release-auto').onchange = () => { if (!activePrivate) send('updates',{op:el(
 el('release-apply').onclick = () => {
   if (!activePrivate && releaseInfo?.available && !releaseInfo.busy) send('updates',{op:'install'});
 };
-window.rustleUi = {tabSets,updateInfo,managerBounds,bar,tabChoice,
+window.rustleUi = {memory,tabSets,updateInfo,managerBounds,bar,tabChoice,
   library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette, splitLayout,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {

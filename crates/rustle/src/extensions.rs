@@ -43,6 +43,8 @@ fn verified(root: &Path) -> bool {
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     digest == "a5a05abb27dc201cbcf97c1762b09304dda42ccf5a4401a9365fb639aa170a66"
+        // Same pinned OSS tree with debugging source maps omitted.
+        || digest == "b26e842231b167d61c701295509b24a2b4d4aaf237bfd33f641fea1b715eaa59"
         || digest == "48708627f1657fee9f70257acba114fcb02965a8130cc763c680d6d63651d82c"
 }
 

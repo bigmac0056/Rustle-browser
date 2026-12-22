@@ -26,6 +26,10 @@ def bundle(root, destination, expected=EXPECTED):
         target.parent.mkdir(parents=True, exist_ok=True)
         data = source.read_bytes()
         digest.update(bytes(relative) + b'\0' + hashlib.sha256(data).digest())
+        # Verify every upstream byte, including maps, before signing.
+        # Only the OSS build has an independently pinned slim tree.
+        if expected == OSS_EXPECTED and relative.suffix == '.map':
+            continue
         with target.open('xb') as output:
             output.write(data)
     if digest.hexdigest() != expected:

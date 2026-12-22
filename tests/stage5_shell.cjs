@@ -2542,3 +2542,26 @@ test('tab preview waits, cancels on leave and covers sleeping tabs and skips pri
   assert.deepEqual(last(),{v:1,action:'tabPreview',id:'1',anchor:90});
   row.onpointerleave();assert.deepEqual(last(),{v:1,action:'tabPreview',id:null});
 });
+
+test('Mac memory controls send scoped commands and stop polling on close',()=>{
+  const {ui,click,by,messages,last,timers}=setup('MacIntel');
+  ui.tabs(snapshot('7',[paletteTab('7','Example','example.test')]));
+  ui.appearance([[0,0,920,92],[582,92,338,488]]);
+  click('cust-tab-tools');
+  assert.ok(messages.some(m=>m.op==='memory'));
+  const data={total:20971520,settings:{mode:'eco',limit:1024},rows:[{id:'7',live:true,bytes:10485760}]};
+  ui.memory('8',data);
+  assert.equal(by('memory-tasks').children.length,0);
+  ui.memory('7',data);
+  assert.match(by('memory-tasks').textContent,/10 МиБ/);
+  by('memory-mode').value='fast';
+  ui.memory('7',data);
+  click('memory-save');
+  assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'memorySave',settings:{mode:'fast',limit:1024}});
+  click('memory-free');
+  assert.equal(last().op,'memoryFree');
+  assert.ok(timers.has(3000));
+  ui.appearance(null);
+  assert.equal(timers.has(3000),false);
+  assert.equal(by('memory-tasks').children.length,0);
+});
