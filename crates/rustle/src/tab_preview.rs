@@ -37,7 +37,8 @@ impl App {
         let Some(anchor) = obj["anchor"].as_f64().filter(|a| a.is_finite()) else {
             return;
         };
-        let page = self.layout().content;
+        let layout = self.layout();
+        let page = layout.content;
         if page.width < 160. || page.height < 100. {
             return;
         }
@@ -59,9 +60,18 @@ impl App {
         let y = page.y + 8.;
         let right = page.x + page.width - w - 8.;
         let bottom = page.y + page.height - h - 8.;
+        // From the outer edge of #chrome: 5pt padding + 1pt #tabsrow
+        // inset + 31pt tab + 2pt clearance. Compact tabs end slightly earlier.
+        const TAB_INSET: f64 = 39.;
         let (left, top) = match self.config.placement {
-            TabPlacement::Top => ((anchor - w / 2.).clamp(x, right.max(x)), y),
-            TabPlacement::Bottom => ((anchor - w / 2.).clamp(x, right.max(x)), bottom),
+            TabPlacement::Top => (
+                (anchor - w / 2.).clamp(x, right.max(x)),
+                layout.shell.y + TAB_INSET,
+            ),
+            TabPlacement::Bottom => (
+                (anchor - w / 2.).clamp(x, right.max(x)),
+                layout.shell.y + layout.shell.height - TAB_INSET - h,
+            ),
             TabPlacement::Left => (x, (anchor - h / 2.).clamp(y, bottom.max(y))),
             TabPlacement::Right => (right, (anchor - h / 2.).clamp(y, bottom.max(y))),
         };
