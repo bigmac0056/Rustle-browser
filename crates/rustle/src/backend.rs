@@ -328,6 +328,10 @@ pub struct ActionBoundary {
     destination: Option<String>,
 }
 impl ActionBoundary {
+    #[cfg(target_os = "macos")]
+    pub fn active(&self) -> bool {
+        self.active
+    }
     pub fn arm(&mut self, destination: Option<String>) {
         self.active = true;
         self.destination = destination;
@@ -914,6 +918,14 @@ impl BrowserEngine for WryEngine<'_> {
                         None if navigation_html.accept_content(&url, _history) => {
                             !nav_guard.borrow().active
                         }
+                        #[cfg(target_os = "macos")]
+                        None if url.starts_with("tg:") => {
+                            if !private && !nav_guard.borrow().active && url.len() <= 1024 {
+                                let _ = appearance
+                                    .send_event(Message::OpenTelegram(nav_owner.key.get(), url));
+                            }
+                            false
+                        }
                         None if url.starts_with("rustle:suggest/") => {
                             if url.len() <= 1500
                                 && nav_owner.local_start.get()
@@ -1003,6 +1015,17 @@ impl BrowserEngine for WryEngine<'_> {
                         let _ = pm.send_event(Message::Title(key));
                     })
                     .with_new_window_req_handler(move |url, _| {
+                        #[cfg(target_os = "macos")]
+                        if !memory
+                            && !private
+                            && !popup_guard.borrow().active
+                            && url.starts_with("tg:")
+                            && url.len() <= 1024
+                        {
+                            let _ =
+                                pp.send_event(Message::OpenTelegram(popup_owner.key.get(), url));
+                            return NewWindowResponse::Deny;
+                        }
                         if !memory && !popup_guard.borrow().active && is_network(&url) {
                             let _ = pp.send_event(Message::Popup(popup_owner.pin(), url));
                         }
@@ -1615,6 +1638,22 @@ impl crate::view::NavigationView for WryView {
         self.pending_html.cancel_intent();
         self.capture_document_changed();
         self.pin();
+        #[cfg(target_os = "macos")]
+        if u.starts_with("file:///") {
+            use objc2_foundation::{NSString, NSURL};
+            use wry::WebViewExtMacOS;
+            let invalid = || std::io::Error::other("Cannot open local document");
+            let file = NSURL::URLWithString(&NSString::from_str(u)).ok_or_else(invalid)?;
+            // SAFETY: main thread, retained file URL. Grant only the file, never its parent.
+            #[allow(unsafe_code)]
+            unsafe {
+                self.web
+                    .webview()
+                    .loadFileURL_allowingReadAccessToURL(&file, &file)
+            }
+            .ok_or_else(invalid)?;
+            return Ok(());
+        }
         self.web.load_url(u)
     }
     fn go_back(&self) -> wry::Result<()> {

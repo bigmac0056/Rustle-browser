@@ -88,7 +88,18 @@
     video ||= !!(m.videoWidth && !m.disablePictureInPicture &&
       (document.pictureInPictureEnabled || m.webkitSupportsPresentationMode?.('picture-in-picture')));
   }
-  return {playing,audible,muted,video,pip,url:location.href.slice(0,16385), title:document.title.slice(0,960),
+  let youtubeBlocked = false;
+  if (/^https:\/\/(?:www\.|m\.|music\.)?youtube\.com\//.test(location.href)) {
+    const notices = document.querySelectorAll('ytd-enforcement-message-view-model,yt-playability-error-supported-renderers,yt-player-error-message-renderer,#movie_player .ytp-error,.ytp-error-content-wrap');
+    for (let i=0; i<Math.min(notices.length,8); i++) {
+      const el = notices[i];
+      if (el.getClientRects().length && /ad[ -]?block(?:er|ing)|блокиров(?:щик|к[аиу])[^.]{0,25}реклам/i.test(el.textContent.slice(0,4096))) {
+        youtubeBlocked = true;
+        break;
+      }
+    }
+  }
+  return {youtubeBlocked,playing,audible,muted,video,pip,url:location.href.slice(0,16385), title:document.title.slice(0,960),
           ready:document.readyState === "complete", x:Number(window.scrollX), y:Number(window.scrollY),
           icon:typeof state.icon === 'string' && state.icon.length <= 8192 ? state.icon : ''};
 })()

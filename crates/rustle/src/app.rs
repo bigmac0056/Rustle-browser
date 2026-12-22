@@ -59,6 +59,9 @@ pub(crate) mod replay;
 pub(crate) mod reviewed;
 #[path = "reviewed_smoke.rs"]
 pub(crate) mod reviewed_smoke;
+#[cfg(target_os = "macos")]
+#[path = "site_prompts.rs"]
+mod site_prompts;
 #[path = "spaces.rs"]
 mod spaces;
 #[path = "suggest.rs"]
@@ -241,6 +244,10 @@ pub struct App {
     suggestions: suggest::State,
     #[cfg(target_os = "macos")]
     preview: tab_preview::Preview,
+    #[cfg(target_os = "macos")]
+    prompts: site_prompts::Prompts,
+    #[cfg(target_os = "macos")]
+    finder_file: Option<(u64, Url)>,
     compare: ai_compare::State,
     ai: AiSession,
     review: Option<reviewed::Review>,
@@ -749,6 +756,10 @@ impl App {
             suggestions: Default::default(),
             #[cfg(target_os = "macos")]
             preview: Default::default(),
+            #[cfg(target_os = "macos")]
+            prompts: Default::default(),
+            #[cfg(target_os = "macos")]
+            finder_file: None,
             compare: Default::default(),
             review: None,
             review_available: None,
@@ -1925,6 +1936,12 @@ impl App {
             .ok_or("Too many renderer generations")?;
         t.files = Default::default();
         let url = backend::is_network(t.url()).then(|| t.url().to_owned());
+        #[cfg(target_os = "macos")]
+        let finder = self
+            .finder_file
+            .take_if(|(target, u)| *target == id && u.as_str() == t.url());
+        #[cfg(target_os = "macos")]
+        let url = url.or_else(|| finder.as_ref().map(|(_, u)| u.to_string()));
         let mut view = WryEngine {
             #[cfg(not(target_os = "linux"))]
             parent: &self.window,
@@ -1955,6 +1972,10 @@ impl App {
             && let Some(panels) = self.profile.normal_webstore.get().and_then(|st| st.1.get())
         {
             panels.activate(&self.window, &view.web, false);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((_, file)) = finder {
+            t.files.borrow_mut().grant(&file);
         }
         let starting_network = url.is_some();
         if let Some(url) = url {
@@ -2038,7 +2059,8 @@ impl App {
         if self.memory
             || self.browser_profile != ProfileId::Default
             || self.in_private()
-            || !crate::external_links::is_web_link(&url)
+            || !(crate::external_links::is_web_link(&url)
+                || crate::external_links::local_html(&url))
         {
             return Ok(false);
         }
@@ -2047,7 +2069,10 @@ impl App {
             return Ok(false);
         }
         let before = self.tabs.len();
-        self.create_tab(
+        // A Finder event authorizes this new tab only. Never infer file
+        // access from a persisted session, a reopened tab or a page URL.
+        self.finder_file = (url.scheme() == "file").then(|| (self.next, url.clone()));
+        let result = self.create_tab(
             SessionTab {
                 url: Some(url.into()),
                 ..SessionTab::default()
@@ -2055,7 +2080,9 @@ impl App {
             false,
             false,
             false,
-        )?;
+        );
+        self.finder_file = None;
+        result?;
         Ok(self.tabs.len() > before)
     }
 
@@ -3651,6 +3678,10 @@ impl App {
         let mut update = navigation_changed;
         let mut valid_capture = false;
         if let Ok(data) = serde_json::from_str::<Value>(message) {
+            #[cfg(target_os = "macos")]
+            if data["youtubeBlocked"] == true && data["url"].as_str() == Some(self.tabs[i].url()) {
+                self.offer_youtube(key)?;
+            }
             let t = &mut self.tabs[i];
             if data["url"].as_str() == Some(t.url()) {
                 let media = <crate::tabs::Media as serde::Deserialize>::deserialize(&data)
@@ -4124,7 +4155,15 @@ impl App {
                     true,
                 )?;
             }
-            Message::Page(k, started, url) => self.page_event(*k, *started, url)?,
+            #[cfg(target_os = "macos")]
+            Message::OpenTelegram(key, url) => self.offer_app(*key, url)?,
+            Message::Page(k, started, url) => {
+                self.page_event(*k, *started, url)?;
+                #[cfg(target_os = "macos")]
+                if !started && url.starts_with("https://") {
+                    self.offer_app(*k, url)?;
+                }
+            }
             #[cfg(target_os = "macos")]
             Message::StartPainted(key) => self.reveal_start(*key)?,
             #[cfg(target_os = "macos")]

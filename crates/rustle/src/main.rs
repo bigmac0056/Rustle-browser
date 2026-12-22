@@ -88,6 +88,8 @@ enum Message {
     Appearance(tabs::ViewKey),
     Suggest(ViewKey, String),
     Suggestions(ViewKey, u64, Vec<String>),
+    #[cfg(target_os = "macos")]
+    OpenTelegram(ViewKey, String),
     SearchChoice(ViewKey, rustle_core::SearchEngine),
     Wallpaper(Option<Vec<u8>>),
     AiShell(String),

@@ -97,3 +97,16 @@ test('explicit restore can restart a video paused by WebKit at mute time',()=>{
   act('restore');assert.equal(player.paused,false);
   player.paused=true;act('mute');act('restore');assert.equal(player.paused,true);
 });
+
+test('YouTube warning is scoped to visible player errors and exact YouTube hosts',()=>{
+  function blocked(text, visible=true, host='www.youtube.com') {
+    const notice={getClientRects:()=>visible?[{}]:[],textContent:text};
+    const document={title:'',readyState:'complete',querySelectorAll:selector=>selector.includes('ytp-error')?[notice]:[]};
+    return vm.runInNewContext(script,{document,window:{},location:new URL('https://'+host+'/watch?v=demo'),URL}).youtubeBlocked;
+  }
+  assert.equal(blocked('Блокировщики рекламы нарушают Условия использования YouTube'),true);
+  assert.equal(blocked('Ad blockers violate YouTube’s Terms of Service'),true);
+  assert.equal(blocked('Ad blockers',false),false);
+  assert.equal(blocked('Ad blockers',true,'www.youtube.com.example.org'),false);
+  assert.equal(blocked('Video unavailable'),false);
+});

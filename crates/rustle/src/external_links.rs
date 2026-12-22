@@ -16,13 +16,26 @@ pub(crate) fn is_web_link(url: &Url) -> bool {
         && url.as_str().len() <= MAX_URL_BYTES
 }
 
+pub(crate) fn local_html(url: &Url) -> bool {
+    url.scheme() == "file"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.as_str().len() <= MAX_URL_BYTES
+        && rustle_core::parse_address(url.as_str()).is_ok_and(|parsed| parsed == *url)
+        && url.to_file_path().is_ok_and(|p| {
+            p.extension().and_then(|x| x.to_str()).is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml")
+            }) && p.symlink_metadata().is_ok_and(|m| m.is_file())
+        })
+}
+
 pub(crate) fn accepted(urls: impl IntoIterator<Item = Url>) -> Vec<Url> {
     let mut seen = HashSet::new();
     // Bound work before validation/deduplication. Never walk a continuation
     // beyond one event's fixed allowance, even if every URL is rejected.
     urls.into_iter()
         .take(MAX_EVENT_URLS)
-        .filter(|u| is_web_link(u) && seen.insert(u.clone()))
+        .filter(|u| (is_web_link(u) || local_html(u)) && seen.insert(u.clone()))
         .collect()
 }
 
@@ -43,6 +56,21 @@ mod tests {
 
     fn parsed(raw: &str) -> Url {
         Url::parse(raw).unwrap()
+    }
+
+    #[test]
+    fn finder_only_accepts_existing_html_documents() {
+        let path = crate::paths::project_root().join("tests/stage5_bookmarks.html");
+        let file = Url::from_file_path(&path).unwrap();
+        assert!(local_html(&file));
+        assert!(!local_html(
+            &Url::from_file_path(path.with_file_name("metadata.cjs")).unwrap()
+        ));
+        assert!(!local_html(
+            &Url::from_file_path(path.with_file_name("no-such-test-file.html")).unwrap()
+        ));
+        assert!(!local_html(&parsed("file://network.example/file.html")));
+        assert_eq!(accepted([file.clone(), file.clone()]), [file]);
     }
 
     #[test]

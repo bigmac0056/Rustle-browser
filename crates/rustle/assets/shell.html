@@ -5264,7 +5264,7 @@ function schedulePreview(id, event) {
     const anchor = tabAxis()==='x' ? r.left+r.width/2 : r.top+r.height/2;
     pending.sent = true;
     send('tabPreview',{id,anchor});
-  },1500);
+  },550);
 }
 document.addEventListener('scroll',endPreview,true);
 function makeTab(id) {
@@ -5323,7 +5323,7 @@ function updateTab(node, tab) {
   const selected = tab.id === activeId;
   const sleeping = tab.unloaded === true;
   const privateTab = tab.private === true;
-  node.previewable = !privateTab && !sleeping && tab.canPin === true;
+  node.previewable = !privateTab && tab.canPin === true;
   if (hoverTab?.id===tab.id && !node.previewable) endPreview();
   node.canPin = !privateTab && tab.canPin === true;
   node.pinned = node.canPin && tab.pinned === true;
@@ -5515,6 +5515,7 @@ function renderTabs(state) {
     updateTab(node,tab);
     const group = groups.get(item.group);
     node.baseAria = node.select.title;
+    if (nativePopup && node.previewable) node.select.title = '';
     if (group) {
       if (!seenGroups.has(group.id)) {
         put(list,updateTabGroup(group),regularCount++);

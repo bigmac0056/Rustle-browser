@@ -1,13 +1,12 @@
-//! The image stays in AppKit and is discarded as soon as the pointer leaves.
+//! A native text card can extend past the toolbar without waking a sleeping tab.
 use super::*;
 use objc2::{MainThreadOnly, rc::Retained};
-use objc2_app_kit::{NSImage, NSImageFrameStyle, NSImageView};
-use objc2_foundation::{NSError, NSNumber, NSPoint, NSRect, NSSize};
-use objc2_web_kit::WKSnapshotConfiguration;
+use objc2_app_kit::{NSBox, NSBoxType, NSColor, NSFont, NSTextField, NSTitlePosition};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use wry::WebViewExtMacOS;
 
 #[derive(Default)]
-pub(super) struct Preview(RefCell<Option<Rc<Retained<NSImageView>>>>);
+pub(super) struct Preview(RefCell<Option<Retained<NSBox>>>);
 impl Preview {
     pub(super) fn clear(&self) {
         if let Some(card) = self.0.borrow_mut().take() {
@@ -16,7 +15,6 @@ impl Preview {
     }
 }
 impl App {
-    #[allow(unsafe_code)]
     pub(super) fn preview_tab(&self, obj: &Value) {
         if self.in_private() || self.appearance || !palette_window_active(&self.window) {
             return;
@@ -32,7 +30,10 @@ impl App {
         if tab.private || tab.manager.is_some() || !crate::backend::is_network(tab.url()) {
             return;
         }
-        let Some(view) = &tab.view else { return };
+        let Some(hostname) = host(tab.url()) else {
+            return;
+        };
+        let mtm = objc2::MainThreadMarker::new().expect("UI thread");
         let Some(anchor) = obj["anchor"].as_f64().filter(|a| a.is_finite()) else {
             return;
         };
@@ -40,8 +41,20 @@ impl App {
         if page.width < 160. || page.height < 100. {
             return;
         }
-        let w = 264_f64.min(page.width - 16.).min((page.height - 16.) * 1.6);
-        let h = w / 1.6;
+        let w = 320_f64.min(page.width - 16.);
+        let title = NSTextField::wrappingLabelWithString(
+            &NSString::from_str(&clip_title(tab.title())),
+            mtm,
+        );
+        title.setSelectable(false);
+        title.setFont(Some(&NSFont::boldSystemFontOfSize(13.)));
+        title.setPreferredMaxLayoutWidth(w - 28.);
+        let height = title
+            .sizeThatFits(NSSize::new(w - 28., 500.))
+            .height
+            .ceil()
+            .clamp(18., (page.height - 62.).min(220.));
+        let h = height + 48.;
         let x = page.x + 8.;
         let y = page.y + 8.;
         let right = page.x + page.width - w - 8.;
@@ -52,8 +65,7 @@ impl App {
             TabPlacement::Left => (x, (anchor - h / 2.).clamp(y, bottom.max(y))),
             TabPlacement::Right => (right, (anchor - h / 2.).clamp(y, bottom.max(y))),
         };
-        let mtm = objc2::MainThreadMarker::new().expect("UI thread");
-        let web = view.web.webview();
+
         let Some(root) = self
             .shell
             .web
@@ -69,29 +81,28 @@ impl App {
             root.bounds().size.height - top - h
         };
         let rect = NSRect::new(NSPoint::new(left, origin), NSSize::new(w, h));
-        let card = Rc::new(NSImageView::initWithFrame(NSImageView::alloc(mtm), rect));
-        card.setImageFrameStyle(NSImageFrameStyle::Photo);
-        let weak = Rc::downgrade(&card);
+        let card = NSBox::initWithFrame(NSBox::alloc(mtm), rect);
+        card.setBoxType(NSBoxType::Custom);
+        card.setTitlePosition(NSTitlePosition::NoTitle);
+        card.setContentViewMargins(NSSize::new(0., 0.));
+        card.setCornerRadius(12.);
+        card.setBorderWidth(1.);
+        card.setBorderColor(&NSColor::separatorColor());
+        card.setFillColor(&NSColor::windowBackgroundColor());
+        title.setFrame(NSRect::new(
+            NSPoint::new(13., 33.),
+            NSSize::new(w - 28., height),
+        ));
+        let domain = NSTextField::labelWithString(&NSString::from_str(&hostname), mtm);
+        domain.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        domain.setFont(Some(&NSFont::systemFontOfSize(12.)));
+        domain.setFrame(NSRect::new(
+            NSPoint::new(13., 10.),
+            NSSize::new(w - 28., 18.),
+        ));
+        card.addSubview(&title);
+        card.addSubview(&domain);
+        root.addSubview(&card);
         self.preview.0.replace(Some(card));
-        let done = block2::RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
-            if !error.is_null() {
-                return;
-            }
-            // SAFETY: WebKit provides a borrowed NSImage for this main-thread callback.
-            if let Some(card) = weak.upgrade()
-                && let Some(image) = unsafe { image.as_ref() }
-            {
-                card.setImage(Some(image));
-                root.addSubview(&card);
-            }
-        });
-        // SAFETY: WKWebView and its configuration are used on the main thread.
-        // WebKit copies the completion block. No pixels cross the IPC boundary.
-        unsafe {
-            let cfg = WKSnapshotConfiguration::new(mtm);
-            cfg.setSnapshotWidth(Some(&NSNumber::new_f64(w - 6.)));
-            cfg.setAfterScreenUpdates(false);
-            web.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &done);
-        }
     }
 }

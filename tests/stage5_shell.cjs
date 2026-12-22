@@ -2529,17 +2529,16 @@ test('toolbar moves one button and matcher rows are text only',()=>{
   assert.match(by('rule-log').textContent,/tracker.test · script × 2/);
 });
 
-test('tab preview waits, cancels on leave and skips private or unloaded tabs',()=>{
+test('tab preview waits, cancels on leave and covers sleeping tabs and skips private tabs',()=>{
   const {ui,by,timers,last}=setup('MacIntel');
   ui.tabs(snapshot('1',[{id:'1',title:'A',canPin:true},{id:'2',title:'B',canPin:true,unloaded:true},
     {id:'3',title:'C',canPin:true,private:true}],{nativePopup:true}));
   const [row,sleep,priv]=by('tabstrip').children;
-  for (const item of [sleep,priv]) {
-    item.onpointerenter({});assert.ok(!timers.has(1500));
-  }
+  priv.onpointerenter({});assert.ok(!timers.has(550));
+  sleep.onpointerenter({});assert.ok(timers.has(550));sleep.onpointerleave();
   row.getBoundingClientRect=()=>({left:30,width:120});
-  row.onpointerenter({});row.onpointerleave();assert.ok(!timers.has(1500));
-  row.onpointerenter({});timers.get(1500)();
+  row.onpointerenter({});row.onpointerleave();assert.ok(!timers.has(550));
+  row.onpointerenter({});timers.get(550)();
   assert.deepEqual(last(),{v:1,action:'tabPreview',id:'1',anchor:90});
   row.onpointerleave();assert.deepEqual(last(),{v:1,action:'tabPreview',id:null});
 });
