@@ -86,6 +86,8 @@ enum Message {
     ShotDone(bool),
     Shell(String),
     Appearance(tabs::ViewKey),
+    Suggest(ViewKey, String),
+    Suggestions(ViewKey, u64, Vec<String>),
     SearchChoice(ViewKey, rustle_core::SearchEngine),
     Wallpaper(Option<Vec<u8>>),
     AiShell(String),

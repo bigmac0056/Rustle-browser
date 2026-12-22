@@ -498,6 +498,12 @@ fn start_replay_requires_host_request_native_history_and_exact_same_view() {
 }
 
 impl WryView {
+    pub(crate) fn local_start(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.local_start.get())
+    }
+
     pub fn load_local_html(&self, html: &str) -> wry::Result<()> {
         #[cfg(target_os = "windows")]
         self.pending_html.expect(html);
@@ -907,6 +913,18 @@ impl BrowserEngine for WryEngine<'_> {
                         #[cfg(target_os = "windows")]
                         None if navigation_html.accept_content(&url, _history) => {
                             !nav_guard.borrow().active
+                        }
+                        None if url.starts_with("rustle:suggest/") => {
+                            if url.len() <= 1500
+                                && nav_owner.local_start.get()
+                                && !private
+                                && !nav_guard.borrow().active
+                            {
+                                nav_owner.pin();
+                                let _ = appearance
+                                    .send_event(Message::Suggest(nav_owner.key.get(), url));
+                            }
+                            false
                         }
                         None if url.starts_with("rustle:search/") => {
                             // No IPC or arbitrary payload. A child that has left the local

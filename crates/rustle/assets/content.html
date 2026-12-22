@@ -50,8 +50,21 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
     backdrop-filter: blur(23px) saturate(155%);
   }
 }
+#search-options {
+  position:absolute; top:calc(100% + 7px); left:0; right:0; z-index:5;
+  padding:6px; border:1px solid var(--border); border-radius:18px;
+  color:inherit; background:var(--surface-solid,#192122);
+  max-height:min(34vh,260px); overflow:auto; box-shadow:0 12px 32px #0003;
+}
+#search-options [role=option] {
+  display:flex; align-items:center; gap:12px; padding:9px 13px;
+  cursor:pointer; border-radius:12px; text-align:left;
+}
+#search-options span, #search-options small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#search-options small { margin-left:auto; opacity:.72; max-width:36%; flex-shrink:0; }
+#search-options [role=option]:is(:hover,[aria-selected=true]) { background:color-mix(in srgb,currentColor 12%,transparent); }
 #search-form {
-  display: flex; width: 100%; min-width: 0; gap: 10px;
+  position:relative; z-index:2; display: flex; width: 100%; min-width: 0; gap: 10px;
   padding: 8px 9px 8px 14px; border-radius: 19px; align-items: center;
 }
 #search-form:focus-within { background-color: #10212699; border-color: #d6ffefcf; box-shadow: 0 0 0 3px #abffdd2b; }
@@ -208,7 +221,8 @@ body[data-eva="true"] {
         <span id="engine-dot" class="engine-dot" aria-hidden="true"></span>
         <span id="engine-name">DuckDuckGo</span>
       </button>
-      <input id="search-input" type="search" placeholder="Поиск или адрес сайта" aria-label="Поиск или адрес сайта">
+      <div id="search-options" role="listbox" aria-label="Подсказки" hidden></div>
+      <input role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="search-options" id="search-input" type="search" placeholder="Поиск или адрес сайта" aria-label="Поиск или адрес сайта">
       <button type="submit" id="search-go" aria-label="Найти">
         <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.3"/><path d="m10.4 10.4 3 3"/></svg>
       </button>
@@ -373,6 +387,7 @@ function pinStart() { pinned = true; }
 document.addEventListener('scroll', pinStart, {once:true});
 by('search-input').onfocus = pinStart;
 by('engine-btn').onclick = () => {
+  dismissSuggestions();
   state.search_engine = state.search_engine === 'google' ? 'duckduckgo' : 'google';
   renderState();
   by('search-input').focus();
@@ -381,7 +396,8 @@ by('engine-btn').onclick = () => {
   }
 };
 
-function startSearch() {
+function startSearch(forceQuery = false) {
+  dismissSuggestions();
   const field = by('search-input');
   const raw = field.value.trim();
   if (!raw) { field.focus(); return; }
@@ -395,12 +411,12 @@ function startSearch() {
   const host = raw.split(/[/?#]/, 1)[0];
   const local = /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?$/i.test(host);
   let target;
-  if (/^https?:\/\//i.test(raw)) {
+  if (!forceQuery && /^https?:\/\//i.test(raw)) {
     target = safeWebUrl(raw);
-  } else if (local || (!/\s/.test(host) && host.includes('.') && !host.includes('@'))) {
+  } else if (!forceQuery && (local || (!/\s/.test(host) && host.includes('.') && !host.includes('@')))) {
     target = safeWebUrl((local ? 'http://' : 'https://') + raw);
   } else {
-    if (/^[a-z][a-z0-9+.-]*:|^~|\/|^[^\s]*@/i.test(raw)) return reject();
+    if (!forceQuery && /^[a-z][a-z0-9+.-]*:|^~|\/|^[^\s]*@/i.test(raw)) return reject();
     const url = new URL(state.search_engine === 'google'
       ? 'https://www.google.com/search' : 'https://duckduckgo.com/');
     url.searchParams.set('q', raw);
@@ -409,11 +425,96 @@ function startSearch() {
   if (!target || target.length > 16384) return reject();
   try { window.location.assign(target); } catch (_) { reject(); }
 }
-by('search-input').oninput = e => { pinStart(); e.target.setCustomValidity(''); };
-by('search-input').onkeydown = e => {
-  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-  e.preventDefault();
-  if (!e.repeat) startSearch();
+const search = by('search-input'), list = by('search-options');
+let choices = [], selected = -1, ticket = 0, debounce, phrase = '';
+function dismissSuggestions() {
+  clearTimeout(debounce);
+  ticket++;
+  choices = [];
+  selected = -1;
+  list.hidden = true;
+  list.replaceChildren();
+  search.setAttribute('aria-expanded','false');
+  search.setAttribute('aria-activedescendant','');
+}
+function choose(index) {
+  const item = choices[index];
+  if (!item) return;
+  dismissSuggestions();
+  if (item.url) window.location.assign(item.url);
+  else {
+    search.value = item.title;
+    startSearch(true);
+  }
+}
+function highlight(index) {
+  selected = index;
+  choices.forEach((_,i)=>list.children[i].setAttribute('aria-selected',String(i===index)));
+  const row = list.children[index];
+  search.setAttribute('aria-activedescendant',row?.id || '');
+  row?.scrollIntoView?.({block:'nearest'});
+}
+function showSuggestions(remote = []) {
+  const q = phrase.toLowerCase();
+  const local = state.tiles.filter(t=>safeWebUrl(t.url) &&
+    (t.title.toLowerCase().includes(q) || new URL(t.url).hostname.includes(q))).slice(0,3);
+  const seen = new Set([q,...local.map(t=>t.title.toLowerCase())]);
+  choices = [...local];
+  for (const text of remote) {
+    if (typeof text !== 'string' || !text.trim() || seen.has(text.toLowerCase())) continue;
+    seen.add(text.toLowerCase());
+    choices.push({title:text});
+    if (choices.length === 6) break;
+  }
+  list.replaceChildren();
+  choices.forEach((item,i)=>{
+    const row = document.createElement('div');
+    row.id = 'suggestion-'+i;
+    row.setAttribute('role','option');
+    const label = document.createElement('span'), source = document.createElement('small');
+    label.textContent = item.title;
+    source.textContent = item.url ? new URL(item.url).hostname : by('engine-name').textContent;
+    row.append(label,source);
+    row.onmousedown = e=>e.preventDefault();
+    row.onclick = ()=>choose(i);
+    list.append(row);
+  });
+  list.hidden = !choices.length;
+  search.setAttribute('aria-expanded',String(!list.hidden));
+  highlight(-1);
+}
+function suggest(e) {
+  pinStart();
+  search.setCustomValidity('');
+  dismissSuggestions();
+  phrase = search.value.trim();
+  if (!phrase || e.isComposing) return;
+  showSuggestions();
+  if (!document.body.dataset.start || document.body.dataset.private === 'true' ||
+      !/^[\p{L}\p{N} '\-]{2,96}$/u.test(phrase) || e.inputType === 'insertFromPaste') return;
+  const serial = ticket;
+  debounce = setTimeout(()=>requestSuggestions(serial),300);
+}
+function requestSuggestions(serial) {
+  if (serial === ticket && search.value.trim() === phrase && selected < 0 &&
+      document.body.dataset.private !== 'true')
+    window.location.assign('rustle:suggest/'+serial+'?q='+encodeURIComponent(phrase));
+}
+search.oninput = suggest;
+search.onblur = dismissSuggestions;
+search.onkeydown = e => {
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    dismissSuggestions();
+  } else if (choices.length && ['ArrowDown','ArrowUp'].includes(e.key)) {
+    e.preventDefault();
+    highlight(e.key==='ArrowDown' ? (selected+1)%choices.length :
+      (selected<=0 ? choices.length-1 : selected-1));
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (!e.repeat) selected < 0 ? startSearch() : choose(selected);
+  }
 };
 by('search-form').onsubmit = e => {
   e.preventDefault();
@@ -424,6 +525,11 @@ by('search-form').onsubmit = e => {
 by('open-customize').onclick = () => window.location.assign('rustle:appearance');
 
 window.rustleStartPage = Object.freeze({
+  retry: requestSuggestions,
+  suggestions(serial, rows) {
+    if (serial === ticket && selected < 0 && search.value.trim() === phrase &&
+        document.body.dataset.private !== 'true' && Array.isArray(rows)) showSuggestions(rows);
+  },
   pristine() {
     const field = by('search-input');
     return !pinned && !field.value && document.activeElement !== field;

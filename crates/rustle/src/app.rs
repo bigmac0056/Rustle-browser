@@ -61,6 +61,11 @@ pub(crate) mod reviewed;
 pub(crate) mod reviewed_smoke;
 #[path = "spaces.rs"]
 mod spaces;
+#[path = "suggest.rs"]
+mod suggest;
+#[cfg(target_os = "macos")]
+#[path = "tab_preview.rs"]
+mod tab_preview;
 #[path = "tools.rs"]
 mod tools;
 #[path = "translate_view.rs"]
@@ -233,6 +238,9 @@ pub struct App {
     panel: panel_ui::State,
     ai_view: Option<WryView>,
     translation: translate_view::State,
+    suggestions: suggest::State,
+    #[cfg(target_os = "macos")]
+    preview: tab_preview::Preview,
     compare: ai_compare::State,
     ai: AiSession,
     review: Option<reviewed::Review>,
@@ -738,6 +746,9 @@ impl App {
             menu,
             ai_view: None,
             translation: Default::default(),
+            suggestions: Default::default(),
+            #[cfg(target_os = "macos")]
+            preview: Default::default(),
             compare: Default::default(),
             review: None,
             review_available: None,
@@ -975,6 +986,8 @@ impl App {
         Ok(())
     }
     pub fn resize(&self) -> AppResult<()> {
+        #[cfg(target_os = "macos")]
+        self.preview.clear();
         let l = self.layout();
         let (mut page, mut side) = l.with_sidebar(self.ai.open && !self.appearance);
         let manager = self.tabs[self.current()].manager.is_some() && !self.appearance;
@@ -2531,6 +2544,8 @@ impl App {
     }
 
     pub fn palette_window_lost_focus(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.preview.clear();
         if !palette_window_active(&self.window) {
             self.permission_authority.borrow_mut().retire_requests();
             self.cancel_palette_focus();
@@ -2841,6 +2856,14 @@ impl App {
         let action = obj["action"].as_str().unwrap_or("");
         if self.memory && action != "ready" {
             return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.preview.clear();
+            if action == "tabPreview" {
+                self.preview_tab(&obj);
+                return Ok(());
+            }
         }
         self.split_focus_from_responder()?;
         let value = obj["value"].as_str().unwrap_or("");
@@ -3478,6 +3501,8 @@ impl App {
         Ok(())
     }
     fn page_event(&mut self, key: ViewKey, started: bool, event_url: &str) -> AppResult<()> {
+        #[cfg(target_os = "macos")]
+        self.preview.clear();
         let Some(i) = self.key_index(key) else {
             return Ok(());
         };
@@ -4018,6 +4043,10 @@ impl App {
                 self.set_appearance(!self.appearance)?
             }
 
+            Message::Suggest(key, route) => self.suggest(*key, route),
+            Message::Suggestions(key, serial, rows) => {
+                self.show_suggestions(*key, *serial, rows)?
+            }
             Message::SearchChoice(key, engine)
                 if key.id == self.active
                     && self.key_index(*key).is_some()

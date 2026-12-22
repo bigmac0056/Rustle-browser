@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const html = require('node:fs').readFileSync(require('node:path').join(__dirname,'../crates/rustle/assets/content.html'),'utf8');
 const script = /<script nonce="rustle-content">([\s\S]*?)<\/script>/.exec(html)[1];
 function setup(hidden=false, initial=null){
+  const timers=new Map();
   const targets = [], ids = new Map(), vars = new Map();
   function node(){
     return {dataset:{},style:{setProperty:(k,v)=>vars.set(k,v)},children:[],
@@ -24,7 +25,7 @@ function setup(hidden=false, initial=null){
     documentElement:node(),body:node(),addEventListener(){}};
   if (initial) document.body.dataset.start=JSON.stringify(initial);
   const window={location:{assign:url=>targets.push(url)}};
-  require('node:vm').runInNewContext(script,{document,window,URL,setTimeout(){},clearTimeout(){}});
+  require('node:vm').runInNewContext(script,{document,window,URL,setTimeout(fn,ms){timers.set(ms,fn);return ms},clearTimeout(ms){timers.delete(ms)}});
   const input=by('search-input');
   function enter(value,extra={}){
     input.value=value;
@@ -32,7 +33,7 @@ function setup(hidden=false, initial=null){
     input.onkeydown({key:'Enter',preventDefault(){cancelled=true},...extra});
     return cancelled;
   }
-  return {document,by,input,targets,vars,enter,pristine:window.rustleStartPage.pristine,apply:window.rustleStartPage.apply};
+  return {document,by,input,targets,vars,enter,timers,retry:window.rustleStartPage.retry,suggestions:window.rustleStartPage.suggestions,pristine:window.rustleStartPage.pristine,apply:window.rustleStartPage.apply};
 }
 test('Enter and submit navigate once via the chosen provider',()=>{
   const {by,enter,input,targets,apply}=setup();
@@ -159,4 +160,49 @@ test('Porcelain follows the system or an explicit choice without losing the draf
     assert.equal(by('night-peak').media,night);
     assert.equal(input.value,'local draft');
   }
+});
+test('quick links are immediate, online choices are delayed and never direct links',()=>{
+  const {input,targets,by,timers,suggestions}=setup(false,{search_engine:'google'});
+  const list=by('search-options');
+  input.value='git';input.oninput({});
+  assert.equal(list.hidden,false);
+  assert.equal(targets.length,0);
+  timers.get(300)();
+  const serial=Number(targets.pop().match(/^rustle:suggest\/(\d+)\?q=git$/)[1]);
+  suggestions(serial,['https://example.org','git','git hub','git hub']);
+  assert.equal(list.children.length,3);
+  const key=key=>input.onkeydown({key,preventDefault(){}});
+  key('ArrowDown');key('ArrowDown');key('Enter');
+  assert.equal(new URL(targets.pop()).searchParams.get('q'),'https://example.org');
+  assert.equal(list.hidden,true);
+  suggestions(serial,['stale']);
+  assert.equal(list.hidden,true);
+  input.value='git';input.oninput({});key('ArrowUp');key('Enter');
+  assert.equal(targets.pop(),'https://github.com/');
+});
+test('no online request for private, paste, address, composition or dismissed input',()=>{
+  const {input,timers,document}=setup(false,{});
+  for(const [value,evt] of [['https://example.org',{}],['git',{isComposing:true}],['email@host',{}],['text',{inputType:'insertFromPaste'}]]){
+    input.value=value;input.oninput(evt);assert.ok(!timers.has(300));
+  }
+  input.value='git';input.oninput({});
+  input.onkeydown({key:'Escape',preventDefault(){}});
+  assert.ok(!timers.has(300));
+  document.body.dataset.private='true';
+  input.oninput({});assert.ok(!timers.has(300));
+});
+test('late suggestions and retries cannot override newer input',()=>{
+  const {input,by,targets,timers,retry,suggestions}=setup(false,{});
+  const type=value=>{
+    input.value=value;input.oninput({});timers.get(300)();
+    return Number(targets.pop().match(/suggest\/(\d+)/)[1]);
+  };
+  const old=type('cat'),current=type('catalog');
+  retry(old);
+  assert.deepEqual(targets,[]);
+  retry(current);
+  assert.equal(targets.pop(),'rustle:suggest/'+current+'?q=catalog');
+  suggestions(current,['catalog of books']);
+  suggestions(old,['cats']);
+  assert.equal(by('search-options').children[0].children[0].textContent,'catalog of books');
 });

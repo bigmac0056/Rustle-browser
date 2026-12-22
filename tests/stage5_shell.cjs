@@ -88,10 +88,11 @@ function setup(platform='Win32') {
     requestAnimationFrame(fn) { frames.set(++frame,fn); return frame; },
     cancelAnimationFrame(id) { frames.delete(id); }
   };
-  vm.runInNewContext(script,{window,document,URL,atob},{filename:'shell.html',timeout:1500});
+  const timers=new Map();
+  vm.runInNewContext(script,{window,document,URL,atob,setTimeout(fn,ms){timers.set(ms,fn);return ms},clearTimeout(ms){timers.delete(ms)}},{filename:'shell.html',timeout:1500});
   assert.deepEqual(messages.pop(),{v:1,action:'ready'});
   const ui=window.rustleUi, click=id=>by(id).click();
-  return {document,ui,by,click,messages,events,windowEvents,frames,last:()=>messages.at(-1)};
+  return {document,ui,by,click,messages,events,windowEvents,frames,timers,last:()=>messages.at(-1)};
 }
 test('content navigation updates the stale focused address but preserves active typing',()=>{
   const {ui,by,document}=setup();
@@ -2526,4 +2527,19 @@ test('toolbar moves one button and matcher rows are text only',()=>{
     matches:[['tracker.test','script'],['tracker.test','script']]};
   ui.tabs(snapshot('1',[{id:'1',title:'Example'}],{adblock}));
   assert.match(by('rule-log').textContent,/tracker.test · script × 2/);
+});
+
+test('tab preview waits, cancels on leave and skips private or unloaded tabs',()=>{
+  const {ui,by,timers,last}=setup('MacIntel');
+  ui.tabs(snapshot('1',[{id:'1',title:'A',canPin:true},{id:'2',title:'B',canPin:true,unloaded:true},
+    {id:'3',title:'C',canPin:true,private:true}],{nativePopup:true}));
+  const [row,sleep,priv]=by('tabstrip').children;
+  for (const item of [sleep,priv]) {
+    item.onpointerenter({});assert.ok(!timers.has(1500));
+  }
+  row.getBoundingClientRect=()=>({left:30,width:120});
+  row.onpointerenter({});row.onpointerleave();assert.ok(!timers.has(1500));
+  row.onpointerenter({});timers.get(1500)();
+  assert.deepEqual(last(),{v:1,action:'tabPreview',id:'1',anchor:90});
+  row.onpointerleave();assert.deepEqual(last(),{v:1,action:'tabPreview',id:null});
 });

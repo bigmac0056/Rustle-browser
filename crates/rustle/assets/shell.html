@@ -3235,6 +3235,7 @@ for (const placement of placements) {
 }
 
 document.addEventListener('keydown', e => {
+  endPreview();
   if (e.key === 'Escape' && splitDrag) {
     e.preventDefault();
     e.stopPropagation();
@@ -4802,6 +4803,7 @@ tabMenu.onkeydown = e => {
   }
 };
 document.addEventListener('pointerdown', e => {
+  endPreview();
   if (e.isPrimary !== false && !tabGesture) swallowDragClick = false;
   if (menuTarget && !tabMenu.contains(e.target)) dismissTabMenu();
   if (editorTarget && !groupEditor.contains(e.target)) dismissGroupEditor();
@@ -4815,6 +4817,7 @@ tabMenu.onfocusout = e => {
   if (!tabMenu.contains(e.relatedTarget)) dismissTabMenu();
 };
 window.addEventListener?.('blur', () => {
+  endPreview();
   closeSitePermissions(); closeBrowserProfiles(); closeSpacePanel(); dismissGroupEditor(); dismissTabMenu(); stopTabGesture();
   endSplitDrag(false);
 });
@@ -5242,6 +5245,28 @@ function updateTabGroup(group) {
   node.menu.title = 'Действия с группой';
   return node.row;
 }
+let hoverTab = null;
+function endPreview() {
+  if (!hoverTab) return;
+  clearTimeout(hoverTab.timer);
+  if (hoverTab.sent) send('tabPreview',{id:null});
+  hoverTab = null;
+}
+function schedulePreview(id, event) {
+  endPreview();
+  const node = nodes.get(id);
+  if (!nativePopup || activePrivate || !node?.previewable || tabGesture || event.buttons || event.pointerType==='touch') return;
+  const pending = {id, sent:false};
+  hoverTab = pending;
+  pending.timer = setTimeout(()=>{
+    if (hoverTab !== pending || !node.previewable || tabGesture || nodes.get(id)!==node || node.row.hidden) return;
+    const r = node.row.getBoundingClientRect();
+    const anchor = tabAxis()==='x' ? r.left+r.width/2 : r.top+r.height/2;
+    pending.sent = true;
+    send('tabPreview',{id,anchor});
+  },1500);
+}
+document.addEventListener('scroll',endPreview,true);
 function makeTab(id) {
   const row = make('div', 'tab');
   const select = make('button', 'tabname');
@@ -5267,6 +5292,8 @@ function makeTab(id) {
   splitMark.hidden = true;
   splitMark.setAttribute('aria-hidden','true');
   select.append(icon, privateMark, text, sleep, splitMark);
+  row.onpointerenter = e => schedulePreview(id,e);
+  row.onpointerleave = row.onpointercancel = endPreview;
   select.onclick = () => send('selectTab', {id});
   select.onpointerdown = e => beginTabGesture(id,e);
   select.ondragstart = e => e.preventDefault();
@@ -5296,6 +5323,8 @@ function updateTab(node, tab) {
   const selected = tab.id === activeId;
   const sleeping = tab.unloaded === true;
   const privateTab = tab.private === true;
+  node.previewable = !privateTab && !sleeping && tab.canPin === true;
+  if (hoverTab?.id===tab.id && !node.previewable) endPreview();
   node.canPin = !privateTab && tab.canPin === true;
   node.pinned = node.canPin && tab.pinned === true;
   node.documentKey = typeof tab.document === 'string' && /^\d{1,20}:\d{1,20}$/.test(tab.document) ? tab.document : null;
@@ -5410,6 +5439,7 @@ function renderTabs(state) {
   const transientOrigin = menuTarget?.origin || editorTarget?.origin;
   let transientCancelled = false;
   if (oldActive !== nextActive) el('translation-progress').hidden = true;
+  if (structuresChanged || reoriented || oldActive !== nextActive) endPreview();
   if (structuresChanged || reoriented) stopTabGesture();
   if (structuresChanged || reoriented || oldActive !== nextActive || cosmeticChange) {
     transientCancelled ||= Boolean(menuTarget && focused && tabMenu.contains(focused));
