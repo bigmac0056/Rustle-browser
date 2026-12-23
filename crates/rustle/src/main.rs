@@ -74,6 +74,8 @@ use tao::{
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 enum Message {
+    #[cfg(target_os = "macos")]
+    CacheSize(u64, u64, Option<u64>, bool),
     Translate(String),
     TranslationCapture(u64, String),
     TranslationReply(u64, Result<Vec<String>, String>),

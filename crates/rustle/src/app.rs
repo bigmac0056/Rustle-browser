@@ -4229,6 +4229,15 @@ impl App {
             {
                 self.shell_js(&format!("window.rustleUi?.matches({})", quoted(s)))?;
             }
+            #[cfg(target_os = "macos")]
+            Message::CacheSize(id, request, size, cleared)
+                if self.appearance && !self.in_private() && self.active == *id =>
+            {
+                self.shell_js(&format!(
+                    "window.rustleUi.cacheSize('{id}',{request},{},{cleared})",
+                    serde_json::json!(size)
+                ))?;
+            }
             Message::Metadata(k, n, data) => self.metadata(*k, *n, data)?,
             _ => {}
         }

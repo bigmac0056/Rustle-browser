@@ -220,6 +220,49 @@ pub(crate) struct NormalWebStore(
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 impl NormalWebStore {
+    // Read-only estimate. Never use a filesystem path to clear a WebKit store.
+    pub fn cache_path(&self) -> Option<std::path::PathBuf> {
+        if !supports_named_profiles() {
+            return None;
+        }
+        let bundle = objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()?
+            .to_string();
+        if bundle.is_empty() || bundle.starts_with('.') || bundle.contains('/') {
+            return None;
+        }
+        // SAFETY: named stores on supported systems only, on the UI thread.
+        let uuid = unsafe { self.0.identifier() }?
+            .UUIDString()
+            .to_string()
+            .to_ascii_lowercase();
+        Some(
+            std::path::PathBuf::from(std::env::var_os("HOME")?)
+                .join("Library/WebKit")
+                .join(bundle)
+                .join("WebsiteDataStore")
+                .join(uuid)
+                .join("NetworkCache"),
+        )
+    }
+
+    pub fn clear_cache(&self, done: impl Fn() + 'static) {
+        use objc2_web_kit::{WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache};
+        // SAFETY: this profile's main-thread store copies the completion block.
+        // Explicit allowlist excludes credentials, cookies, offline data and storage.
+        unsafe {
+            let types = objc2_foundation::NSSet::from_slice(&[
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+            ]);
+            self.0.removeDataOfTypes_modifiedSince_completionHandler(
+                &types,
+                &objc2_foundation::NSDate::distantPast(),
+                &block2::RcBlock::new(done),
+            );
+        }
+    }
+
     pub fn for_default_profile(dir: &std::path::Path) -> wry::Result<Self> {
         if supports_named_profiles() {
             // Never use WebKit's global default store. Each Rustle state directory

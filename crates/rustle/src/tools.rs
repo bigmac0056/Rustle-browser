@@ -95,12 +95,62 @@ fn translation_scope(obj: &Value) -> Option<&'static str> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn disk_cache_size(root: &std::path::Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let mut size = 0u64;
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        if let Err(e) = crate::storage::check_directory(&dir, false) {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                continue;
+            }
+            return Err(e);
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = match entry.metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            if meta.is_dir() {
+                pending.push(entry.path())
+            } else if meta.is_file() {
+                size = size.saturating_add(meta.blocks().saturating_mul(512))
+            }
+        }
+    }
+    Ok(size)
+}
+
 impl App {
     pub(super) fn browser_tool(&mut self, obj: &Value) -> AppResult<()> {
         let op = obj["op"].as_str().unwrap_or("");
         let field = |k: &str| obj[k].as_str().unwrap_or("").trim().to_owned();
         let tab = &self.tabs[self.current()];
         match op {
+            #[cfg(target_os = "macos")]
+            "cacheSize" | "cacheClear" if self.appearance => {
+                let request = obj["request"].as_u64().ok_or("missing cache request")?;
+                let store = self.profile.normal_webstore.get().ok_or("no web store")?;
+                let path = store.cache_path();
+                let proxy = self.proxy.clone();
+                let id = self.active;
+                let clear = op == "cacheClear";
+                let report = move || {
+                    let proxy = proxy.clone();
+                    let path = path.clone();
+                    std::thread::spawn(move || {
+                        let size = path.and_then(|p| disk_cache_size(&p).ok());
+                        let _ = proxy.send_event(Message::CacheSize(id, request, size, clear));
+                    });
+                };
+                if clear {
+                    store.clear_cache(report)
+                } else {
+                    report()
+                }
+            }
             #[cfg(target_os = "macos")]
             "memory" | "memorySave" | "memoryFree" if self.appearance => {
                 if op == "memorySave" {

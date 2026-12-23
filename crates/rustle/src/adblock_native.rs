@@ -357,6 +357,67 @@ mod mac {
         });
         drop(s);
         (job.done)(job.revision, Ok(job.stats));
+        prune_cache(state, job.revision);
+    }
+
+    fn obsolete(id: &str, keep: &HashSet<&str>) -> bool {
+        !keep.contains(id)
+            && ["network", "cosmetic"].iter().any(|layer| {
+                id.strip_prefix(&format!("rustle-stage35-v1-{layer}-"))
+                    .is_some_and(|hash| {
+                        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+            })
+    }
+
+    #[test]
+    fn only_remove_unused_rustle_shards() {
+        let active = format!("rustle-stage35-v1-network-{}", "a".repeat(64));
+        let keep = HashSet::from([active.as_str()]);
+        assert!(!obsolete(&active, &keep));
+        assert!(obsolete(&active.replace("network", "cosmetic"), &keep));
+        assert!(obsolete(&active.replace("aaaa", "bbbb"), &keep));
+        assert!(!obsolete(&active.replace("rustle", "other"), &keep));
+        assert!(!obsolete(&active.replace("v1", "v2"), &keep));
+        assert!(!obsolete(&format!("{active}.tmp"), &keep));
+    }
+
+    // Ask WebKit to retire its own compiled files only after a complete publish.
+    fn prune_cache(state: &Rc<RefCell<State>>, revision: u64) {
+        let store = state.borrow().store.clone();
+        let weak = Rc::downgrade(state);
+        let cb = RcBlock::new(move |ids: *mut objc2_foundation::NSArray<NSString>| {
+            if MainThreadMarker::new().is_none() {
+                return;
+            }
+            let Some(state) = weak.upgrade() else { return };
+            let s = state.borrow();
+            if s.latest != Some(revision) || s.active.is_some() || s.queued.is_some() {
+                return;
+            }
+            let Some(current) = &s.published else { return };
+            let keep = current.lists.iter().map(|item| item.id.as_str()).collect();
+            // SAFETY: WebKit supplies the array for this callback's lifetime.
+            let Some(ids) = (unsafe { ids.as_ref() }) else {
+                return;
+            };
+            let done = RcBlock::new(|_: *mut NSError| {});
+            for i in 0..ids.count() {
+                let id = ids.objectAtIndex(i);
+                if obsolete(&id.to_string(), &keep) {
+                    // SAFETY: same main-thread store, retained identifier and copied block.
+                    unsafe {
+                        s.store
+                            .removeContentRuleListForIdentifier_completionHandler(
+                                Some(&id),
+                                Some(&done),
+                            )
+                    };
+                }
+            }
+        });
+        // SAFETY: called on the main thread. WebKit copies the completion block.
+        unsafe { store.getAvailableContentRuleListIdentifiers(Some(&cb)) };
     }
 
     fn query(state: &Rc<RefCell<State>>, revision: u64, layer: Layer, id: String, compile: bool) {

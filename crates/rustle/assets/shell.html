@@ -2167,6 +2167,12 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
   </div>
 
   <div id="cust-pane-tools" class="cust-groups" hidden>
+    <section class="tool-section" id="cache-panel" hidden>
+      <strong>Сетевой кэш профиля</strong>
+      <small id="cache-size" role="status"></small>
+      <button class="tool-chip" id="cache-clear">Очистить кэш</button>
+      <small>Удаляет временные копии страниц и ресурсов. Сохраняет cookies, пароли и историю.</small>
+    </section>
     <section class="tool-section" id="memory-panel" hidden>
       <strong>Диспетчер задач</strong>
       <small id="memory-total"></small>
@@ -2802,13 +2808,32 @@ for(const [button,op] of [['shot-page','page'],['shot-viewport','viewport'],['re
 }
 let memoryTimer, memoryLoaded=false;
 el('memory-panel').hidden=!macKeys;
+let cacheRequest=0;
+el('cache-panel').hidden=!macKeys;
+function requestCache(clear){
+  if (!macKeys || activePrivate || !customizeVisible || (clear && el('cust-pane-tools').hidden)) return;
+  el('cache-clear').disabled=true;
+  el('cache-size').textContent=clear?'Очищаю…':'Считаю размер…';
+  tool(clear?'cacheClear':'cacheSize',{request:++cacheRequest});
+}
+el('cache-clear').onclick=()=>requestCache(true);
+function cacheSize(id,request,bytes,cleared){
+  if (!macKeys || activePrivate || id!==activeId || request!==cacheRequest ||
+      !customizeVisible || el('cust-pane-tools').hidden) return;
+  const size=Number.isFinite(bytes)?(bytes===0?'0 МиБ':bytes<1048576?'< 1 МиБ':'≈ '+Math.round(bytes/1048576)+' МиБ'):'Размер недоступен';
+  el('cache-size').textContent=(cleared?'Кэш очищен · ':'')+size;
+  el('cache-clear').disabled=false;
+}
 function stopMemory(){
+  ++cacheRequest;
+  el('cache-size').textContent='';
   clearTimeout(memoryTimer);
   memoryLoaded=false;
   el('memory-tasks').replaceChildren();
   el('memory-total').textContent=el('memory-note').textContent='';
 }
 function requestTools(){
+  requestCache(false);
   if(macKeys) tool('memory');
   tool('sets');
 }
@@ -5697,7 +5722,7 @@ el('release-auto').onchange = () => { if (!activePrivate) send('updates',{op:el(
 el('release-apply').onclick = () => {
   if (!activePrivate && releaseInfo?.available && !releaseInfo.busy) send('updates',{op:'install'});
 };
-window.rustleUi = {memory,tabSets,updateInfo,managerBounds,bar,tabChoice,
+window.rustleUi = {cacheSize,memory,tabSets,updateInfo,managerBounds,bar,tabChoice,
   library, libraryStatus, bookmarkImportPreview, appearance, preferences, togglePalette, splitLayout,
   aiState(open) { el('ai-open').setAttribute('aria-pressed', String(open === true && !activePrivate)); },
   focus(which) {

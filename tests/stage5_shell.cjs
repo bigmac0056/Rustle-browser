@@ -2565,3 +2565,25 @@ test('Mac memory controls send scoped commands and stop polling on close',()=>{
   assert.equal(timers.has(3000),false);
   assert.equal(by('memory-tasks').children.length,0);
 });
+
+test('Mac profile cache ignores stale estimates and clears only on explicit click',()=>{
+  const {ui,click,by,messages,last}=setup('MacIntel');
+  ui.tabs(snapshot('7',[paletteTab('7','Example','example.test')]));
+  ui.appearance([[0,0,920,92],[582,92,338,488]]);
+  click('cust-tab-tools');
+  const {request}=messages.filter(m=>m.op==='cacheSize').at(-1);
+  assert.ok(!messages.some(m=>m.op==='cacheClear'));
+  ui.cacheSize('8',request,1048576,false);
+  assert.equal(by('cache-clear').disabled,true);
+  ui.cacheSize('7',request,2097152,false);
+  assert.match(by('cache-size').textContent,/2 МиБ/);
+  click('cache-clear');
+  assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'cacheClear',request:request+1});
+  ui.cacheSize('7',request,2097152,false);
+  assert.equal(by('cache-clear').disabled,true);
+  ui.cacheSize('7',request+1,0,true);
+  assert.match(by('cache-size').textContent,/очищен · 0 МиБ/);
+  ui.appearance(null);
+  ui.cacheSize('7',request+1,0,true);
+  assert.equal(by('cache-size').textContent,'');
+});
