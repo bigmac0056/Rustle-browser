@@ -23,6 +23,34 @@ fn confirm(title: &str, detail: &str, action: &str) -> bool {
     alert.runModal() == 1001
 }
 
+fn mail_link(raw: &str) -> Option<Url> {
+    let address = raw.strip_prefix("mailto:")?;
+    let (local, host) = address.split_once('@')?;
+    if address.len() > 254
+        || local.is_empty()
+        || host.is_empty()
+        || !local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+    {
+        return None;
+    }
+    Url::parse(raw).ok()
+}
+#[test]
+fn mail_rejects_extra_headers_and_multiple_addresses() {
+    assert!(mail_link("mailto:qa@example.org").is_some());
+    for s in [
+        "mailto:qa@example.org?bcc=bad",
+        "mailto:qa%0a@example.org",
+        "mailto:a@foo,b@bar",
+    ] {
+        assert!(mail_link(s).is_none());
+    }
+}
 // Rebuild only public user/channel links, post links, and invite links.
 // Never pass through arbitrary tg commands, extra parameters or credentials.
 fn telegram_link(raw: &str) -> Option<Url> {
@@ -134,10 +162,12 @@ impl App {
             return Ok(());
         }
         let source = self.content().url()?;
-        if !backend::is_network(&source) || (!raw.starts_with("tg:") && source != raw) {
+        if !backend::is_network(&source)
+            || (!raw.starts_with("tg:") && !raw.starts_with("mailto:") && source != raw)
+        {
             return Ok(());
         }
-        let Some(target) = telegram_link(raw) else {
+        let Some(target) = mail_link(raw).or_else(|| telegram_link(raw)) else {
             return Ok(());
         };
         let doc = (key, self.tabs[self.current()].navigation);
@@ -161,14 +191,21 @@ impl App {
         };
         self.prompts.telegram = Some(doc);
         self.prompts.last_prompt = Some(Instant::now());
-        let destination = if target.host_str() == Some("join") {
+        let mail = target.scheme() == "mailto";
+        let destination = if mail {
+            target.path().to_string()
+        } else if target.host_str() == Some("join") {
             "приглашение в чат".to_string()
         } else {
             format!("@{}", target.query_pairs().next().unwrap().1)
         };
         let site = host(&source).unwrap_or_default();
         if confirm(
-            "Открыть ссылку Telegram?",
+            if mail {
+                "Открыть почтовое приложение?"
+            } else {
+                "Открыть ссылку Telegram?"
+            },
             &format!(
                 "{site} предлагает открыть {destination} в приложении {}.",
                 clip_title(&name.to_string())
@@ -178,7 +215,7 @@ impl App {
             && ws.URLForApplicationToOpenURL(&link).as_ref() == Some(&app)
             && !ws.openURL(&link)
         {
-            self.status("Не удалось открыть Telegram")?;
+            self.status("Не удалось открыть приложение")?;
         }
         Ok(())
     }

@@ -35,6 +35,13 @@
       <array>
         <string>public.html</string>
         <string>public.xhtml</string>
+        <string>public.png</string>
+        <string>public.jpeg</string>
+        <string>com.compuserve.gif</string>
+        <string>org.webmproject.webp</string>
+        <string>com.adobe.pdf</string>
+        <string>public.plain-text</string>
+        <string>public.svg-image</string>
       </array>
     </dict>
   </array>
@@ -56,6 +63,10 @@
   <string>11.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocationUsageDescription</key>
+  <string>Rustle uses location when you approve a website's request for your position.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Rustle uses location when you approve a website's request for your position.</string>
   <key>NSCameraUsageDescription</key>
   <string>Rustle allows sites to request camera access, for example for video calls.</string>
   <key>NSMicrophoneUsageDescription</key>

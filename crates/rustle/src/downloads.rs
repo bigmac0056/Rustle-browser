@@ -90,6 +90,26 @@ fn publish(path: &Path, dir: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("no free download name"))
 }
 
+// Only native downloads accept blob URLs. This does not relax navigation.
+fn download_source(url: &str) -> bool {
+    super::backend::is_network(url)
+        || url
+            .strip_prefix("blob:")
+            .is_some_and(super::backend::is_network)
+}
+#[test]
+fn blob_download_requires_web_origin() {
+    assert!(download_source("blob:https://example.org/123"));
+    for url in [
+        "blob:file:///tmp/test",
+        "blob:null/test",
+        "blob:https://user@example.org/test",
+        "data:text/plain,abc",
+    ] {
+        assert!(!download_source(url))
+    }
+}
+
 impl Downloads {
     pub(crate) fn output_dir(&self) -> PathBuf {
         self.directory.clone()
@@ -127,7 +147,7 @@ impl Downloads {
     }
 
     pub fn start(&mut self, key: ViewKey, url: &str, destination: &mut PathBuf) -> bool {
-        if !super::backend::is_network(url) {
+        if !download_source(url) {
             return false;
         }
         if self.entries.len() >= LIMIT {

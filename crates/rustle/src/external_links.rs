@@ -24,7 +24,20 @@ pub(crate) fn local_html(url: &Url) -> bool {
         && rustle_core::parse_address(url.as_str()).is_ok_and(|parsed| parsed == *url)
         && url.to_file_path().is_ok_and(|p| {
             p.extension().and_then(|x| x.to_str()).is_some_and(|e| {
-                matches!(e.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml")
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "html"
+                        | "htm"
+                        | "xhtml"
+                        | "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "gif"
+                        | "webp"
+                        | "pdf"
+                        | "txt"
+                        | "svg"
+                )
             }) && p.symlink_metadata().is_ok_and(|m| m.is_file())
         })
 }
@@ -59,10 +72,12 @@ mod tests {
     }
 
     #[test]
-    fn finder_only_accepts_existing_html_documents() {
+    fn finder_only_accepts_existing_supported_documents() {
         let path = crate::paths::project_root().join("tests/stage5_bookmarks.html");
         let file = Url::from_file_path(&path).unwrap();
         assert!(local_html(&file));
+        let png = crate::paths::project_root().join("crates/rustle/assets/rustle-32.png");
+        assert!(local_html(&Url::from_file_path(png).unwrap()));
         assert!(!local_html(
             &Url::from_file_path(path.with_file_name("metadata.cjs")).unwrap()
         ));

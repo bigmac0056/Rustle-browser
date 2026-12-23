@@ -92,6 +92,19 @@ impl Probe {
             }
             return Ok(());
         }
+        if self.restoring && self.step == 10 {
+            let url = self.url("/normal/issues?q=rust")?;
+            if a.store
+                .as_ref()
+                .ok_or("Missing QA store")?
+                .list_history(10)?
+                .iter()
+                .any(|r| r.url == url && r.title == "QA Issues")
+            {
+                let _ = a.proxy.send_event(Message::Probe(10, "true".into()));
+            }
+            return Ok(());
+        }
         if self.restoring && self.step >= 2 {
             let step = self.step;
             let proxy = a.proxy.clone();
@@ -259,7 +272,11 @@ impl Probe {
                 3=>a.shell_js("el('new-link').click();el('link-title').value='QA';el('link-url').value='https://example.test/qa';el('link-editor').requestSubmit()")?,
                 4..=7=>a.set_placement(["left","bottom","right","top"][self.step-4])?,
                 8=>a.native(Action::CloseTab)?,
-                _=>{if !a.content().url()?.ends_with("/normal/read"){return Err("Lost original tab".into())}self.advance("manager closed; original page retained");return Ok(true)}
+                9=>{
+                    if !a.content().url()?.ends_with("/normal/read"){return Err("Lost original tab".into())}
+                    a.content().evaluate_script("history.pushState({}, '', '/normal/issues?q=rust'); document.title='QA Issues'")?;
+                }
+                _=>{self.advance("same-document route and title recorded in SQLite");return Ok(true)}
             }
             self.advance("manager page and bookmark bar");
             return Ok(false);

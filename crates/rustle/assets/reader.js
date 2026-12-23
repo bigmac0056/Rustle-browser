@@ -2,7 +2,8 @@
   const id = 'rustle-reading-view';
   const old = document.querySelector('dialog#'+id+'[data-rustle-reader]');
   if (old) { old.close(); return; }
-  const root = document.querySelector('article') || document.querySelector('main,[role=main]') || document.body;
+  const main = document.querySelector('main,[role=main]') || document.body;
+  const root = main?.querySelector('#mw-content-text .mw-parser-output,[itemprop="articleBody"]') || main?.querySelector('article') || main;
   if (!root) return;
   const dialog = document.createElement('dialog');
   dialog.id = id;
@@ -19,31 +20,71 @@
   close.onclick = () => dialog.close();
   body.append(close);
   const title = document.createElement('h1');
-  title.textContent = root.querySelector('h1')?.innerText || document.title;
+  title.textContent = root.querySelector('h1')?.innerText || main.querySelector('h1')?.innerText || document.title;
   body.append(title);
-  let remaining = 300000, images = 0;
-  for (const item of root.querySelectorAll('p,h2,h3,li,pre,figcaption,img')) {
-    if (remaining <= 0 || body.childElementCount > 2000) break;
-    if (item.closest('nav,aside,footer,form,[hidden],[aria-hidden=true]') || !item.getClientRects().length) continue;
-    if (item.tagName === 'IMG') {
-      if (images>=40 || !item.complete || item.naturalWidth < 180 || !/^https?:/.test(item.currentSrc)) continue;
-      const image = document.createElement('img');
-      image.referrerPolicy='no-referrer';
-      image.src=item.currentSrc;
-      image.alt=item.alt;
-      body.append(image);
-      images++;
-      continue;
+  // Rebuild only inert article markup. Never copy handlers, styles or arbitrary URLs.
+  let remaining = 300000, images = 0, budget = 14000;
+  const skip = 'nav,aside,footer,form,script,style,template,[hidden],[aria-hidden=true],[role=navigation],.navbox,.mw-editsection';
+  const blocks = 'p,h2,h3,h4,h5,h6,ul,ol,pre,blockquote,figure,figcaption,img,table,dl';
+  const info = '.infobox,[role=complementary],table.sidebar';
+  const extra = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Справочные сведения';
+  extra.append(summary);
+  function copy(source, parent, depth=0) {
+    if (remaining<=0 || --budget<0 || depth>36) return;
+    if (source.nodeType===3) {
+      const text=source.data.slice(0,remaining);
+      remaining-=text.length;
+      parent.append(text);
+      return;
     }
-    if (item.parentElement.closest('li,pre')) continue;
-    const text = item.innerText.trim().slice(0,remaining);
-    if (!text) continue;
-    const node=document.createElement(item.tagName.toLowerCase());
-    node.textContent=text;
-    body.append(node);
-    remaining-=text.length;
+    if (source.nodeType!==1 || source.matches(skip)) return;
+    const tag=source.tagName.toLowerCase();
+    if (tag==='img') {
+      if (images>=40 || !source.complete || source.naturalWidth<180 || !/^https?:/.test(source.currentSrc)) return;
+      const img=document.createElement('img');
+      img.referrerPolicy='no-referrer';
+      img.src=source.currentSrc;
+      img.alt=source.alt;
+      parent.append(img);
+      images++;
+      return;
+    }
+    const safe=source.matches(blocks+',a,strong,b,i,em,sup,sub,br,code,li,dt,dd,caption,thead,tbody,tfoot,tr,td,th');
+    const node=safe?document.createElement(tag):parent;
+    if (tag==='a' && /^https?:\/\//i.test(source.href)) {
+      node.href=source.href;
+      node.rel='noreferrer';
+    }
+    if (tag==='td'||tag==='th') {
+      node.colSpan=Math.min(50,source.colSpan);
+      node.rowSpan=Math.min(100,source.rowSpan);
+    }
+    if (safe) parent.append(node);
+    for (const child of source.childNodes) {
+      if (remaining<=0 || budget<=0) break;
+      copy(child,node,depth+1);
+    }
+  }
+  const boxes=[];
+  for (const item of root.querySelectorAll(blocks+','+info)) {
+    if (remaining<=0 || budget<=0) break;
+    const ancestor=item.parentElement?.closest(blocks+','+info);
+    if ((ancestor && root.contains(ancestor) && ancestor!==root) ||
+        item.closest(skip) || !item.getClientRects().length) continue;
+    if (item.tagName==='P' && !item.textContent.trim() && !item.querySelector('img')) continue;
+    if (item.matches(info)) boxes.push(item);
+    else copy(item,body);
   }
   if (body.childElementCount===2) body.append(root.innerText.slice(0,remaining) || 'Текст статьи не найден.');
+  else {
+    // References in a long article can exhaust the main traversal budget.
+    remaining=30000; budget=2000;
+    for (const box of boxes) copy(box,extra);
+    if (extra.childElementCount>1) body.append(extra);
+  }
+  style.textContent+='table{display:block;overflow:auto;border-collapse:collapse;font-size:.85em}td,th{padding:6px;border:1px solid #8887;text-align:start}summary{cursor:pointer}a{color:inherit}';
   view.append(style,body);
   dialog.style.cssText='position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;padding:0;border:0;overflow:auto';
   dialog.onclose=()=>dialog.remove();

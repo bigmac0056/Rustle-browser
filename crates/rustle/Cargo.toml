@@ -35,8 +35,8 @@ keyring = { version = "=3.6.3", default-features = false, features = ["apple-nat
 block2 = "=0.6.2"
 libc = "=0.2.191"
 objc2 = "=0.6.5"
-objc2-app-kit = {version="=0.3.2",default-features=false, features=["std","NSAlert","NSMenu","NSMenuItem","NSUserInterfaceItemIdentification","NSTextView","NSText","NSApplication","NSButton","NSButtonCell","NSControl","NSScrollView","NSPopover","NSViewController","NSImage","NSBox","NSColor","NSBitmapImageRep","NSImageRep","NSResponder","NSView","NSWindow","NSWorkspace","NSTextField","NSFont","block2"]}
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSNotification","NSOperation","block2", "NSURL", "NSString", "NSError", "NSArray", "NSFileManager", "NSPathUtilities", "NSBundle"] }
+objc2-app-kit = {version="=0.3.2",default-features=false, features=["std","NSAlert","NSButton","NSButtonCell","NSControl","NSScrollView","NSPopover","NSViewController","NSImage","NSBox","NSColor","NSBitmapImageRep","NSImageRep","NSResponder","NSView","NSWindow","NSWorkspace","NSTextField","NSFont","block2"]}
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSError", "NSArray", "NSFileManager", "NSPathUtilities", "NSBundle"] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "WKUserScript", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration","WKNavigation", "WKPDFConfiguration", "block2"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -67,3 +67,6 @@ macos-bitwarden = [
 [[example]]
 name = "webkit_lab"
 required-features = ["webkit-lab"]
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "=1.14.0"

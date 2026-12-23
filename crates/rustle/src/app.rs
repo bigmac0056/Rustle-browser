@@ -71,8 +71,6 @@ mod suggest;
 mod tab_preview;
 #[path = "tools.rs"]
 mod tools;
-#[path = "translate_view.rs"]
-mod translate_view;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 #[path = "windows_split.rs"]
@@ -98,6 +96,11 @@ enum ProfileChange {
 }
 
 impl ProfileRuntime {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn release_webstore(&mut self) {
+        self.normal_webstore.take();
+    }
+
     pub(crate) fn new(id: ProfileId) -> Self {
         Self {
             id,
@@ -235,12 +238,12 @@ pub struct App {
     session_id: i64,
     profile: Rc<ProfileRuntime>,
     profile_revision: [u64; 6],
+    permissions_open: bool,
     appearance: bool,
     menu: NativeUi,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     panel: panel_ui::State,
     ai_view: Option<WryView>,
-    translation: translate_view::State,
     suggestions: suggest::State,
     #[cfg(target_os = "macos")]
     preview: tab_preview::Preview,
@@ -510,6 +513,27 @@ fn icon_png(value: &str) -> Option<String> {
     const PNG_END: &[u8] = b"\0\0\0\0IEND\xaeB\x60\x82";
     (raw.starts_with(PNG_HEADER) && raw.ends_with(PNG_END)).then(|| value.to_owned())
 }
+fn history_route(old: &str, new: &str) -> bool {
+    let (Ok(a), Ok(b)) = (Url::parse(old), Url::parse(new)) else {
+        return false;
+    };
+    backend::is_network(old)
+        && storage::canonical_record_url(new).is_some()
+        && a.origin() == b.origin()
+        && (a.path() != b.path() || a.query() != b.query())
+}
+#[test]
+fn same_document_history() {
+    let root = "https://example.org/repo";
+    assert!(history_route(root, "https://example.org/repo/issues"));
+    assert!(history_route(root, "https://example.org/repo?q=x"));
+    assert!(!history_route(root, "https://example.org/repo#top"));
+    assert!(!history_route(
+        root,
+        "https://other.example.org/repo/issues"
+    ));
+}
+
 impl App {
     pub fn new(window: Window, proxy: WindowProxy, opts: Launch<'_>) -> AppResult<Self> {
         #[cfg(target_os = "macos")]
@@ -749,10 +773,10 @@ impl App {
             session_id,
             profile_revision: profile.changed.get(),
             profile,
+            permissions_open: false,
             appearance: false,
             menu,
             ai_view: None,
-            translation: Default::default(),
             suggestions: Default::default(),
             #[cfg(target_os = "macos")]
             preview: Default::default(),
@@ -931,7 +955,7 @@ impl App {
         }
         l.with_library(
             self.config.placement,
-            self.library.visible.is_some() && !self.library.managed,
+            self.permissions_open || (self.library.visible.is_some() && !self.library.managed),
         )
     }
     fn set_appearance(&mut self, open: bool) -> AppResult<()> {
@@ -2718,6 +2742,14 @@ impl App {
                 }
                 self.focus_content()?;
             }
+            Action::Print => {
+                if self.tabs[self.current()].manager.is_none()
+                    && self.tabs[self.current()].url() != ABOUT
+                    && self.content().web.print().is_err()
+                {
+                    self.status("Не удалось открыть печать")?;
+                }
+            }
             Action::Reload => {
                 if self.tabs[self.current()].manager.is_some() {
                     return self.library_rows();
@@ -3219,6 +3251,15 @@ impl App {
             "placement" => self.set_placement(value)?,
             "startPageSettings" => self.set_start_page(&obj)?,
             "pickWallpaper" => self.pick_wallpaper()?,
+            "permissionPanel" => {
+                let open = obj["open"] == true
+                    && !self.appearance
+                    && self.site_permissions_snapshot().is_some();
+                if open != self.permissions_open {
+                    self.permissions_open = open;
+                    self.resize()?;
+                }
+            }
             "openAppearance" => self.set_appearance(true)?,
             "closeAppearance" => {
                 self.set_appearance(false)?;
@@ -3477,9 +3518,21 @@ impl App {
         if t.state.url == canonical {
             return Ok((i, false));
         }
+        // A same-document route may have no Started/Finished events.
+        // Queue it for the same validated metadata commit as an ordinary visit.
+        let route = !t.private
+            && !t.busy
+            && !t.history_skip_load
+            && t.key().id == self.active
+            && canonical
+                .as_ref()
+                .is_some_and(|next| history_route(t.url(), next));
         t.state.url = canonical;
         t.navigation = t.navigation.wrapping_add(1);
         t.reset_document();
+        if route {
+            t.history_pending = Some((t.navigation, t.url().to_owned()));
+        }
         t.pending_scroll = None;
         if !t.private {
             self.dirty = true;
@@ -3563,7 +3616,6 @@ impl App {
             return Ok(());
         }
         if started {
-            self.translation.invalidate(key);
             t.sponsor_id = None;
         }
         t.busy = started && event_url != ABOUT;
@@ -4001,7 +4053,6 @@ impl App {
             }
             self.request_metadata(i, false)?;
         }
-        self.translation_tick()?;
         self.update_sponsor();
         self.compare_tick()?;
         if self.dirty && !self.in_private() && self.last_save.elapsed() >= Duration::from_secs(1) {
@@ -4045,14 +4096,6 @@ impl App {
             self.split_focus_from_responder()?;
         }
         match m {
-            Message::Translate(op) => self.translation_command(op)?,
-            Message::TranslationCapture(id, raw) => self.translation_captured(*id, raw)?,
-            Message::TranslationReply(id, reply) => self.translation_reply(*id, reply)?,
-            Message::TranslationApplied(id, count) => self.translation_applied(*id, *count)?,
-            #[cfg(target_os = "macos")]
-            Message::TranslationProgress(id, progress) => {
-                self.translation_progress(*id, *progress)?
-            }
             Message::Shell(body) => self.shell_command(body)?,
             #[cfg(target_os = "macos")]
             Message::PageSize(key, address, size, retry) => {

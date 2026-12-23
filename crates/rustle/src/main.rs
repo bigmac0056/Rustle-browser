@@ -11,8 +11,6 @@ mod ai_profiles;
 mod ai_session;
 mod app;
 mod backend;
-#[cfg(target_os = "macos")]
-mod bergamot;
 mod blocker;
 mod bookmarks_html;
 mod browser_profile;
@@ -45,7 +43,6 @@ mod split_view;
 mod sponsor;
 mod storage;
 mod tabs;
-mod translation;
 mod updates;
 mod view;
 mod wallpaper;
@@ -76,12 +73,6 @@ type AppResult<T> = Result<T, Box<dyn Error>>;
 enum Message {
     #[cfg(target_os = "macos")]
     CacheSize(u64, u64, Option<u64>, bool),
-    Translate(String),
-    TranslationCapture(u64, String),
-    TranslationReply(u64, Result<Vec<String>, String>),
-    TranslationApplied(u64, usize),
-    #[cfg(target_os = "macos")]
-    TranslationProgress(u64, bergamot::Progress),
     #[cfg(target_os = "macos")]
     PageSize(ViewKey, String, String, bool),
     #[cfg(target_os = "macos")]
@@ -510,7 +501,7 @@ fn run() -> AppResult<()> {
                             }
                             match app.close_window(last, false) {
                                 Ok(()) => {
-                                    host.windows.remove(&id);
+                                    host.remove_window(id);
                                     if last {
                                         *flow = ControlFlow::Exit;
                                     }
@@ -553,7 +544,7 @@ fn run() -> AppResult<()> {
                     if std::mem::take(&mut app.exit_requested) {
                         match app.close_window(last, true) {
                             Ok(()) => {
-                                host.windows.remove(&id);
+                                host.remove_window(id);
                                 if last {
                                     *flow = ControlFlow::Exit;
                                 }
@@ -727,6 +718,25 @@ fn profile_session_ids(dir: &std::path::Path) -> AppResult<(Vec<i64>, i64)> {
 }
 
 impl ProfileHost {
+    fn remove_window(&mut self, id: u64) {
+        let Some(app) = self.windows.remove(&id) else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let owner = app.browser_profile;
+        drop(app);
+        // Preserve session IDs and blocker event sequencing, but release the
+        // site store and extension panels when the final window lets go.
+        #[cfg(target_os = "macos")]
+        if let Some(runtime) = self
+            .profiles
+            .get_mut(&owner)
+            .and_then(|p| Rc::get_mut(&mut p.runtime))
+        {
+            runtime.release_webstore();
+        }
+    }
+
     fn new(
         proxy: WindowProxy,
         dir: Option<PathBuf>,
@@ -1066,19 +1076,6 @@ fn log_process_error(error: &dyn Error) {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
-    if let [_, flag, dir, pair] = std::env::args_os().collect::<Vec<_>>().as_slice()
-        && flag == "--bergamot-worker"
-    {
-        if let Err(_error) =
-            bergamot::worker(std::path::Path::new(dir), pair.to_str().unwrap_or(""))
-        {
-            #[cfg(debug_assertions)]
-            eprintln!("worker: {_error}");
-            std::process::exit(1)
-        }
-        return;
-    }
     if let Err(e) = run() {
         log_process_error(e.as_ref());
         std::process::exit(1);

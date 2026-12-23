@@ -160,6 +160,18 @@ impl Probe {
                 16 => {
                     "location.protocol==='file:' && document.querySelector('#local-marker')?.textContent==='rustle-stage2-local-file-marker'"
                 }
+                #[cfg(target_os = "macos")]
+                17 => {
+                    "location.pathname==='/empty404' && document.body.innerText.includes('HTTP 404')"
+                }
+                #[cfg(target_os = "macos")]
+                18 => {
+                    "location.pathname==='/empty500' && document.body.innerText.includes('HTTP 500')"
+                }
+                #[cfg(target_os = "macos")]
+                19 => "location.pathname==='/first' && document.readyState==='complete'",
+                #[cfg(target_os = "macos")]
+                20 => "window.qaBlob || ''",
                 _ => return Err("invalid probe state".into()),
             };
             let v = if matches!(self.step, 12 | 13) {
@@ -176,6 +188,17 @@ impl Probe {
         if let Message::Probe(step, s) = msg
             && *step == self.step
         {
+            #[cfg(target_os = "macos")]
+            if self.step == 20 {
+                if let Ok(url) = serde_json::from_str::<String>(s)
+                    && url.starts_with("blob:")
+                    && app.downloads.borrow().matches_file(&url, b"blob fixture")
+                {
+                    println!("PASS native blob download, journal and byte check");
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
             if cfg!(target_os = "macos") && self.step == 1 {
                 let status = match s.as_str() {
                     "1" => "unsupported or error",
@@ -231,8 +254,17 @@ impl Probe {
                             "start -> first -> second -> first -> second"
                         }
                     );
+                    #[cfg(not(target_os="macos"))]
                     return Ok(true);
+                    #[cfg(target_os="macos")]
+                    app.navigate(&fixture_url("/empty404"))?;
                 }
+                #[cfg(target_os="macos")]
+                17=>app.navigate(&fixture_url("/empty500"))?,
+                #[cfg(target_os="macos")]
+                18=>app.navigate(&fixture_url("/first"))?,
+                #[cfg(target_os="macos")]
+                19=>app.content().evaluate_script("const a=document.createElement('a'); a.href=window.qaBlob=URL.createObjectURL(new Blob(['blob fixture'])); a.download='fixture-blob.txt'; document.body.append(a); a.click()")?,
                 _ => {}
             }
             self.advance();

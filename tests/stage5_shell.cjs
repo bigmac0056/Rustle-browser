@@ -1888,9 +1888,11 @@ test('Site permission view shares the existing site menu in all four layouts and
     events.get('keydown')(paletteEvent('Escape'));
     assert.equal(document.activeElement,by('zoom'));
     assert.equal(panel.hidden,true);
+    assert.deepEqual(messages.filter(m=>m.action==='permissionPanel'),[
+      {v:1,action:'permissionPanel',open:true},{v:1,action:'permissionPanel',open:false}]);
     assert.equal(origin.textContent,'');
     assert.equal(by('site-permissions-rows').children.length,0);
-    assert.equal(messages.length,0);
+    assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,0);
   }
   assert.match(html,/Rustle отклоняет новые запросы камеры и микрофона, которые получает/);
   assert.match(html,/Системные разрешения не проверялись/);
@@ -1907,11 +1909,11 @@ test('Site capture stop consumes exactly one receipt only after explicit button 
   assert.match(mic.attrs.get('aria-label'),/микрофона в этой вкладке/);
   camera.click(); mic.onclick();
   assert.deepEqual(last(),{v:1,action:'stopSiteCapture',id:'1',origin:permOrigin,receipt:'5',kind:'camera'});
-  assert.equal(messages.length,1);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,1);
   assert.match(by('site-permissions-feedback').textContent,/пока не подтверждено/);
   assert.deepEqual(by('site-permissions-rows').children.map(r=>r.dataset.capture),['active','muted']);
   for (const forged of captureStops(by)) { forged.disabled=false; forged.onclick(); }
-  assert.equal(messages.length,1);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,1);
   showPerm(makePermission('5',permOrigin,[permRow('camera','active'),permRow('microphone','muted')]));
   assert.equal(captureStops(by).length,0);
   showPerm(makePermission('6',permOrigin,[permRow('camera'),permRow('microphone','muted',true)]));
@@ -1921,7 +1923,7 @@ test('Site capture stop consumes exactly one receipt only after explicit button 
   assert.deepEqual(by('site-permissions-rows').children.map(r=>r.dataset.capture),['none','muted']);
   newMic.click();
   assert.deepEqual(last(),{v:1,action:'stopSiteCapture',id:'1',origin:permOrigin,receipt:'6',kind:'microphone'});
-  assert.equal(messages.length,2);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,2);
 });
 
 test('Site permissions only expose the active private page via palette, with no ordinary site control leak',()=>{
@@ -1943,7 +1945,7 @@ test('Site permissions only expose the active private page via palette, with no 
   assert.doesNotMatch(by('site-permissions-panel').textContent,/media\.test|private-room|token/);
   captureStops(by)[0].click();
   assert.deepEqual(last(),{v:1,action:'stopSiteCapture',id:'2',origin:host,receipt:'8',kind:'camera'});
-  assert.equal(messages.length,1);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,1);
 });
 
 test('Site permission validation rejects malformed or mismatched origin, receipt and state; legacy remains unchanged',()=>{
@@ -1969,14 +1971,14 @@ test('Site permission validation rejects malformed or mismatched origin, receipt
   assert.equal(by('pal-site-permissions').hidden,true);
   assert.equal(by('site-permissions-panel').hidden,true);
   assert.equal(by('zoom').attrs.get('aria-label'),'Масштаб сайта');
-  assert.equal(messages.length,0);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,0);
   ui.togglePalette();
   const canonical='https://xn--bcher-kva.test:444';
   ui.page('https://bücher.test:444/catalog',false,false);
   showPerm(makePermission('9',canonical), '1', {host:'xn--bcher-kva.test',zoom:1,keepLoaded:false});
   viaPalette();
   assert.equal(by('site-permissions-origin').textContent,canonical);
-  assert.equal(messages.length,1); // native Escape restore when no earlier Shell focus origin
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,1); // native Escape restore when no earlier Shell focus origin
 });
 
 test('Site permission receipts retire on navigation, scope loss or a same-address native invalidation',()=>{
@@ -2009,7 +2011,7 @@ test('Site permission receipts retire on navigation, scope loss or a same-addres
   ui.page('file:///tmp/example.html',false,false);
   assert.equal(pane.hidden,true);
   assert.equal(captureStops(by).length,0);
-  assert.equal(messages.length,0);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,0);
 });
 
 test('Same-URL reload retires the open Site permissions view, while same-document refresh stays live',()=>{
@@ -2025,7 +2027,7 @@ test('Same-URL reload retires the open Site permissions view, while same-documen
   assert.equal(pane.hidden,false);
   assert.equal(by('site-permissions-rows').children[0].dataset.capture,'muted');
   stale.onclick();
-  assert.equal(messages.length,0);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,0);
   const [oldDocument]=captureStops(by);
   // Native reload emits a new document marker, even with no .page() callback.
   showPerm(makePermission('22',permOrigin,[permRow('camera'),permRow('microphone')],'92'));
@@ -2033,7 +2035,7 @@ test('Same-URL reload retires the open Site permissions view, while same-documen
   assert.equal(by('site-permissions-rows').children.length,0);
   assert.equal(by('site-permissions-origin').textContent,'');
   oldDocument.onclick();
-  assert.equal(messages.length,0);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,0);
   viaSite();
   assert.equal(pane.hidden,false);
   assert.equal(captureStops(by).length,0);
@@ -2055,7 +2057,7 @@ test('Legacy Site permission snapshots are read-only without a valid document ma
   assert.equal(pane.hidden,true);
   showPerm({...old,receipt:'32',document:'0'}); viaSite();
   assert.equal(pane.hidden,true);
-  assert.equal(messages.length,0);
+  assert.equal(messages.filter(m=>m.action!=='permissionPanel').length,0);
 });
 
 const splitOp=(op,fields)=>({v:1,action:'splitView',op,...fields});
@@ -2462,36 +2464,9 @@ test('ordered initials rank below exact matches and do not cross fields',()=>{
   assert.deepEqual(results.children.map(n=>n.id),['palette-tab-2','palette-tab-1']);
 });
 
-test('translation switches from package bytes to page progress and clears on navigation',()=>{
-  const {ui,by}=setup('MacIntel');
-  ui.status('Загружаю пакет · 72%');
-  assert.equal(by('translation-progress').hidden,false);
-  assert.equal(by('translation-bar').value,72);
-  assert.equal(by('translation-short').textContent,'Загрузка');
-  ui.status('Перевожу страницу · 0%');
-  assert.equal(by('hint').textContent,'');
-  assert.equal(by('translation-label').textContent,'Перевожу страницу');
-  assert.equal(by('translation-bar').value,0);
-  ui.status('Перевожу страницу · 100%');
-  assert.equal(by('translation-percent').textContent,'100%');
-  ui.status('Переведено');
-  assert.equal(by('translation-progress').hidden,true);
-  assert.equal(by('hint').textContent,'Переведено');
-  ui.status('Перевожу выделение · 30%');
-  assert.equal(by('translation-short').textContent,'Перевод');
-  ui.page('https://example.test/',false,false);
-  assert.equal(by('translation-progress').hidden,true);
-});
-
 test('page tools send current ID only and ignore private tabs',()=>{
   const {ui,click,by,messages,last}=setup('MacIntel');
   ui.tabs(snapshot('7',[paletteTab('7','Example','example.test')]));
-  ui.page('https://example.test/',false,false);
-  assert.equal(by('translate-page').hidden,false);
-  click('translate-page');
-  assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'translate',selection:false});
-  by('translate-page').oncontextmenu({preventDefault(){}});
-  assert.equal(last().selection,true);
   click('shot-page');
   assert.deepEqual(last(),{v:1,action:'browserTool',id:'7',op:'page'});
   click('shot-viewport');
@@ -2513,7 +2488,6 @@ test('page tools send current ID only and ignore private tabs',()=>{
   assert.doesNotMatch(by('saved-sets').textContent,/<test>/);
   ui.tabs(snapshot('8',[{id:'8',title:'Private',private:true}],{activePrivate:true}));
   const count=messages.length;
-  assert.equal(by('translate-page').hidden,true);click('translate-page');
   ui.tabSets('7',[row]);click('tool-export');click('shot-page');
   assert.equal(messages.length,count);
   assert.equal(by('saved-sets').children.length,0);

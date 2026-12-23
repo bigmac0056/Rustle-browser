@@ -560,12 +560,6 @@ body[data-window-controls="true"] #tabactions { padding-left: 32px; }
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
-#translate-page {
-  display:grid; place-items:center; flex:none; width:27px; height:26px;
-  border:0; border-radius:8px; background:transparent; color:var(--text-secondary);
-}
-#translate-page:hover, #translate-page:focus-visible { color:var(--accent); background:var(--accent-ring); }
-#translate-page[hidden] { display:none; }
 #url-status {
   display: inline-flex;
   align-items: center;
@@ -636,31 +630,11 @@ body[data-window-controls="true"] #tabactions { padding-left: 32px; }
   flex: 0 1 auto;
 }
 #hint:empty { display: none; }
-#translation-progress:not([hidden]) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 31px;
-  align-items: center;
-  column-gap: 5px;
-  flex: none;
-  width: 136px;
-  color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 14px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-#translation-label, #translation-short { grid-column: 1 / -1; text-align: center; }
-#translation-short { display: none; }
-#translation-bar { width: 100%; height: 5px; accent-color: var(--accent); }
-#translation-percent { text-align: right; }
-body:is([data-placement="left"], [data-placement="right"]) #translation-progress {
-  align-self: center;
-  width: min(100%, 180px);
-}
-@media (max-width: 800px) {
-  body:is([data-placement="top"], [data-placement="bottom"]) #translation-progress { width: 78px; }
-  body:is([data-placement="top"], [data-placement="bottom"]) #translation-label { display: none; }
-  body:is([data-placement="top"], [data-placement="bottom"]) #translation-short { display: block; }
+body #hint:not(:empty) {
+  position:fixed; z-index:90; right:10px; bottom:4px;
+  background:var(--bg-elevated); border-radius:8px; padding:5px 10px;
+  max-width:calc(100vw - 32px); white-space:normal; overflow-wrap:anywhere;
+  max-height:calc(100vh - 12px); overflow:auto;
 }
 
 /* Right toolbar cluster */
@@ -1918,9 +1892,6 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
           <svg id="url-ico-http" class="ico ico-sm" viewBox="0 0 16 16" hidden><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 11h.01"/></svg>
         </span>
         <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Поиск или адрес сайта" aria-label="Адрес или поиск">
-        <button type="button" id="translate-page" hidden aria-label="Перевести страницу или вернуть оригинал" title="Перевести / Оригинал · Правый клик — выделение · Язык в меню Вид → Перевод">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h12M8 2v3m3 0c-1 5-4 9-9 12M5 9l6 6m1 6 5-12 5 12m-8-4h6"/></svg>
-        </button>
       </form>
       <form id="finder" hidden>
         <svg class="ico ico-sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m10.3 10.3 3 3"/></svg>
@@ -1933,12 +1904,6 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
     </div>
     <span id="private-state" title="Эта вкладка изолирована от других вкладок, не попадает в историю или сессию. Сайты и ваша сеть всё ещё могут видеть активность." hidden><b aria-hidden="true">●</b> Приватно<span> · без истории</span></span>
     <span id="hint" aria-live="polite"></span>
-    <span id="translation-progress" hidden>
-      <span id="translation-label" role="status"></span>
-      <span id="translation-short" aria-hidden="true"></span>
-      <progress id="translation-bar" max="100" value="0"></progress>
-      <span id="translation-percent" aria-hidden="true"></span>
-    </span>
     <div id="toolbar-right" role="group" aria-label="Инструменты">
       <div id="slot-shield" class="tool-slot" data-order="0">
         <div id="shield-wrap" class="tool-btn tool-icon-only" data-shield-disabled="false">
@@ -2204,7 +2169,7 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
         <button class="tool-chip" id="shot-page">Вся страница</button>
         <button class="tool-chip" id="shot-viewport">Видимая часть</button>
       </div>
-      <small id="shot-hint" hidden>PNG без панелей браузера · до 24 Мп для всей страницы</small>
+      <small id="shot-hint" hidden>PNG без панелей браузера · до 40 Мп для всей страницы</small>
       <button class="tool-chip" id="read-page">Режим чтения</button>
     </section>
     <section class="tool-section">
@@ -2449,6 +2414,10 @@ body[data-win-caption="true"] #tabactions { padding-left:36px; }
 const el = id => document.getElementById(id);
 // Hints only. NativeUi owns the actual accelerators.
 const macKeys = /^Mac/.test(window.navigator?.platform);
+if(macKeys){
+  document.getElementById('site-permissions-browser').textContent='Камера и микрофон доступны по подтверждению на основной HTTPS-странице в обычной вкладке. Встроенные фреймы и приватные вкладки ограничены.';
+  document.getElementById('site-permissions-system').textContent='При отказе проверьте Системные настройки → Конфиденциальность и безопасность → Камера, Микрофон или Службы геолокации → Rustle. Обновите страницу. Уведомления сайтов в этой версии не поддерживаются.';
+}
 const shortcut = (key,shift=false) => (macKeys ? (shift ? '⌘⇧' : '⌘') : (shift ? 'Ctrl+Shift+' : 'Ctrl+')) + key;
 const privateShortcut = shortcut('N',true);
 el('private-shortcut').textContent = privateShortcut;
@@ -2760,13 +2729,6 @@ function tool(op, fields={}) {
   if (activePrivate || !activeId) return;
   send('browserTool',{id:activeId,op,...fields});
 }
-const translateButton = el('translate-page');
-translateButton.onmousedown = e => e.preventDefault();
-function translatePage(selection) {
-  if (!activePrivate && cleanUrl(current)) tool('translate',{selection});
-}
-translateButton.onclick = () => translatePage(false);
-translateButton.oncontextmenu = e => { e.preventDefault(); translatePage(true); };
 let sets = [];
 function tabSets(id,rows) {
   if (id!==activeId || activePrivate || !customizeVisible || !Array.isArray(rows)) return;
@@ -3637,6 +3599,7 @@ function closeSitePermissions(restore = false) {
   const origin = permissionFocusOrigin;
   permissionPanelOpen = false; permissionFocusOrigin = null;
   permissionPanel.hidden = true;
+  send('permissionPanel',{open:false});
   permissionOriginText.textContent = ''; permissionOriginText.title = '';
   permissionRows.replaceChildren();
   permissionFeedback.textContent = '';
@@ -3655,6 +3618,7 @@ function openSitePermissions(origin) {
   stopTabGesture();
   permissionFocusOrigin = document.hasFocus() ? origin : null;
   permissionPanelOpen = true; permissionPanel.hidden = false;
+  send('permissionPanel',{open:true});
   drawSitePermissions(model);
   permissionScroll.scrollTop = 0;
   if (document.hasFocus()) permissionScroll.focus({preventScroll:true});
@@ -3939,7 +3903,6 @@ function cleanUrl(raw) {
   } catch (_) { return null; }
 }
 function updateLibraryActions() {
-  translateButton.hidden = activePrivate || !cleanUrl(current);
   const item = el('bookmark-add');
   item.disabled = activePrivate || !libraryCanAdd || !cleanUrl(current);
   item.title = activePrivate ? 'Приватные страницы нельзя добавить в закладки'
@@ -5534,7 +5497,6 @@ function renderTabs(state) {
   const focused = document.hasFocus() ? document.activeElement : null;
   const transientOrigin = menuTarget?.origin || editorTarget?.origin;
   let transientCancelled = false;
-  if (oldActive !== nextActive) el('translation-progress').hidden = true;
   if (structuresChanged || reoriented || oldActive !== nextActive) endPreview();
   if (structuresChanged || reoriented) stopTabGesture();
   if (structuresChanged || reoriented || oldActive !== nextActive || cosmeticChange) {
@@ -5559,7 +5521,6 @@ function renderTabs(state) {
     for(const id of ['set-name','set-tags','set-find']) el(id).value='';
   }
   activeId = nextActive; activePrivate = nextPrivate;
-  translateButton.hidden = activePrivate || !cleanUrl(current);
   nativePopup=state.nativePopup===true;managerEnabled=state.managerEnabled===true;
   if (splitModel && !usableSplit()) retireSplit();
   else if (reoriented) endSplitDrag(false);
@@ -5748,18 +5709,7 @@ window.rustleUi = {cacheSize,memory,tabSets,updateInfo,managerBounds,bar,tabChoi
   },
   status(value) {
     if (customizeVisible) el('appearance-status').textContent = value;
-    const stage = /^(Загружаю пакет|Перевожу страницу|Перевожу выделение) · (100|[0-9]{1,2})%$/.exec(value);
-    const progress = el('translation-progress');
-    progress.hidden = !stage;
-    if (stage) {
-      progress.title = value;
-      el('translation-label').textContent = stage[1];
-      el('translation-short').textContent = stage[1] === 'Загружаю пакет' ? 'Загрузка' : 'Перевод';
-      el('translation-bar').setAttribute('aria-label', stage[1]);
-      el('translation-bar').value = Number(stage[2]);
-      el('translation-percent').textContent = stage[2] + '%';
-    }
-    el('hint').textContent = stage ? '' : value;
+    el('hint').textContent = value;
     el('hint').title = value;
   },
   matches(value) { el('matches').textContent = value; },
@@ -5770,7 +5720,6 @@ window.rustleUi = {cacheSize,memory,tabSets,updateInfo,managerBounds,bar,tabChoi
       && address.value !== current;
     const next = url === 'about:blank' ? '' : url;
     if (next !== current) {
-      el('translation-progress').hidden = true;
       if (/^https:\/\/accounts\.google\.com\/(?:[^?#]*\/)?challenge\/pk\/error(?:[?#]|$)/.test(next))
         window.rustleUi.status('Ключ доступа не сработал. Выберите «Другой способ» на странице Google.');
       resetBookmarkImport();

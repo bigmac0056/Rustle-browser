@@ -11745,14 +11745,3 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 ```
-
-## Bergamot on macOS
-
-Rustle embeds the unmodified Emscripten loader and WebAssembly module from
-[@browsermt/bergamot-translator 0.4.9](https://www.npmjs.com/package/@browsermt/bergamot-translator/v/0.4.9).
-[Source](https://github.com/browsermt/bergamot-translator) ·
-[Mozilla Public License 2.0](crates/rustle/assets/bergamot/LICENSE).
-The loader reports v0.4.5+4917c11. The browser uses a separate local adapter.
-Language packs are downloaded separately from Mozilla's
-[Firefox Translations catalog](https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models/records).
-The pinned metadata covers en-ru, ru-en and zh-Hans-en version 2.1 and zh-Hant-en version 2.0.

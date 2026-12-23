@@ -2253,6 +2253,7 @@ dependencies = [
  "adblock",
  "base64 0.23.1",
  "block2",
+ "cc",
  "gtk",
  "image",
  "keyring",

@@ -78,23 +78,6 @@ fn portable(c: &Config) -> Value {
         "clock_size":c.start_page.clock_size,"clock_date":c.start_page.clock_date,
         "clock_seconds":c.start_page.clock_seconds,"clock_12h":c.start_page.clock_12h}})
 }
-fn translation_scope(obj: &Value) -> Option<&'static str> {
-    let fields = obj.as_object()?;
-    if fields.len() != 5
-        || obj["action"] != "browserTool"
-        || obj["op"] != "translate"
-        || obj["v"].as_u64() != Some(1)
-        || !obj["id"].is_string()
-    {
-        return None;
-    }
-    Some(if obj["selection"].as_bool()? {
-        "selection"
-    } else {
-        "page"
-    })
-}
-
 #[cfg(target_os = "macos")]
 fn disk_cache_size(root: &std::path::Path) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
@@ -184,11 +167,6 @@ impl App {
                     "window.rustleUi.memory('{}',{})",
                     self.active, data
                 ))?;
-            }
-            "translate" if backend::is_network(tab.url()) => {
-                if let Some(scope) = translation_scope(obj) {
-                    self.translation_command(scope)?;
-                }
             }
             "reader" if backend::is_network(tab.url()) => {
                 self.content()
@@ -377,7 +355,7 @@ impl App {
                 let h = y.ceil();
                 if !(1.0..=32767.).contains(&w)
                     || !(1.0..=32767.).contains(&h)
-                    || w * h > 24_000_000.
+                    || w * h > 40_000_000.
                 {
                     let _ = self.status(
                         "Страница слишком большая. Уменьшите масштаб или снимите видимую область.",
@@ -430,18 +408,6 @@ mod tests {
         }
         set.urls.clear();
         assert!(!valid(&set));
-    }
-    #[test]
-    fn translation_ipc_accepts_only_a_boolean_scope_and_no_content() {
-        let mut command =
-            json!({"v":1,"action":"browserTool","op":"translate","id":"7","selection":false});
-        assert_eq!(translation_scope(&command), Some("page"));
-        command["selection"] = json!("true");
-        assert_eq!(translation_scope(&command), None);
-        command["selection"] = json!(true);
-        assert_eq!(translation_scope(&command), Some("selection"));
-        command["text"] = json!("untrusted");
-        assert_eq!(translation_scope(&command), None);
     }
     #[test]
     fn settings_export_does_not_serialize_profile_data() {

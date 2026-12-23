@@ -38,7 +38,7 @@
 | Task | How it works |
 | --- | --- |
 | **Compare two pages** | Open a reference and your work side by side in Split View. Switch to reader mode for a long article. |
-| **Capture the whole page** | On macOS, choose **Вся страница** to save a PNG up to 24 MP without the browser controls. **Видимая часть** captures just the viewport. |
+| **Capture the whole page** | On macOS, choose **Вся страница** to save a PNG up to 40 MP without the browser controls. **Видимая часть** captures just the viewport. |
 | **Control distractions** | Filter ads and trackers, adjust protection per site and review rule matches on macOS. |
 | **Make it yours** | Choose a theme, reorder toolbar buttons and export settings without site data, sessions or API keys. |
 

@@ -78,6 +78,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 f'<p id="visit" data-count="{hit}">Visit: {hit}</p></main>'
             ).encode("utf-8")
             self.respond(HTTPStatus.OK, body, "text/html; charset=utf-8")
+        elif path in ("/empty404", "/empty500"):
+            self.respond(HTTPStatus(int(path[-3:])), b"", "text/html")
         elif path == "/redirect":
             self.count(path)
             self.respond(HTTPStatus.FOUND, headers={"Location": "/second"})

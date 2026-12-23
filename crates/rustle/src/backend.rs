@@ -847,6 +847,8 @@ impl BrowserEngine for WryEngine<'_> {
                 ),
             })
         });
+        #[cfg(target_os = "macos")]
+        let mut direct_download = None;
         let boundary = Rc::new(RefCell::new(ActionBoundary::default()));
         #[cfg(target_os = "windows")]
         let pending_html = Rc::new(PendingHtml::default());
@@ -932,10 +934,15 @@ impl BrowserEngine for WryEngine<'_> {
                     let builder = if memory {
                         builder
                     } else {
-                        builder.with_initialization_script_for_main_only(
-                            include_str!("../assets/youtube-window.js"),
-                            true,
-                        )
+                        builder
+                            .with_initialization_script_for_main_only(
+                                include_str!("../assets/access.js"),
+                                true,
+                            )
+                            .with_initialization_script_for_main_only(
+                                include_str!("../assets/youtube-window.js"),
+                                true,
+                            )
                     };
                     let terminate = owner.clone();
                     builder
@@ -962,7 +969,7 @@ impl BrowserEngine for WryEngine<'_> {
                             !nav_guard.borrow().active
                         }
                         #[cfg(target_os = "macos")]
-                        None if url.starts_with("tg:") => {
+                        None if (url.starts_with("tg:") || url.starts_with("mailto:")) => {
                             if !private && !nav_guard.borrow().active && url.len() <= 1024 {
                                 let _ = appearance
                                     .send_event(Message::OpenTelegram(nav_owner.key.get(), url));
@@ -1062,7 +1069,7 @@ impl BrowserEngine for WryEngine<'_> {
                         if !memory
                             && !private
                             && !popup_guard.borrow().active
-                            && url.starts_with("tg:")
+                            && (url.starts_with("tg:") || url.starts_with("mailto:"))
                             && url.len() <= 1024
                         {
                             let _ =
@@ -1105,6 +1112,10 @@ impl BrowserEngine for WryEngine<'_> {
                         let _ = pe.send_event(Message::DownloadChanged);
                     }
                 };
+                #[cfg(target_os = "macos")]
+                {
+                    direct_download = Some((start_download.clone(), finish_download.clone()));
+                }
                 #[cfg(target_os = "linux")]
                 {
                     gtk_downloads = Some(gtk_host::Downloads::new(start_download, finish_download));
@@ -1155,6 +1166,61 @@ impl BrowserEngine for WryEngine<'_> {
             return Err(wry::Error::Io(std::io::Error::other(
                 "Некорректная изоляция хранилища страницы.",
             )));
+        }
+        #[cfg(target_os = "macos")]
+        #[allow(unsafe_code)]
+        if surface == Surface::Content && self.memory_url.is_none() {
+            use objc2_foundation::NSString;
+            use std::ffi::c_void;
+            use wry::WebViewExtMacOS;
+            type Start = block2::DynBlock<dyn Fn(*mut NSString, *mut NSString) -> *mut c_void>;
+            type Finish = block2::DynBlock<dyn Fn(*mut NSString, *mut NSString, u8)>;
+            unsafe extern "C" {
+                fn rustle_panels(
+                    view: *const objc2_web_kit::WKWebView,
+                    allowed: &block2::DynBlock<dyn Fn() -> u8>,
+                    start: &Start,
+                    finish: &Finish,
+                );
+            }
+            let guard = Rc::downgrade(&boundary);
+            let private = self.private;
+            let allowed = block2::RcBlock::new(move || {
+                u8::from(
+                    !private
+                        && guard
+                            .upgrade()
+                            .is_some_and(|g| g.try_borrow().is_ok_and(|b| !b.active())),
+                )
+            });
+            // SAFETY: installed on the view's main thread. The native delegate
+            // copies the block, which holds only a weak reference to the guard.
+            let (start, finish) = direct_download.expect("content download handlers");
+            // SAFETY: WebKit calls both blocks on the main thread with NSString
+            // arguments valid until return. ARC adopts the retained destination.
+            let begin =
+                block2::RcBlock::new(move |url: *mut NSString, name: *mut NSString| unsafe {
+                    let mut path = PathBuf::from((*name).to_string());
+                    if start((*url).to_string(), &mut path)
+                        && let Some(path) = path.to_str()
+                    {
+                        objc2::rc::Retained::into_raw(NSString::from_str(path)).cast::<c_void>()
+                    } else {
+                        std::ptr::null_mut()
+                    }
+                });
+            let end = block2::RcBlock::new(
+                move |url: *mut NSString, path: *mut NSString, ok: u8| unsafe {
+                    finish(
+                        (*url).to_string(),
+                        Some(PathBuf::from((*path).to_string())),
+                        ok != 0,
+                    );
+                },
+            );
+            unsafe {
+                rustle_panels(&**webview.webview(), &allowed, &begin, &end);
+            }
         }
         if self.private && !private_store(&webview) {
             return Err(wry::Error::Io(std::io::Error::other(
