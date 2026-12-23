@@ -9,6 +9,8 @@ use adblock::{
     content_blocking::CbType,
     lists::{FilterSet, ParseOptions},
 };
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+use flate2::{Compression, write::ZlibEncoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -249,6 +251,7 @@ fn run(
                 let fixture = matches!(source, Source::Fixture(_));
                 let generation = input_id(&raw, fixture);
                 if let Some(old) = current.as_ref().filter(|old| old.id == generation) {
+                    drop(raw);
                     emit(WorkerEvent::Ready(Arc::new(old.snapshot(&allow)?)));
                     return Ok(());
                 }
@@ -390,9 +393,55 @@ fn read_limit(reader: impl Read, max: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-// Prepared lives for the worker lifetime. Keep each normalized rule as one
-// compact JSON value instead of retaining all of its maps, keys and arrays.
-// Serialize each fragment with serde_json, never splice raw subscription text.
+// The worker lives for the whole browser session. Store actions compressed
+// between allowlist edits. Only serde_json output enters this in-memory stream.
+// A trailing comma per action lets us read a whole shard without reparsing.
+struct ActionWriter {
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+    stream: io::BufWriter<ZlibEncoder<Vec<u8>>>,
+    lengths: Vec<u32>,
+}
+
+impl ActionWriter {
+    fn new() -> Self {
+        Self {
+            #[cfg(any(target_os = "macos", target_os = "linux", test))]
+            stream: io::BufWriter::new(ZlibEncoder::new(Vec::new(), Compression::fast())),
+            lengths: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, rule: &str) -> Result<()> {
+        let len = u32::try_from(rule.len() + 1).map_err(|e| e.to_string())?;
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+        self.stream
+            .write_all(rule.as_bytes())
+            .and_then(|_| self.stream.write_all(b","))
+            .map_err(|e| e.to_string())?;
+        self.lengths.push(len);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Actions> {
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+        let encoder = self.stream.into_inner().map_err(|e| e.to_string())?;
+        Ok(Actions {
+            #[cfg(any(target_os = "macos", target_os = "linux", test))]
+            bytes: encoder
+                .finish()
+                .map_err(|e| e.to_string())?
+                .into_boxed_slice(),
+            lengths: self.lengths.into_boxed_slice(),
+        })
+    }
+}
+
+struct Actions {
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+    bytes: Box<[u8]>,
+    lengths: Box<[u32]>,
+}
+
 type EncodedRule = Box<str>;
 
 fn encode_rule(rule: &Value) -> Result<EncodedRule> {
@@ -403,8 +452,8 @@ fn encode_rule(rule: &Value) -> Result<EncodedRule> {
 
 struct Prepared {
     id: String,
-    network: Vec<EncodedRule>,
-    cosmetic: Vec<EncodedRule>,
+    network: Actions,
+    cosmetic: Actions,
     exceptions: Vec<EncodedRule>,
     engine: Arc<Engine>,
     #[cfg(any(target_os = "macos", test))]
@@ -429,7 +478,8 @@ impl Prepared {
         let (rules, _) = set
             .into_content_blocking()
             .map_err(|()| "adblock Safari conversion requires debug parser")?;
-        let (mut network, mut cosmetic, mut exceptions) = (vec![], vec![], vec![]);
+        let (mut network, mut cosmetic, mut exceptions) =
+            (ActionWriter::new(), ActionWriter::new(), vec![]);
         for rule in rules {
             let kind = rule.action.typ.clone();
             let mut item = serde_json::to_value(rule).map_err(|e| e.to_string())?;
@@ -442,12 +492,14 @@ impl Prepared {
             }
             let item = encode_rule(&item)?;
             match kind {
-                CbType::CssDisplayNone => cosmetic.push(item),
+                CbType::CssDisplayNone => cosmetic.push(&item)?,
                 CbType::IgnorePreviousRules => exceptions.push(item),
-                _ => network.push(item),
+                _ => network.push(&item)?,
             };
         }
-        if !fixture && network.is_empty() {
+        let network = network.finish()?;
+        let cosmetic = cosmetic.finish()?;
+        if !fixture && network.lengths.is_empty() {
             return Err("adblock conversion produced no network rules".into());
         }
         #[cfg(any(target_os = "macos", test))]
@@ -482,7 +534,7 @@ impl Prepared {
         // Preserve the same last-good generation checks on WebView2, without
         // publishing WebKit JSON or scriptlets that only WKWebView consumes.
         #[cfg(not(any(target_os = "macos", target_os = "linux", test)))]
-        if !self.network.is_empty() || !self.cosmetic.is_empty() {
+        if !self.network.lengths.is_empty() || !self.cosmetic.lengths.is_empty() {
             shard_size(CAP, exceptions.len())?;
         }
         let mut id = Sha256::new();
@@ -544,62 +596,79 @@ fn shard_size(cap: usize, exceptions: usize) -> Result<usize> {
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn shard(
     kind: &str,
-    actions: &[EncodedRule],
+    actions: &Actions,
     exceptions: &[EncodedRule],
     cap: usize,
 ) -> Result<Vec<Shard>> {
-    if actions.is_empty() {
+    if actions.lengths.is_empty() {
         return Ok(vec![]);
     }
     let size = shard_size(cap, exceptions.len())?;
-    actions
+    let mut stream = flate2::read::ZlibDecoder::new(&*actions.bytes);
+    let suffix = exceptions.iter().map(|r| r.len() + 1).sum::<usize>();
+    let shards = actions
+        .lengths
         .chunks(size)
         .map(|part| {
-            let rules = part.iter().chain(exceptions);
-            let bytes = rules.clone().map(|r| r.len() + 1).sum::<usize>();
-            let mut json = String::with_capacity(bytes + 1);
-            json.push('[');
-            for (index, rule) in rules.enumerate() {
-                if index != 0 {
-                    json.push(',');
-                }
-                json.push_str(rule);
+            let bytes = part.iter().map(|&n| n as usize).sum::<usize>();
+            let mut buf = Vec::with_capacity(1 + bytes + suffix);
+            buf.push(b'[');
+            buf.resize(1 + bytes, 0);
+            stream
+                .read_exact(&mut buf[1..])
+                .map_err(|e| e.to_string())?;
+            for rule in exceptions {
+                buf.extend_from_slice(rule.as_bytes());
+                buf.push(b',');
             }
-            json.push(']');
+            if buf.pop() != Some(b',') {
+                return Err("invalid rule boundary".into());
+            }
+            buf.push(b']');
+            let json = String::from_utf8(buf).map_err(|e| e.to_string())?;
             let id = format!("rustle-stage35-v1-{kind}-{}", hash(json.as_bytes()));
             Ok(Shard { id, json })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if stream.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
+        return Err("unexpected trailing rules".into());
+    }
+    Ok(shards)
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn selected_scripts(raw: &[String; 2], fixture: bool) -> Vec<(&'static str, &'static str)> {
-    let lines: HashSet<_> = raw
-        .iter()
-        .flat_map(|list| list.lines().map(str::trim))
-        .collect();
-    // Play conservative: if an exception mentions these scriptlets on any host,
-    // don't infer its precedence or merge unsupported syntax.
-    let has_exceptions = lines.iter().any(|line| {
-        line.contains("#@#+js(")
+    // Only two exact filters can be used in either mode. Scan all lines for
+    // exceptions, even after both matches, without indexing entire lists.
+    let filters = if fixture {
+        [(MARKER_FILTER, "127.0.0.1"), (MARKER_FILTER_V6, "[::1]")]
+    } else {
+        EKITAN_FILTERS
+    };
+    let mut found = [false; 2];
+    for line in raw.iter().flat_map(|list| list.lines().map(str::trim)) {
+        if line.contains("#@#+js(")
             && (line.contains("noopFunc")
                 || line.contains("#@#+js()")
                 || line.contains("rustle-stage35-marker"))
-    });
-    if has_exceptions {
-        return vec![];
+        {
+            return vec![];
+        }
+        for (hit, (exact, _)) in found.iter_mut().zip(filters) {
+            *hit |= line == exact;
+        }
     }
-    if fixture {
-        return [(MARKER_FILTER, "127.0.0.1"), (MARKER_FILTER_V6, "[::1]")]
-            .into_iter()
-            .filter(|(filter, _)| lines.contains(filter))
-            .map(|(_, host)| (host, "rustleStage35DocStart"))
-            .collect();
-    }
-    EKITAN_FILTERS
-        .iter()
-        .filter(|(exact, _)| lines.contains(exact))
-        .map(|(_, command)| ("ekitan.com", *command))
+    filters
+        .into_iter()
+        .zip(found)
+        .filter(|(_, hit)| *hit)
+        .map(|((_, value), _)| {
+            if fixture {
+                (value, "rustleStage35DocStart")
+            } else {
+                ("ekitan.com", value)
+            }
+        })
         .collect()
 }
 
@@ -872,9 +941,55 @@ mod tests {
         assert!(decode_cache(&bytes[..tail]).is_err());
     }
 
+    fn pack(values: &[Value]) -> Actions {
+        let mut writer = ActionWriter::new();
+        for v in values {
+            writer.push(&encode_rule(v).unwrap()).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn packed_rules_round_trip_across_large_shard_boundaries() {
+        let mut writer = ActionWriter::new();
+        let mut bytes = 0;
+        for i in 0..=CAP {
+            let value = json!({"trigger":{"url-filter":format!("example{i}\\.test")}, "action":{"type":"block"}});
+            let text = encode_rule(&value).unwrap();
+            bytes += text.len();
+            writer.push(&text).unwrap();
+        }
+        let mut actions = writer.finish().unwrap();
+        let packed = actions.bytes.len() + std::mem::size_of_val(&*actions.lengths);
+        assert!(packed < bytes / 2);
+        eprintln!("test JSON bytes={bytes} packed with index={packed}");
+        for extra in [vec![], vec![encode_rule(&json!("allow")).unwrap()]] {
+            let lists = shard("network", &actions, &extra, CAP).unwrap();
+            assert_eq!(lists.len(), 2);
+            let mut index = 0;
+            for list in lists {
+                let mut rules: Vec<Value> = serde_json::from_str(&list.json).unwrap();
+                assert!(rules.len() <= CAP);
+                if !extra.is_empty() {
+                    assert_eq!(rules.pop(), Some(json!("allow")));
+                }
+                for rule in rules {
+                    assert_eq!(
+                        rule["trigger"]["url-filter"],
+                        format!("example{index}\\.test")
+                    );
+                    index += 1;
+                }
+            }
+            assert_eq!(index, CAP + 1);
+        }
+        actions.bytes[0] ^= 1;
+        assert!(shard("network", &actions, &[], CAP).is_err());
+    }
+
     #[test]
     fn every_shard_repeats_exceptions_within_cap() {
-        let actions = [json!(1), json!(2), json!(3)].map(|v| encode_rule(&v).unwrap());
+        let actions = pack(&[json!(1), json!(2), json!(3)]);
         let exceptions = [encode_rule(&json!("except")).unwrap()];
         let partitions = shard("network", &actions, &exceptions, 3).unwrap();
         assert_eq!(partitions.len(), 2);
@@ -891,7 +1006,7 @@ mod tests {
             json!({"args":[1,true,null]}),
         ];
         let ignored = json!({"action":{"type":"ignore-previous-rules"}});
-        let encoded = actions.each_ref().map(|v| encode_rule(v).unwrap());
+        let encoded = pack(&actions);
         let exceptions = [encode_rule(&ignored).unwrap()];
         for extra in [&exceptions[..], &[][..]] {
             let shards = shard("network", &encoded, extra, 3).unwrap();
@@ -910,6 +1025,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn scriptlet_scan_preserves_order_deduplicates_and_honors_late_exceptions() {
+        let [(first, a), (second, b)] = EKITAN_FILTERS;
+        let mut lists = [format!("{second}\n{second}"), format!("  {first}  \n")];
+        assert_eq!(
+            selected_scripts(&lists, false),
+            vec![("ekitan.com", a), ("ekitan.com", b)]
+        );
+        lists[1].push_str("other.test#@#+js()");
+        assert!(selected_scripts(&lists, false).is_empty());
     }
 
     #[test]
