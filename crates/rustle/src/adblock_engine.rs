@@ -85,6 +85,20 @@ pub struct Candidate {
 }
 
 impl Rules {
+    // WebKit owns compiled lists after publication. Keep only the data
+    // needed by the estimator and generation/allowlist checks.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn compiled_snapshot(&self) -> Self {
+        Self {
+            generation: self.generation.clone(),
+            network: Vec::new(),
+            cosmetic: Vec::new(),
+            engine: self.engine.clone(),
+            allowlist: self.allowlist.clone(),
+            scriptlet_bundle: self.scriptlet_bundle.clone(),
+        }
+    }
+
     pub fn allowlist(&self) -> &HashSet<String> {
         &self.allowlist
     }
@@ -780,6 +794,21 @@ mod tests {
             "http://127.0.0.1:1234/not-fixture",
         ] {
             assert!(!allowed_fixture(&Url::parse(bad).unwrap()));
+        }
+    }
+
+    #[test]
+    fn compiled_snapshot_drops_json_but_shares_the_matching_engine() {
+        let prepared = Prepared::build(&fixture(), true).unwrap();
+        for allow in [HashSet::new(), HashSet::from(["127.0.0.1".into()])] {
+            let raw = prepared.snapshot(&allow).unwrap();
+            let compiled = raw.compiled_snapshot();
+            assert!(!raw.network.is_empty() && !raw.cosmetic.is_empty());
+            assert!(compiled.network.is_empty() && compiled.cosmetic.is_empty());
+            assert!(Arc::ptr_eq(&raw.engine, &compiled.engine));
+            assert_eq!(compiled.generation, raw.generation);
+            assert_eq!(compiled.allowlist(), &allow);
+            assert_eq!(compiled.scriptlet_bundle(), raw.scriptlet_bundle());
         }
     }
 

@@ -283,6 +283,8 @@ impl Blocker {
                     self.failed = true;
                     return true;
                 }
+                #[cfg(target_os = "macos")]
+                let rule = Arc::new(rule.compiled_snapshot());
                 self.current = Some(rule);
                 #[cfg(target_os = "macos")]
                 {

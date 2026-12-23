@@ -171,6 +171,18 @@ impl Tab {
             && !self.url().starts_with("file:")
             && self.inactive_since.elapsed() >= Duration::from_secs(after)
     }
+    pub fn accepts_offload(&self, started: Instant, reply: &str, valid_capture: bool) -> bool {
+        // A select/hide cycle can keep the same renderer generation.
+        if self.inactive_since > started {
+            return false;
+        }
+        if self.url() == ABOUT {
+            self.navigation == 0 && reply == "true"
+        } else {
+            valid_capture
+        }
+    }
+
     pub fn release(&mut self) {
         #[cfg(target_os = "macos")]
         {
@@ -566,6 +578,27 @@ mod tests {
         assert!(private.private);
         private.apply(&mut tabs);
         assert_eq!(order(&tabs), [2, 1, 3, 5, 4, 6]);
+    }
+
+    #[test]
+    fn offload_requires_a_fresh_reply_for_the_right_document_kind() {
+        use super::*;
+        let mut t = Tab::new(1, SessionTab::default());
+        let started = Instant::now();
+        assert!(t.accepts_offload(started, "true", false));
+        for reply in ["", "false", "null", "{}", "\"true\""] {
+            assert!(!t.accepts_offload(started, reply, true));
+        }
+        t.navigation = 1;
+        assert!(!t.accepts_offload(started, "true", false));
+        t.state.url = Some("https://example.org/".into());
+        assert!(!t.accepts_offload(started, "true", false));
+        assert!(t.accepts_offload(started, "{}", true));
+        t.inactive_since = started + Duration::from_secs(1);
+        assert!(!t.accepts_offload(started, "{}", true));
+        t.state.url = None;
+        t.navigation = 0;
+        assert!(!t.accepts_offload(started, "true", false));
     }
 
     #[test]

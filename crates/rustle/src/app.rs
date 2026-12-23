@@ -148,6 +148,9 @@ pub struct Launch<'a> {
     pub memory: Option<&'a crate::memory_benchmark::Workload>,
 }
 
+const PRISTINE_START: &str =
+    "location.href==='about:blank' && window.rustleStartPage?.pristine?.()===true";
+
 #[derive(Clone, Copy)]
 struct StartCheck {
     source: ViewKey,
@@ -1867,12 +1870,9 @@ impl App {
                 };
                 let proxy = self.proxy.clone();
                 let since = Instant::now();
-                if v.evaluate_script_with_callback(
-                    "location.href==='about:blank' && window.rustleStartPage?.pristine?.()===true",
-                    move |answer| {
-                        let _ = proxy.send_event(Message::StartChecked(since, answer == "true"));
-                    },
-                )
+                if v.evaluate_script_with_callback(PRISTINE_START, move |answer| {
+                    let _ = proxy.send_event(Message::StartChecked(since, answer == "true"));
+                })
                 .is_ok()
                 {
                     self.start_check = Some(StartCheck {
@@ -3694,7 +3694,11 @@ impl App {
         // Return no metadata on a veto; no values from a form leave the document.
         let capture = include_str!("../assets/metadata.js");
         let guarded;
-        let script = if offload {
+        let script = if offload && t.url() == ABOUT {
+            // A start page has no network metadata to persist. Require an
+            // explicit acknowledgement from the same check used for reuse.
+            PRISTINE_START
+        } else if offload {
             let guard =
                 if cfg!(target_os = "macos") && t.url().starts_with("https://www.youtube.com/") {
                     include_str!("../assets/youtube-cold.js")
@@ -3828,7 +3832,9 @@ impl App {
             }
         }
         if p.offload {
-            if valid_capture && !navigation_changed {
+            if !navigation_changed
+                && self.tabs[i].accepts_offload(p.started, message, valid_capture)
+            {
                 self.release_if_due(i)?;
             } else if key.id != self.active {
                 self.tabs[i].inactive_since = Instant::now();
@@ -3869,7 +3875,6 @@ impl App {
             || self
                 .opening_start
                 .is_some_and(|o| o.backdrop == Some(t.key()))
-            || !backend::is_network(t.url())
             || t.state.pinned
             || t.manager.is_some()
             || t.pending_scroll.is_some()
@@ -3881,6 +3886,15 @@ impl App {
         let Some(view) = &t.view else {
             return false;
         };
+        if t.url() == ABOUT {
+            return cfg!(target_os = "macos")
+                && t.navigation == 0
+                && !self.start_pending()
+                && view.can_transfer_start();
+        }
+        if !backend::is_network(t.url()) {
+            return false;
+        }
         #[cfg(target_os = "macos")]
         if !view.first_network_document()
             || view

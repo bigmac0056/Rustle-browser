@@ -70,7 +70,7 @@ mod mac {
     }
 
     struct Published {
-        rules: Arc<Rules>,
+        scriptlets: String,
         allow: BTreeSet<String>,
         lists: Vec<InstalledList>,
     }
@@ -205,7 +205,7 @@ mod mac {
                 .published
                 .as_ref()
                 .filter(|_| ready && flags.adblock_scriptlets)
-                .map_or("", |p| p.rules.scriptlet_bundle());
+                .map_or("", |p| p.scriptlets.as_str());
             let script = document_script(bundle, flags.adblock_youtube, &s.wanted_allow);
             drop(s);
             apply_lists(&controller, &mut installed.lists, wanted);
@@ -351,7 +351,7 @@ mod mac {
             return;
         }
         s.published = Some(Published {
-            rules: job.rules,
+            scriptlets: job.rules.scriptlet_bundle().to_owned(),
             allow: job.allow,
             lists: job.lists,
         });
